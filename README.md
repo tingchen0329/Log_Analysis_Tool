@@ -1,10 +1,10 @@
 # 🌐 Network Log Analysis Tool
 
-> 自動解析 Cisco / Aruba / FortiGate 設備 Log，一鍵產生 Excel 維護報告；並可比對上季與本季的報告，找出新增、移除、換機與異動的設備
+> 自動解析 Cisco / Aruba / FortiGate 設備 Log，一鍵產生 Excel 維護報告；比對上季與本季的報告，找出新增、移除、換機與異動的設備；並依 Cisco 官方文件檢查每個介面的健康狀態
 
 ![Python](https://img.shields.io/badge/Python-3.8%2B-blue?logo=python)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Web-lightgrey)
-![Version](https://img.shields.io/badge/Version-V23-green)
+![Version](https://img.shields.io/badge/Version-V24-green)
 
 ---
 
@@ -17,6 +17,7 @@
 - [支援設備](#支援設備)
 - [輸出報表](#輸出報表)
 - [維護設備比對](#維護設備比對)
+- [介面健康檢查](#介面健康檢查)
 - [Log 收集指令](#log-收集指令)
 - [開發與版本控制](#開發與版本控制)
 
@@ -88,6 +89,9 @@ python Cisco_Log_Analysis.py <Log資料夾> -o 報表.xlsx    # CLI 批次模式
 # 維護設備比對（見下方「維護設備比對」）
 python Cisco_Log_Analysis.py --compare 上季.xlsx 本季.xlsx -o 比對.xlsx
 python Cisco_Log_Analysis.py <本季Log資料夾> -o 本季.xlsx --compare-with 上季.xlsx   # 分析後順便比對
+
+# 介面健康檢查（見下方「介面健康檢查」）
+python Cisco_Log_Analysis.py <Log資料夾> --health -o 介面健康檢查.xlsx
 ```
 
 **自行打包 exe**：在 Windows 執行 `build_exe.bat`，產出 `dist\Log_Analysis_Tool.exe`。
@@ -96,11 +100,12 @@ python Cisco_Log_Analysis.py <本季Log資料夾> -o 本季.xlsx --compare-with 
 
 👉 **https://tingchen0329.github.io/Log_Analysis_Tool/**
 
-1. 開啟網頁，等右上角顯示「就緒（V23）」。
+1. 開啟網頁，等右上角顯示「就緒（V24）」。
 2. 把 Log 資料夾或檔案拖曳到網頁（或按「選擇資料夾」「選擇檔案」，會一併讀取子資料夾）。
 3. 按「開始分析」→「下載 Excel 報表」。
 
-維護設備比對在「維護設備比對」標籤頁（可直接開啟 [#compare](https://tingchen0329.github.io/Log_Analysis_Tool/#compare)）。
+維護設備比對在「維護設備比對」標籤頁（可直接開啟 [#compare](https://tingchen0329.github.io/Log_Analysis_Tool/#compare)）；
+介面健康檢查在「介面健康檢查」標籤頁（[#health](https://tingchen0329.github.io/Log_Analysis_Tool/#health)），與「分析 Log」共用選好的 Log。
 
 - **Log 與報表不會上傳**：網頁以 [Pyodide](https://pyodide.org/)（WebAssembly 版 Python）在瀏覽器內執行與 exe 相同的程式，Log 只存在瀏覽器記憶體中，分析完即清除。
 - **全部自行託管**：Pyodide 與 openpyxl 都放在 GitHub Pages 上，不連任何外部 CDN（公司網路擋 CDN 也能用）。
@@ -201,6 +206,42 @@ python -m http.server -d _site 8000            # 開啟 http://localhost:8000/
 
 ---
 
+## 介面健康檢查
+
+依 Cisco 官方文件判斷每個**實體介面**是否有問題（Vlan、Port-channel、Loopback 等邏輯介面不列入）。
+
+| 使用方式 | 操作 |
+|---|---|
+| exe / Python GUI | 視窗上方切換到「介面健康檢查」→ 選 Log 資料夾 →「產生健康檢查報表」 |
+| 網頁版 | 「介面健康檢查」標籤頁（與「分析 Log」共用選好的 Log）→「開始檢查」→ 點設備展開問題介面 →「下載介面健康檢查報表」 |
+| Python CLI | `python Cisco_Log_Analysis.py <Log資料夾> --health -o 介面健康檢查.xlsx` |
+
+**支援平台**：Cisco IOS / IOS-XE Switch（含 Stack）、C9800、NX-OS。AireOS、C1300、Aruba、FortiGate 會在報表中標示「此平台未支援」；Log 沒有收介面指令的設備標示「無介面資料」。
+
+**需要的指令**（見下方「Log 收集指令」）：`show interfaces`、`show interfaces status`；建議加收 `show interfaces counters errors`（補 FCS / Align / Late-Col）。err-disabled 原因取自 `show interfaces status err-disabled`、`show errdisable recovery` 或 `show logging` 的 `%PM-4-ERR_DISABLE`。
+
+**判斷規則**
+
+| 等級 | 規則 | 依據 |
+|---|---|---|
+| 嚴重 | 介面 err-disabled（附原因） | [Recover Errdisable Port State](https://www.cisco.com/c/en/us/support/docs/lan-switching/spanning-tree-protocol/69980-errdisable-recovery.html)：port 已被關閉，不收送任何流量 |
+| 警告 | 已連線且為半雙工 | [Troubleshoot Switch Port and Interface Problems](https://www.cisco.com/c/en/us/support/docs/switches/catalyst-6500-series-switches/12027-53.html)：雙工不符造成極慢、斷續、斷線 |
+| 警告 | 全雙工卻有 collisions / late collision | 同上：collisions 只應出現在半雙工 |
+| 注意 / 警告 | 全雙工下 CRC / FCS / Runts / Align（≥ 0.01% 為警告） | 同上：實體層或雙工不符 |
+| 警告 | 半雙工錯誤 ≥ 1% | 同上：半雙工錯誤 1% 以內通常可接受 |
+| 注意 | NX-OS Stomped CRC | [Nexus 9000 CRC](https://www.cisco.com/c/en/us/support/docs/switches/nexus-9000-series-switches/216239-nexus-9000-cloud-scale-asic-crc-identifi.html)：錯誤來自上游 cut-through 設備，不是本鏈路 |
+| 注意 | Giants、overrun / ignored / no buffer、Output errors | 12027 / [C9000 Port Flaps](https://www.cisco.com/c/en/us/support/docs/switches/catalyst-9500-series-switches/218397-troubleshoot-port-flaps-on-catalyst-9000.html) |
+| 注意 / 警告 | Output drops ≥ 0.1% / ≥ 1%（Catalyst 9000 以 bytes 計） | [C9000 Output Drops](https://www.cisco.com/c/en/us/support/docs/switches/catalyst-9600-series-switches/220491-understand-output-drops-on-high-speed-in.html) |
+| 注意 / 警告 | Log 內 Link down ≥ 3 次 / ≥ 10 次 | C9000 Port Flaps：多為實體層 |
+| 不判定 | notconnect、管理性關閉 | 12027：多數交換器本來就有 notconnect 的 port |
+
+- 比例門檻（全雙工 CRC 0.01%、Output drops 0.1% / 1%、Link down 3 / 10 次）Cisco 沒有給固定數字，是本工具的預設值，集中在程式常數 `CRC_RATIO_WARN`、`DROP_RATIO_*`、`FLAP_*`，可依現場調整。
+- **計數器是「上次清除以來」的累計值**，單次 Log 看不出是否還在增加：報表列出「計數器清除」時間並以比例分級；確認問題時依 Cisco 建議先 `clear counters`，過一段時間再收一次 Log 比對。
+
+**報表分頁**：摘要（每台一列，Hostname 可點擊跳到明細）、問題介面（依嚴重度排序）、介面明細（全部介面，每台設備一個可收合的區塊，左側 + / −）、判斷規則（附 Cisco 文件連結）。
+
+---
+
 ## Log 收集指令
 
 - 指令可以用縮寫：`sh ver`、`sh ip int b`、`sh env all`、`sh proc cpu sort`、`get sys stat` 都能辨識（設備接受的縮寫一定唯一）。
@@ -218,6 +259,11 @@ show processes memory platform sorted
 show processes memory sorted
 show running-config
 show logging
+! 介面健康檢查（V24）
+show interfaces
+show interfaces status
+show interfaces counters errors
+show interfaces status err-disabled
 ! C9800 另需
 show chassis
 show redundancy
@@ -251,6 +297,10 @@ show vpc role
 show interface mgmt0
 show running-config
 show logging
+! 介面健康檢查（V24）
+show interface
+show interface status
+show interface counters errors
 ```
 
 ### Cisco Catalyst 1300
@@ -282,6 +332,8 @@ show system interface
 Cisco_Log_Analysis.py          主程式（單一檔案，GUI / CLI / 網頁版共用）
 tests/test_parsers.py          解析器單元測試
 tests/test_compare.py          維護設備比對單元測試
+tests/test_health.py           介面健康檢查單元測試
+tests/make_interface_fixtures.py  產生介面健康檢查合成 Log（tests/fixtures/interfaces/）
 tests/compare_scenario.py      比對用的合成兩季情境（產生 tests/fixtures/compare_2026Q2/Q3.xlsx）
 tests/fixtures/                合成測試 Log 與範例報表（不含客戶資料）
 tests/compare_versions.py      新舊版本回歸比對（用真實 Log 在本機執行）
@@ -292,6 +344,7 @@ web/smoke_test.cjs             網頁版煙霧測試（Node 模擬瀏覽器 Work
 web/requirements-web.txt       網頁版使用的 wheel
 build_exe.bat                  Windows 打包腳本
 push_to_github.bat             一鍵 commit / tag / 推送
+push_release_tag.bat           發佈：自動讀取 APP_VERSION，更新本機 repo 並推送對應的 vXX tag
 .github/workflows/build.yml    CI：push 跑測試；推送 v* tag 自動打包 exe 並建立 Release
 .github/workflows/pages.yml    CI：push 到 main 自動部署網頁版到 GitHub Pages
 ```
@@ -301,15 +354,15 @@ python -m unittest discover -s tests -v                       # 單元測試
 python tests/compare_versions.py 舊版.py Cisco_Log_Analysis.py <真實Log資料夾>   # 改版回歸比對
 
 python web/build_site.py _site                                # 組出網頁版
-node --no-warnings web/smoke_test.cjs _site tests/fixtures    # 網頁版煙霧測試（含維護設備比對）
+node --no-warnings web/smoke_test.cjs _site tests/fixtures    # 網頁版煙霧測試（含維護設備比對、介面健康檢查）
 
-git tag -a v24 -m v24 && git push origin main --follow-tags   # 發佈新版本（GitHub Actions 自動產出 exe）
+git tag -a v25 -m v25 && git push origin main --follow-tags   # 發佈新版本（GitHub Actions 自動產出 exe）
 ```
 
 - 網頁版已啟用（Repo **Settings → Pages → Source** 為 **GitHub Actions**）；fork 本專案時需自行開啟這項設定。
-- 發佈新版本：改 `APP_VERSION` 與 CHANGELOG → push 到 main（網頁版自動更新）→ 推送新的 `vXX` tag（自動打包 exe 並建立 Release）。也可以雙擊 `push_to_github.bat` 一次完成。
+- 發佈新版本：改 `APP_VERSION` 與 CHANGELOG → push 到 main（網頁版自動更新）→ 推送新的 `vXX` tag（自動打包 exe 並建立 Release）。也可以雙擊 `push_to_github.bat` 一次完成；程式已 push 到 main 時，雙擊 `push_release_tag.bat` 只推送 tag（版本號自動讀取 `APP_VERSION`）。
 - 第一次在新電腦推送時，Git 會要求登入 GitHub：請用瀏覽器登入（`git config --global credential.helper manager`），不要輸入帳號密碼；GitHub 已不接受密碼推送。
-- 網頁版不需要另外改程式：只要 `analyze_folder` / `write_excel` / `build_sheets` / `compare_reports` / `write_compare_excel` / `compare_items` 的介面不變，push 到 main 就會自動更新。
+- 網頁版不需要另外改程式：只要 `analyze_folder` / `write_excel` / `build_sheets` / `compare_reports` / `write_compare_excel` / `compare_items` / `analyze_health` / `write_health_excel` / `health_items` 的介面不變，push 到 main 就會自動更新。
 
 > ⚠️ 本 Repo 為公開專案，`.gitignore` 已排除 `*.log` / `*.conf` / `*.txt` / `*.xlsx`（`tests/fixtures/` 的合成資料除外），請勿提交客戶 Log 或報表。
 

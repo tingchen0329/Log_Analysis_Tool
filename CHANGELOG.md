@@ -2,6 +2,17 @@
 
 > 註：V19 起重新整理版號。2026/05 舊版 README 內的「V20～V24」是舊編號，與下列版本內容不同。
 
+## V24
+
+新功能：介面健康檢查（依 Cisco 官方文件判斷每個實體介面）
+
+- 支援 Cisco IOS / IOS-XE Switch（含 Stack）、C9800、NX-OS；解析 `show interfaces`、`show interfaces status`、`show interfaces counters errors`，err-disabled 原因取自 status err-disabled / errdisable recovery / Log
+- 判斷：err-disabled（嚴重）、半雙工、全雙工出現 collisions、CRC / FCS / Runts / Align（依比例分級）、NX-OS Stomped CRC、Giants、緩衝不足、Output errors、Output drops（C9000 以 bytes 計）、Link flap；notconnect / 管理性關閉不判定
+- 報表：摘要（Hostname 超連結）、問題介面、介面明細（每台可收合）、判斷規則（附 Cisco 文件連結）
+- GUI 新增第三個模式「介面健康檢查」；網頁版新增標籤頁（`#health`，與分析 Log 共用選好的 Log，點設備展開問題介面）；CLI 新增 `--health`
+- 收集指令新增介面相關指令（README）；新增 `push_release_tag.bat`（自動讀取版本號推送 tag）
+- 新增介面合成 Log 與 15 個測試（56 → 71 個測試）；網頁版煙霧測試涵蓋介面健康檢查；維護報表輸出與 V23 逐格相同
+
 ## V23
 
 新功能：維護設備比對（上季 / 本季兩份維護報表 → 差異報表）

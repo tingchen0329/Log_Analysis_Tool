@@ -29,9 +29,11 @@ const outIdx = args.indexOf("--out");
 const outFile = outIdx >= 0 ? args.splice(outIdx, 2)[1] : null;
 const cmpIdx = args.indexOf("--compare-out");
 const compareOutFile = cmpIdx >= 0 ? args.splice(cmpIdx, 2)[1] : null;
+const healthIdx = args.indexOf("--health-out");
+const healthOutFile = healthIdx >= 0 ? args.splice(healthIdx, 2)[1] : null;
 const [siteArg, logArg] = args;
 if (!siteArg || !logArg) {
-  console.error("用法：node --no-warnings web/smoke_test.cjs <_site> <Log 資料夾> [--out 報表.xlsx] [--compare-out 比對.xlsx]");
+  console.error("用法：node --no-warnings web/smoke_test.cjs <_site> <Log 資料夾> [--out 報表.xlsx] [--compare-out 比對.xlsx] [--health-out 介面.xlsx]");
   process.exit(2);
 }
 const SITE = path.resolve(siteArg);
@@ -198,6 +200,29 @@ async function main() {
     });
     messages.splice(before);                       // 預期中的錯誤，移除以免影響後續檢查
     console.log(`✓ 錯誤檔案會回報：${err.text}`);
+  }
+  // 介面健康檢查（V24）：Log 資料夾內有 interfaces/ 子資料夾時一併測試
+  const IFX = path.join(LOGS, "interfaces");
+  if (fs.existsSync(IFX)) {
+    const ifaceFiles = fs.readdirSync(IFX).filter((n) => LOG_EXTS.includes(path.extname(n).toLowerCase()))
+      .map((name) => {
+        const buf = fs.readFileSync(path.join(IFX, name));
+        return { name, data: buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) };
+      });
+    const t2 = Date.now();
+    context.onmessage({ data: { type: "health", files: ifaceFiles } });
+    const h = await waitFor((m) => m.type === "health-done", "介面健康檢查");
+    // 與 tests/test_health.py 的情境一致：兩台都有 err-disabled → 嚴重
+    if (h.stats["嚴重"] !== 2) fail(`介面健康檢查結果不符：${JSON.stringify(h.stats)}`);
+    const problems = h.devices.reduce((n, d) => n + d.problems, 0);
+    if (problems !== 13) fail(`問題介面數不符：${problems}`);
+    const hx = Buffer.from(h.xlsx);
+    if (hx.length < 1000 || hx.subarray(0, 2).toString() !== "PK") fail("介面健康檢查輸出不是有效的 xlsx");
+    console.log(`✓ 介面健康檢查：${h.devices.length} 台設備、${problems} 個問題介面（${((Date.now() - t2) / 1000).toFixed(2)} 秒）`);
+    if (healthOutFile) {
+      fs.writeFileSync(healthOutFile, hx);
+      console.log(`✓ 介面健康檢查報表已存到 ${healthOutFile}（${hx.length} bytes）`);
+    }
   }
   clearTimeout(timer);
   console.log("✓ 網頁版煙霧測試通過");

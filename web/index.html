@@ -179,6 +179,32 @@
   td.st-rev { background: #ffe699; color: #5c3d00; }
   .more { color: var(--muted); font-size: 13px; margin: 8px 0 0; }
 
+  .h2-note { font-size: 13px; font-weight: 400; color: var(--muted); margin-left: 10px; }
+  .hint-left { color: var(--muted); font-size: 13px; margin: 12px 0 0; }
+  .devices { margin-top: 12px; border-top: 1px solid var(--line); }
+  .dev { border-bottom: 1px solid var(--line); }
+  .dev > summary, .dev-row { display: grid; grid-template-columns: 14px minmax(0, 1.3fr) minmax(0, 1fr) 84px minmax(0, 2.4fr);
+    gap: 10px; align-items: center; padding: 9px 6px; list-style: none; }
+  .dev > summary { cursor: pointer; }
+  .dev > summary::-webkit-details-marker { display: none; }
+  .dev > summary:hover { background: var(--drop); }
+  .dev > summary .host::before { content: "▸ "; color: var(--muted); }
+  .dev[open] > summary .host::before { content: "▾ "; }
+  .dev-row .host::before { content: "  "; }
+  .dev .host { font-weight: 700; overflow-wrap: anywhere; }
+  .dev .muted, .dev-row .muted { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; }
+  .lv-3 { background: #ff9999; color: #5c0f14; } .lv-2 { background: #ffe699; color: #5c3d00; }
+  .lv-1 { background: #ffff99; color: #5c4b00; } .lv-0 { background: #c6efce; color: #1e5631; }
+  .lv-x { background: #d9d9d9; color: #333; }
+  .dot.lv-3 { background: #e24b4a; } .dot.lv-2 { background: #ef9f27; } .dot.lv-1 { background: #d6c22b; }
+  .dot.lv-0 { background: #1d9e75; } .dot.lv-x { background: #9a9a9a; }
+  .dev .table-wrap { margin: 0 6px 12px 30px; }
+  .dev td.lv { font-weight: 700; white-space: nowrap; }
+  .dev td.issues { white-space: normal; min-width: 260px; }
+  .dev td.issues div + div { margin-top: 4px; }
+  .dev td.issues small { color: var(--muted); display: block; }
+
   footer { color: var(--muted); font-size: 13px; padding: 0 0 32px; }
   footer a { color: var(--accent); }
   footer p { margin: 4px 0; }
@@ -186,6 +212,11 @@
   @media (max-width: 560px) {
     .brand small { display: none; }
     .slots { grid-template-columns: minmax(0, 1fr); }
+    .dev > summary, .dev-row { grid-template-columns: 14px minmax(0, 1fr) 70px; }
+    .dev > summary .ip, .dev > summary .top, .dev-row .ip, .dev-row .top { display: none; }
+    .dev .table-wrap { margin-left: 6px; }
+    .dev td.issues { min-width: 0; }
+    .dev th:nth-child(2), .dev td:nth-child(2), .dev th:nth-child(3), .dev td:nth-child(3) { display: none; }
     #compare-items td { white-space: normal; word-break: break-word; }
     td.wrap { min-width: 0; }
     .tab { padding: 10px 12px; }
@@ -213,6 +244,7 @@
   <div class="tabs" role="tablist" aria-label="功能">
     <button class="tab" type="button" role="tab" id="tab-analyze" aria-controls="panel-analyze" aria-selected="true">分析 Log</button>
     <button class="tab" type="button" role="tab" id="tab-compare" aria-controls="panel-compare" aria-selected="false">維護設備比對</button>
+    <button class="tab" type="button" role="tab" id="tab-health" aria-controls="panel-health" aria-selected="false">介面健康檢查</button>
   </div>
 
   <div class="notice">
@@ -220,9 +252,9 @@
     <div>Log 與報表只在你的瀏覽器內處理，<b>不會上傳</b>到任何伺服器；解析引擎與桌面版 / exe 是同一份程式。第一次開啟需下載約 14 MB 執行環境，之後會使用瀏覽器快取。</div>
   </div>
 
-  <div id="panel-analyze" role="tabpanel" aria-labelledby="tab-analyze">
-  <section class="card">
-    <h2><span class="step">1</span>選擇 Log</h2>
+  <!-- 「選擇 Log」由「分析 Log」與「介面健康檢查」共用：選一次即可執行兩種功能 -->
+  <section class="card" id="shared-select">
+    <h2><span class="step">1</span>選擇 Log<span class="h2-note" id="select-note"></span></h2>
     <div class="drop" id="drop">
       <p>把 Log <b>資料夾</b>或<b>檔案</b>拖曳到這裡</p>
       <div class="btn-row">
@@ -252,6 +284,7 @@
     </div>
   </section>
 
+  <div id="panel-analyze" role="tabpanel" aria-labelledby="tab-analyze">
   <section class="card">
     <h2><span class="step">2</span>分析並產生報表</h2>
     <div class="run">
@@ -340,6 +373,35 @@
   </section>
   </div>
 
+  <div id="panel-health" role="tabpanel" aria-labelledby="tab-health" hidden>
+  <section class="card">
+    <h2><span class="step">2</span>介面健康檢查</h2>
+    <div class="run">
+      <button class="btn primary" type="button" id="run-health" disabled>開始檢查</button>
+      <div class="progress">
+        <div class="bar"><i id="bar-health"></i></div>
+        <div class="status" id="status-health" aria-live="polite">正在準備執行環境…</div>
+      </div>
+    </div>
+    <p class="hint-left">需要 Log 包含 <code>show interfaces</code>、<code>show interfaces status</code>（NX-OS：<code>show interface</code>、<code>show interface status</code>）；
+      支援 Cisco IOS / IOS-XE / C9800 / NX-OS。判斷規則依 Cisco 官方文件，報表「判斷規則」分頁附來源連結。</p>
+  </section>
+
+  <section class="card result" id="result-health">
+    <div class="result-head">
+      <h2 style="margin:0"><span class="step">3</span>檢查結果</h2>
+      <span class="spacer"></span>
+      <a class="btn primary" id="download-health" href="#" download>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M12 3v12m0 0-5-5m5 5 5-5M5 21h14"/></svg>
+        下載介面健康檢查報表
+      </a>
+    </div>
+    <div class="chips" id="chips-health"></div>
+    <p class="hint-left">點設備可展開問題介面；計數器是「上次清除以來」的累計值，確認時請 <code>clear counters</code> 後觀察是否持續增加。</p>
+    <div class="devices" id="health-devices"></div>
+  </section>
+  </div>
+
   <pre class="log" id="log" aria-label="執行紀錄"></pre>
 </main>
 
@@ -372,6 +434,7 @@
   let skipped = 0;
   let ready = false;
   let running = false;
+  let job = "";                        // 執行中的工作：analyze / compare / health（決定進度顯示在哪一頁）
   let downloadUrl = null;
   const reports = { old: null, new: null };     // 維護設備比對的兩份 .xlsx
   let compareUrl = null;
@@ -395,27 +458,33 @@
   }
   function updateRunButton() {
     $("run").disabled = !ready || running || selected.size === 0;
+    $("run-health").disabled = !ready || running || selected.size === 0;
     $("run-compare").disabled = !ready || running || !reports.old || !reports.new;
   }
 
-  // ── 標籤頁：分析 Log / 維護設備比對（網址 #compare 可直接開啟比對頁）─────────
-  const TABS = ["analyze", "compare"];
+  // ── 標籤頁：分析 Log / 維護設備比對 / 介面健康檢查（網址 #compare、#health 可直接開啟）──
+  const TABS = ["analyze", "compare", "health"];
+  let currentTab = "analyze";
   function showTab(name, updateHash) {
+    currentTab = name;
     for (const t of TABS) {
       $(`tab-${t}`).setAttribute("aria-selected", String(t === name));
       $(`tab-${t}`).tabIndex = t === name ? 0 : -1;
       $(`panel-${t}`).hidden = t !== name;
     }
-    if (updateHash) history.replaceState(null, "", name === "compare" ? "#compare" : location.pathname + location.search);
+    $("shared-select").hidden = name === "compare";     // 「選擇 Log」由分析 Log 與介面健康檢查共用
+    $("select-note").textContent = name === "health" ? "與「分析 Log」共用，選一次即可" : "";
+    if (updateHash) history.replaceState(null, "", name === "analyze" ? location.pathname + location.search : `#${name}`);
   }
   for (const t of TABS) $(`tab-${t}`).addEventListener("click", () => showTab(t, true));
   $("tab-analyze").parentElement.addEventListener("keydown", (e) => {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-    const next = $("tab-analyze").getAttribute("aria-selected") === "true" ? "compare" : "analyze";
+    const i = TABS.indexOf(currentTab);
+    const next = TABS[(i + (e.key === "ArrowRight" ? 1 : TABS.length - 1)) % TABS.length];
     showTab(next, true);
     $(`tab-${next}`).focus();
   });
-  showTab(location.hash === "#compare" ? "compare" : "analyze", false);
+  showTab(TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "analyze", false);
 
   // ── 選檔：過濾副檔名、略過 Office 暫存檔（~$）、同名檔自動加編號 ───────────
   function accept(file) {
@@ -597,6 +666,7 @@
   $("run-compare").addEventListener("click", async () => {
     if (!ready || running || !reports.old || !reports.new) return;
     running = true;
+    job = "compare";
     updateRunButton();
     $("result-compare").classList.remove("show");
     $("bar-compare").style.width = "30%";
@@ -627,6 +697,7 @@
     pill.className = "pill bad";
     setStatus(text);
     setStatusCompare(text);
+    setStatusHealth(text);
     logLine(text, "err");
   }
   worker.addEventListener("error", (e) => {
@@ -644,6 +715,7 @@
         pill.textContent = `就緒（${m.version}）`;
         pill.className = "pill ready";
         setStatus("請先選擇 Log，再按「開始分析」");
+        setStatusHealth("請先選擇 Log，再按「開始檢查」");
         logLine(`就緒（${m.version}）`);
         renderReports();
         break;
@@ -651,8 +723,18 @@
         logLine(m.text);
         break;
       case "progress":
-        setProgress(m.done, m.total);
-        setStatus(`分析中… ${m.done} / ${m.total}`);
+        if (job === "health") {
+          $("bar-health").style.width = `${Math.round(m.done / m.total * 100)}%`;
+          setStatusHealth(`檢查中… ${m.done} / ${m.total}`);
+        } else {
+          setProgress(m.done, m.total);
+          setStatus(`分析中… ${m.done} / ${m.total}`);
+        }
+        break;
+      case "health-done":
+        running = false;
+        showHealth(m);
+        updateRunButton();
         break;
       case "done":
         running = false;
@@ -670,6 +752,10 @@
           $("bar-compare").style.width = "0";
           setStatusCompare(`比對失敗：${m.text}`);
           logLine(`比對失敗：${m.text}`, "err");
+        } else if (m.job === "health") {
+          $("bar-health").style.width = "0";
+          setStatusHealth(`檢查失敗：${m.text}`);
+          logLine(`介面健康檢查失敗：${m.text}`, "err");
         } else {
           setStatus(`分析失敗：${m.text}`);
           logLine(`分析失敗：${m.text}`, "err");
@@ -732,6 +818,7 @@
   $("run").addEventListener("click", async () => {
     if (!ready || running || !selected.size) return;
     running = true;
+    job = "analyze";
     updateRunButton();
     $("result").classList.remove("show");
     setProgress(0, 1);
@@ -745,6 +832,98 @@
       running = false;
       updateRunButton();
       setStatus(`讀取檔案失敗：${err && err.message ? err.message : err}`);
+    }
+  });
+
+  // ── 介面健康檢查（V24）────────────────────────────────────────────────────
+  function setStatusHealth(text) { $("status-health").textContent = text; }
+  let healthUrl = null;
+  const LV_CLASS = (lv) => (lv < 0 ? "lv-x" : `lv-${lv}`);
+  const el = (tag, cls, text) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  };
+
+  function deviceSummary(d, tag) {
+    const row = el(tag, tag === "div" ? "dev-row" : "");
+    const top = d.level > 0 ? d.top : (d.result === "正常" ? "無異常" : d.top || d.result);
+    row.append(el("span", `dot ${LV_CLASS(d.level)}`), el("span", "host", d.host), el("span", "muted ip", d.ip),
+               el("span", "muted", d.total ? `${d.problems} / ${d.total}` : d.result), el("span", "muted top", top));
+    row.children[0].title = d.result;
+    return row;
+  }
+
+  function deviceDetail(d) {
+    if (!d.rows.length) return deviceSummary(d, "div");
+    const box = el("details", "dev");
+    box.append(deviceSummary(d, "summary"));
+    const table = el("table");
+    const head = el("tr");
+    ["介面", "狀態", "雙工 / 速度", "判定", "問題與建議"].forEach((t) => head.append(el("th", "", t)));
+    table.append(el("thead"), el("tbody"));
+    table.tHead.append(head);
+    for (const r of d.rows) {
+      const tr = el("tr");
+      const issues = el("td", "issues");
+      r.issues.forEach((text, i) => {
+        const line = el("div", "", text);
+        line.append(el("small", "", `→ ${r.advice[i]}`));
+        issues.append(line);
+      });
+      tr.append(el("td", "", r.name), el("td", "", r.status), el("td", "", [r.duplex, r.speed].filter(Boolean).join(" / ")),
+                el("td", `lv ${LV_CLASS(r.level)}`, r.levelName), issues);
+      table.tBodies[0].append(tr);
+    }
+    const wrap = el("div", "table-wrap");
+    wrap.append(table);
+    box.append(wrap);
+    if (d.level >= 3) box.open = true;               // 嚴重的設備預設展開
+    return box;
+  }
+
+  function showHealth(m) {
+    if (healthUrl) URL.revokeObjectURL(healthUrl);
+    healthUrl = URL.createObjectURL(new Blob([m.xlsx], {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    }));
+    const link = $("download-health");
+    link.href = healthUrl;
+    link.download = m.fileName;
+    const chipLv = { "嚴重": "lv-3", "警告": "lv-2", "注意": "lv-1", "正常": "lv-0" };
+    $("chips-health").replaceChildren(...Object.entries(m.stats).filter(([k, v]) => v || chipLv[k]).map(([k, v]) => {
+      const chip = el("span", `chip ${chipLv[k] || "lv-x"}`, `${k} `);
+      chip.append(el("b", "", String(v)), " 台");
+      return chip;
+    }));
+    $("health-devices").replaceChildren(...m.devices.map(deviceDetail));
+    $("bar-health").style.width = "100%";
+    const s = m.stats;
+    setStatusHealth(`完成：嚴重 ${s["嚴重"]}、警告 ${s["警告"]}、注意 ${s["注意"]}、正常 ${s["正常"]} 台` +
+                    (s["無介面資料"] ? `；${s["無介面資料"]} 台 Log 沒有介面資料` : ""));
+    logLine(`介面健康檢查完成：${m.fileName}`);
+    $("result-health").classList.add("show");
+    $("result-health").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  $("run-health").addEventListener("click", async () => {
+    if (!ready || running || !selected.size) return;
+    running = true;
+    job = "health";
+    updateRunButton();
+    $("result-health").classList.remove("show");
+    $("bar-health").style.width = "0";
+    setStatusHealth("讀取檔案…");
+    logLine(`開始介面健康檢查 ${selected.size} 個檔案`);
+    try {
+      const files = [];
+      for (const [name, file] of selected) files.push({ name, data: await file.arrayBuffer() });
+      worker.postMessage({ type: "health", files }, files.map((f) => f.data));
+    } catch (err) {
+      running = false;
+      updateRunButton();
+      setStatusHealth(`讀取檔案失敗：${err && err.message ? err.message : err}`);
     }
   });
 })();

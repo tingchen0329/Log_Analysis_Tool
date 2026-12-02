@@ -3,7 +3,8 @@
 # Cisco_Log_Analysis.py
 #
 # 功能：讀取 Cisco / Aruba / FortiGate 設備 Log 檔案，解析設備資訊並彙整輸出成 Excel 報表；
-#       並可比對上季 / 本季兩份維護報表，列出新增、移除、換機與欄位異動（維護設備比對）。
+#       並可比對上季 / 本季兩份維護報表，列出新增、移除、換機與欄位異動（維護設備比對）；
+#       以及依 Cisco 官方文件判斷每個實體介面是否有問題（介面健康檢查）。
 #
 # 支援設備：
 #   - Cisco C9800 WLC / EWC（IOS-XE，含 HA SSO 雙機判定）
@@ -20,6 +21,7 @@
 #   GUI：python Cisco_Log_Analysis.py             （或 pythonw 無黑視窗）
 #   CLI：python Cisco_Log_Analysis.py <Log資料夾> [-o 報表.xlsx] [--compare-with 上季.xlsx]
 #   比對：python Cisco_Log_Analysis.py --compare 上季.xlsx 本季.xlsx [-o 比對.xlsx]
+#   介面：python Cisco_Log_Analysis.py <Log資料夾> --health [-o 介面健康檢查.xlsx]
 #
 # 程式架構（依檔案順序，各區塊以「# N. 標題」分隔）：
 #    1. 全域常數            欄位清單、環境狀態關鍵字、提示符 Regex
@@ -32,20 +34,22 @@
 #   13. analyze_folder      分析引擎：Stack / HA 合併、排序、「○」標記（GUI / CLI / 網頁版共用）
 #   14. Excel 輸出          build_sheets / write_workbook / write_excel
 #   15. 維護設備比對        compare_reports / write_compare_excel（設備總表顏色標註）
-#   16. GUI（Tkinter）      分析 Log / 維護設備比對兩種模式；背景執行緒解析，Tk 只在主執行緒
+#   15-1. 介面健康檢查      analyze_health / write_health_excel（show interfaces 計數器 → 問題介面）
+#   16. GUI（Tkinter）      分析 Log / 維護設備比對 / 介面健康檢查三種模式；背景執行緒解析，Tk 只在主執行緒
 #   17. 程式進入點          無參數開 GUI；帶參數為 CLI
 #
 # 版本：見 APP_VERSION；V19 起的完整版本紀錄見 CHANGELOG.md
-# V23 重點：
-#   - 新增維護設備比對（上季 / 本季維護報表 → 差異報表，第一頁「設備總表」以顏色標註）
-#   - AireOS 2504 的 Fan Status 為轉速（3500 rpm），轉速 > 0 判為正常
-#   - 讀檔自動判斷 UTF-16 / UTF-8 / Big5，並清除 --More-- 分頁殘留；指令縮寫允許 1 個字母
+# V24 重點：
+#   - 新增介面健康檢查（Cisco IOS / IOS-XE / C9800 / NX-OS）：err-disabled、雙工不符、CRC、
+#     Stomped CRC、Giants、緩衝不足、Output errors / drops、Link flap，依 Cisco 官方文件分級
+#   - 報表：摘要（Hostname 超連結）、問題介面、介面明細（每台可收合）、判斷規則（附 Cisco 文件連結）
 # =============================================================================
 
 
 # ── 標準函式庫 ────────────────────────────────────────────────────────────────
 import argparse
 import ipaddress
+import math
 import os
 import queue
 import re
@@ -74,7 +78,7 @@ except ImportError:                                   # pragma: no cover
 # 1. 全域常數
 # ==============================================================================
 
-APP_VERSION = "V23"
+APP_VERSION = "V24"
 MARK = "○"                       # Stack / HA 非首列「與首列共用」標記
 
 # ── Syslog：擷取等級 0~4（保留時間戳記），並排除雜訊 ─────────────────────────
@@ -1691,6 +1695,7 @@ class FileResult:
     summary: str = ""
     error: str = ""
     seconds: float = 0.0
+    health: Optional["HealthDevice"] = None      # 介面健康檢查（V24）；未解析的檔案為 None
 
 
 def analyze_file(path: str) -> FileResult:
@@ -1708,6 +1713,7 @@ def analyze_file(path: str) -> FileResult:
             res.rows = parser.generate_rows()
             if hasattr(parser, "get_ap_rows"):
                 res.aps = [dict(ap, source=fname) for ap in parser.get_ap_rows()]
+            res.health = device_health(parser, res.dev_type)
             layout = "HA" if parser.info.is_ha else ("Stack" if parser.info.is_stack else "Single")
             res.summary = f"{res.dev_type} | {layout} | {len(res.rows)} 台"
     except Exception as e:                                   # 單檔失敗不影響其他檔案
@@ -2532,6 +2538,651 @@ def default_compare_name(old_path: str, new_path: str) -> str:
 
 
 # ==============================================================================
+# 15-1. 介面健康檢查（V24）：show interfaces 計數器 → 問題介面判斷
+# ==============================================================================
+#
+# 支援：Cisco IOS / IOS-XE Switch（含 Stack）、C9800 WLC、NX-OS。其他平台列為「此平台未支援」。
+# 資料來源（缺少的指令只會讓對應欄位空白，不會中斷）：
+#   show interfaces            計數器、雙工 / 速度、Last clearing of counters
+#   show interfaces status     狀態（connected / notconnect / err-disabled…）、VLAN、雙工、速度、類型
+#   show interfaces counters errors   FCS / Align / Late-Col 等（補 show interfaces 沒有的欄位）
+#   show interfaces status err-disabled / show errdisable recovery / show logging   err-disabled 原因
+#   show logging               Link down 次數（%LINK-3-UPDOWN、%ETHPORT-5-IF_DOWN_*）
+#
+# 判斷規則依 Cisco 官方文件（來源見 HEALTH_RULES，報表「判斷規則」分頁同步列出）：
+#   - err-disabled：port 已被關閉，不收送任何流量（Recover Errdisable Port State, 69980）
+#   - Collisions 在半雙工是正常的，全雙工不應出現（Troubleshoot Switch Port and Interface Problems, 12027）
+#   - 全雙工下 FCS / CRC / Alignment / Runts 增加 → 檢查雙工不符或實體層（12027）
+#   - 半雙工：錯誤佔總流量 1% 以內通常可接受（12027）
+#   - Output drops 以「drops ÷ 輸出量」計算比例判斷影響（Catalyst 9000 Output Drops, 220491）；
+#     Catalyst 9000 的 output drops 以 bytes 計，分母改用 output bytes
+#   - NX-OS Stomped CRC：錯誤來自上游 cut-through 設備，不是本鏈路（Nexus 9000 CRC, 216239）
+# 計數器是「上次清除以來」的累計值，單次快照看不出是否持續增加：
+#   報表列出 Last clearing，並以比例而非絕對數字分級；確認時依 Cisco 建議 clear counters 後再觀察。
+# 比例門檻（全雙工 CRC、Output drops、Link down 次數）Cisco 沒有給固定數字，為本工具的預設值，
+# 集中在下方常數，可依現場調整。
+
+LV_OK, LV_NOTE, LV_WARN, LV_CRIT = 0, 1, 2, 3
+LEVEL_NAME = {LV_CRIT: "嚴重", LV_WARN: "警告", LV_NOTE: "注意", LV_OK: "正常"}
+LEVEL_FILL = {LV_CRIT: "FF9999", LV_WARN: "FFE699", LV_NOTE: "FFFF99", LV_OK: "C6EFCE"}
+FILL_NODATA = "D9D9D9"
+
+CRC_RATIO_WARN = 1e-4            # 全雙工 CRC / 輸入封包 ≥ 0.01% → 警告（> 0 → 注意）【工具預設值】
+HALF_DUPLEX_ERR_RATIO = 0.01     # 半雙工錯誤 / 輸入封包 ≥ 1% → 警告【Cisco 12027】
+DROP_RATIO_NOTE = 1e-3           # Output drops ≥ 0.1% → 注意【工具預設值】
+DROP_RATIO_WARN = 1e-2           # Output drops ≥ 1% → 警告【工具預設值】
+FLAP_NOTE, FLAP_WARN = 3, 10     # Log 內 Link down 次數 ≥ 3 → 注意、≥ 10 → 警告【工具預設值】
+
+DOC_ERRDISABLE = "https://www.cisco.com/c/en/us/support/docs/lan-switching/spanning-tree-protocol/69980-errdisable-recovery.html"
+DOC_PORT = "https://www.cisco.com/c/en/us/support/docs/switches/catalyst-6500-series-switches/12027-53.html"
+DOC_DROPS = "https://www.cisco.com/c/en/us/support/docs/switches/catalyst-9600-series-switches/220491-understand-output-drops-on-high-speed-in.html"
+DOC_FLAP = "https://www.cisco.com/c/en/us/support/docs/switches/catalyst-9500-series-switches/218397-troubleshoot-port-flaps-on-catalyst-9000.html"
+DOC_STOMP = "https://www.cisco.com/c/en/us/support/docs/switches/nexus-9000-series-switches/216239-nexus-9000-cloud-scale-asic-crc-identifi.html"
+
+# (等級, 規則, 條件, 門檻來源, Cisco 文件)：報表「判斷規則」分頁
+HEALTH_RULES = [
+    ("嚴重", "err-disabled", "介面狀態為 err-disabled（原因取自 status err-disabled / errdisable recovery / Log）",
+     "Cisco：port 已被關閉，不收送任何流量；先排除原因再恢復", DOC_ERRDISABLE),
+    ("警告", "半雙工連線", "已連線且雙工為 half / a-half",
+     "Cisco：雙工不符造成極慢、斷續、斷線", DOC_PORT),
+    ("警告", "全雙工出現 collisions", "非半雙工，但 collisions 或 late collision > 0",
+     "Cisco：全雙工不應出現 collisions → 雙工不符", DOC_PORT),
+    ("注意 / 警告", "CRC / FCS 錯誤（全雙工）", f"CRC+Runts+Align > 0 為注意；佔輸入封包 ≥ {CRC_RATIO_WARN:.2%} 為警告",
+     "Cisco：實體層（線材、光模組、port、網卡）或雙工不符；門檻比例為工具預設值", DOC_PORT),
+    ("警告", "錯誤過多（半雙工）", f"半雙工錯誤佔輸入封包 ≥ {HALF_DUPLEX_ERR_RATIO:.0%}",
+     "Cisco：半雙工錯誤 1% 以內通常可接受", DOC_PORT),
+    ("注意", "Stomped CRC（NX-OS）", "Stomped CRC > 0",
+     "Cisco：錯誤來自上游 cut-through 設備，不是本鏈路；NX-OS 10.2(1) 起才有此計數器", DOC_STOMP),
+    ("注意", "Giants", "Giants > 0", "Cisco：多為對端網卡問題", DOC_PORT),
+    ("注意", "Input 緩衝不足", "overrun / ignored / no buffer > 0", "Cisco：broadcast storm 或突發流量", DOC_PORT),
+    ("注意", "Output errors", "output errors > 0", "Cisco：輸出佇列不足或介面超額使用", DOC_FLAP),
+    ("注意 / 警告", "Output drops", f"drops ÷ 輸出量 ≥ {DROP_RATIO_NOTE:.1%} 注意、≥ {DROP_RATIO_WARN:.0%} 警告；C9000 以 bytes 計",
+     "Cisco：多為超額訂閱 / micro-burst；門檻比例為工具預設值", DOC_DROPS),
+    ("注意 / 警告", "Link flap", f"Log 內 Link down ≥ {FLAP_NOTE} 次注意、≥ {FLAP_WARN} 次警告",
+     "Cisco：port flap 多為實體層（線材、光模組）；次數門檻為工具預設值", DOC_FLAP),
+    ("不判定", "notconnect / disabled", "未接線、管理性關閉", "Cisco：多數交換器本來就有 notconnect 的 port", DOC_PORT),
+]
+
+# 介面名稱：長名稱 / 縮寫 → 族群代碼（show interfaces 用長名稱，status 用縮寫）
+IFACE_FAMILY = [("twentyfivegige", "twe"), ("twogigabitethernet", "tw"), ("fivegigabitethernet", "fi"),
+                ("tengigabitethernet", "te"), ("fortygigabitethernet", "fo"), ("hundredgige", "hu"),
+                ("appgigabitethernet", "ap"), ("gigabitethernet", "gi"), ("fastethernet", "fa"),
+                ("ethernet", "eth"), ("port-channel", "po"), ("mgmt", "mgmt")]
+IFACE_SHORT = {"twe": "Twe", "tw": "Tw", "fi": "Fi", "te": "Te", "fo": "Fo", "hu": "Hu", "ap": "Ap",
+               "gi": "Gi", "fa": "Fa", "eth": "Eth", "po": "Po", "mgmt": "mgmt"}
+PHYSICAL_FAMILIES = {"twe", "tw", "fi", "te", "fo", "hu", "gi", "fa", "eth", "mgmt"}
+IFACE_NAME_RE = re.compile(r"^([A-Za-z][A-Za-z\-]*?)\s*(\d[\d/.:]*)$")
+
+IFACE_HEADER_RE = re.compile(
+    r"^(?P<name>[A-Za-z][\w\-]*\d[\d/.:]*) is (?P<state>administratively down|up|down|deleted)"
+    r"(?:\s*\((?P<why>[^)\n]*)\))?(?:, line protocol is (?P<proto>\w+)(?:\s*\((?P<pstat>[^)\n]*)\))?)?[ \t]*$",
+    re.M)
+STATUS_WORDS = (r"connected|notconnec\w*|disabled|err-?disabled|errDisab\w*|inactive|monitoring|sfpAbsent|"
+                r"xcvrAbsen\w*|noOperMem\w*|suspnd|suspended|channelDo\w*|linkFlapE\w*|faulty")
+STATUS_WORD_RE = re.compile(rf"(?:{STATUS_WORDS})$", re.I)
+STATUS_LINE_RE = re.compile(rf"^(\S+)\s+(.*?)\s*\b({STATUS_WORDS})\s+(\S+)\s+(\S+)\s+(\S+)\s*(.*)$", re.I)
+ERRDIS_REASON_LOG_RE = re.compile(r"%PM-\d-ERR_DISABLE:\s*(\S+) error detected on (\S+?)[,\s]")
+FLAP_RE = re.compile(r"%LINK-3-UPDOWN: Interface (\S+?), changed state to down"
+                     r"|%ETHPORT-5-IF_DOWN_\w+: Interface (\S+?) is down")
+
+# show interfaces 計數器：(欄位, Regex)。IOS 以逗號分隔，NX-OS 以空白分隔，兩者共用
+IFACE_COUNTERS = [
+    ("in_pkts", r"(\d+) (?:packets input|input packets)"),
+    ("out_pkts", r"(\d+) (?:packets output|output packets)"),
+    ("out_bytes", r"\d+ (?:packets output|output packets),?\s+(\d+) bytes"),
+    ("runts", r"(\d+) runts"), ("giants", r"(\d+) giants"), ("crc", r"(\d+) CRC"),
+    ("in_errors", r"(\d+) input errors?\b"), ("frame", r"(\d+) frame\b"), ("overrun", r"(\d+) overrun\b"),
+    ("ignored", r"(\d+) ignored"), ("no_buffer", r"(\d+) no buffer"),
+    ("out_errors", r"(\d+) output errors?\b"), ("collisions", r"(\d+) collisions?\b"),
+    ("late_col", r"(\d+) late collisions?\b"), ("resets", r"(\d+) interface resets"),
+    ("stomped", r"(\d+) Stomped CRC"), ("out_drops", r"Total output drops: (\d+)|(\d+) output discard"),
+]
+IFACE_COUNTER_RES = [(k, re.compile(p, re.I)) for k, p in IFACE_COUNTERS]
+LAST_CLEAR_RE = re.compile(r'Last clearing of "show interfaces?" counters (\S+)', re.I)
+DUPLEX_RE = re.compile(r"^\s*(full|half|auto)-duplex,\s*([^,\n]+)", re.I | re.M)
+DESC_RE = re.compile(r"^\s*Description:\s*(.*)$", re.M)
+
+
+def fmt_ratio(x: float) -> str:
+    """比例 → 百分比字串，小數位數隨大小調整（0.5% / 0.012% / 0.00004%）。"""
+    if x <= 0:
+        return "0%"
+    pct = x * 100
+    digits = min(8, max(2, 1 - int(math.floor(math.log10(pct)))))     # 至少 2 位有效數字
+    return f"{pct:.{digits}f}%"
+
+
+def iface_key(name: str) -> Tuple[str, str]:
+    """介面名稱 → (族群代碼, 編號)；長名稱與縮寫對到同一個鍵（GigabitEthernet1/0/1 ⇔ Gi1/0/1）。"""
+    m = IFACE_NAME_RE.match(name.strip())
+    if not m:
+        return name.strip().lower(), ""
+    prefix = m.group(1).lower()
+    for long_name, code in IFACE_FAMILY:
+        if prefix == long_name:
+            return code, m.group(2)
+    short = {"et": "eth", "eth": "eth"}.get(prefix, prefix)
+    for code in IFACE_SHORT:
+        if short == code:
+            return code, m.group(2)
+    for long_name, code in IFACE_FAMILY:              # 其他縮寫（GigE、TenGig…）以字首判斷
+        if long_name.startswith(prefix) and len(prefix) >= 2:
+            return code, m.group(2)
+    return prefix, m.group(2)
+
+
+def iface_short(name: str) -> str:
+    code, num = iface_key(name)
+    return f"{IFACE_SHORT.get(code, code)}{num}" if num else name
+
+
+@dataclass
+class Finding:
+    level: int
+    title: str                       # 一句話說明（含數字）
+    advice: str                      # 建議處理方式
+
+
+@dataclass
+class IfaceRow:
+    name: str                        # 縮寫（Gi1/0/1）
+    desc: str = ""
+    status: str = ""                 # connected / notconnect / err-disabled / disabled…
+    vlan: str = ""
+    duplex: str = ""                 # full / half / a-full / a-half / auto
+    speed: str = ""
+    ptype: str = ""
+    counters: Dict[str, int] = field(default_factory=dict)
+    last_clear: str = ""
+    flaps: int = 0
+    errdis_reason: str = ""
+    drop_pct: Optional[float] = None
+    findings: List[Finding] = field(default_factory=list)
+
+    @property
+    def level(self) -> int:
+        return max((f.level for f in self.findings), default=LV_OK)
+
+    def c(self, key: str) -> int:
+        return self.counters.get(key, 0)
+
+
+@dataclass
+class HealthDevice:
+    host: str
+    ip: str
+    model: str
+    dev_type: str
+    source: str
+    supported: bool
+    rows: List[IfaceRow] = field(default_factory=list)
+    note: str = ""                   # 無資料 / 未支援的說明
+
+    @property
+    def has_data(self) -> bool:
+        return bool(self.rows)
+
+    @property
+    def level(self) -> int:
+        return max((r.level for r in self.rows), default=LV_OK)
+
+    def count(self, level: int) -> int:
+        return sum(1 for r in self.rows if r.level == level)
+
+    @property
+    def result(self) -> str:
+        if not self.supported:
+            return "此平台未支援"
+        return LEVEL_NAME[self.level] if self.has_data else "無介面資料"
+
+    def top_issue(self) -> str:
+        worst = max(self.rows, key=lambda r: r.level, default=None)
+        if not worst or worst.level == LV_OK:
+            return self.note
+        f = max(worst.findings, key=lambda x: x.level)
+        return f"{worst.name} {f.title}"
+
+    def last_clear(self) -> str:
+        values = Counter(r.last_clear for r in self.rows if r.last_clear)
+        return values.most_common(1)[0][0] if values else ""
+
+
+def _status_norm(status: str) -> str:
+    s = status.lower().replace("_", "")
+    if "errdis" in s.replace("-", "") or "linkflape" in s:
+        return "err-disabled"
+    if s.startswith("notconnec"):
+        return "notconnect"
+    return status
+
+
+def parse_show_interfaces(text: str) -> Dict[Tuple[str, str], IfaceRow]:
+    """show interfaces（IOS）/ show interface（NX-OS）→ {介面鍵: IfaceRow}。"""
+    rows: Dict[Tuple[str, str], IfaceRow] = {}
+    heads = list(IFACE_HEADER_RE.finditer(text))
+    for i, m in enumerate(heads):
+        block = text[m.end():heads[i + 1].start() if i + 1 < len(heads) else len(text)]
+        key = iface_key(m.group("name"))
+        if key[0] not in PHYSICAL_FAMILIES or key in rows:
+            continue
+        row = IfaceRow(iface_short(m.group("name")))
+        why = " ".join(x for x in (m.group("why"), m.group("pstat")) if x)
+        state = m.group("state").lower()
+        if re.search(r"err-?disabled|errdisabled|error disabled", why, re.I):
+            row.status = "err-disabled"
+        elif state == "administratively down" or re.search(r"administratively down", why, re.I):
+            row.status = "disabled"
+        elif state == "up" and (m.group("proto") or "up").lower() == "up":
+            row.status = "connected"
+        else:
+            row.status = "notconnect"
+        counters: Dict[str, int] = {}
+        for k, rx in IFACE_COUNTER_RES:
+            hit = rx.search(block)
+            if hit:
+                counters[k] = int(next(g for g in hit.groups() if g is not None))
+        row.counters = counters
+        d = DUPLEX_RE.search(block)
+        if d:
+            row.duplex = d.group(1).lower()
+            row.speed = d.group(2).strip()
+        lc = LAST_CLEAR_RE.search(block)
+        row.last_clear = lc.group(1) if lc else ""
+        desc = DESC_RE.search(block)
+        row.desc = desc.group(1).strip() if desc else ""
+        rows[key] = row
+    return rows
+
+
+def parse_interfaces_status(text: str) -> Dict[Tuple[str, str], Dict[str, str]]:
+    """show interfaces status → {介面鍵: {status, vlan, duplex, speed, type, name}}。"""
+    out: Dict[Tuple[str, str], Dict[str, str]] = {}
+    col = -1                                           # 標題列「Status」的欄位起點（固定寬度表格）
+    for line in text.splitlines():
+        line = line.rstrip()
+        if line.split()[:1] == ["Port"] and "Status" in line:
+            col = line.index("Status")
+            continue
+        port = line.split()[0] if line.strip() else ""
+        key = iface_key(port)
+        if not port or key[0] not in PHYSICAL_FAMILIES:
+            continue
+        rest = line[col:].split() if col > 0 and len(line) > col and line[col - 1] == " " else []
+        if len(rest) >= 4 and STATUS_WORD_RE.match(rest[0]):        # 依欄位位置（Description 有空白也不受影響）
+            st, vlan, duplex, speed, ptype = rest[0], rest[1], rest[2], rest[3], " ".join(rest[4:])
+            name = line[len(port):col].strip()
+        else:
+            m = STATUS_LINE_RE.match(line)
+            if not m:
+                continue
+            name, st, vlan, duplex, speed, ptype = (m.group(2).strip(), m.group(3), m.group(4),
+                                                    m.group(5), m.group(6), m.group(7).strip())
+        out[key] = {"port": port, "name": name, "status": _status_norm(st), "vlan": vlan,
+                    "duplex": duplex, "speed": speed, "type": ptype}
+    return out
+
+
+def parse_counters_errors(text: str) -> Dict[Tuple[str, str], Dict[str, int]]:
+    """show interfaces counters errors（多個表格，各有 Port 標題列）→ {介面鍵: {欄位: 值}}。"""
+    out: Dict[Tuple[str, str], Dict[str, int]] = {}
+    header: List[str] = []
+    for line in text.splitlines():
+        tokens = line.split()
+        if not tokens or set(line.strip()) <= set("- "):
+            continue
+        if tokens[0].lower() == "port":
+            header = [t.lower() for t in tokens]
+            continue
+        if header and len(tokens) == len(header):
+            key = iface_key(tokens[0])
+            if key[0] in PHYSICAL_FAMILIES:
+                vals = out.setdefault(key, {})
+                for h, v in zip(header[1:], tokens[1:]):
+                    if v.isdigit():
+                        vals[h] = int(v)
+    return out
+
+
+def parse_errdisable_reasons(*texts: str) -> Dict[Tuple[str, str], str]:
+    """err-disabled 原因：status err-disabled / errdisable recovery 的表格，以及 Log 的 %PM-4-ERR_DISABLE。"""
+    out: Dict[Tuple[str, str], str] = {}
+    for text in texts:
+        for line in text.splitlines():
+            m = ERRDIS_REASON_LOG_RE.search(line)
+            if m:
+                out[iface_key(m.group(2))] = m.group(1)
+                continue
+            tokens = line.split()
+            if len(tokens) >= 2 and iface_key(tokens[0])[0] in PHYSICAL_FAMILIES:
+                if "err-disabled" in tokens and tokens.index("err-disabled") + 1 < len(tokens):
+                    out[iface_key(tokens[0])] = tokens[tokens.index("err-disabled") + 1]
+                elif len(tokens) in (2, 3) and not tokens[1].isdigit() and (len(tokens) == 2 or tokens[2].isdigit()):
+                    out.setdefault(iface_key(tokens[0]), tokens[1])   # errdisable recovery：Interface Reason Time
+    return out
+
+
+def count_link_flaps(log_text: str) -> Counter:
+    flaps: Counter = Counter()
+    for m in FLAP_RE.finditer(log_text):
+        flaps[iface_key(m.group(1) or m.group(2))] += 1
+    return flaps
+
+
+def evaluate_interface(row: IfaceRow, drops_in_bytes: bool = False):
+    """依 Cisco 文件規則產生 Finding（規則與來源見 HEALTH_RULES）。"""
+    f = row.findings
+    c = row.c
+    if row.status == "err-disabled":
+        reason = f"（原因：{row.errdis_reason}）" if row.errdis_reason else ""
+        f.append(Finding(LV_CRIT, f"err-disabled{reason}",
+                         "先依原因排除問題，再 shutdown / no shutdown 恢復；show errdisable recovery 可查自動恢復設定"))
+    connected = row.status == "connected"
+    half = "half" in row.duplex.lower()
+    in_pkts = c("in_pkts")
+    if connected and half:
+        extra = f"，late collision {c('late_col'):,}" if c("late_col") else ""
+        f.append(Finding(LV_WARN, f"半雙工連線（{row.duplex}{extra}）",
+                         "確認兩端速度 / 雙工設定一致（兩端都 auto 或都固定 full）；late collision 也可能是線路過長"))
+    if not half and (c("collisions") or c("late_col")):
+        parts = [f"{n} {c(k):,}" for k, n in (("collisions", "collisions"), ("late_col", "late collision")) if c(k)]
+        f.append(Finding(LV_WARN, f"全雙工卻有 {' / '.join(parts)}",
+                         "Cisco：全雙工不應出現 collisions，檢查對端是否為半雙工（雙工不符）"))
+    stomped = c("stomped")
+    phys = max(c("crc") - stomped, 0) + c("runts") + c("align")
+    if phys:
+        ratio = phys / in_pkts if in_pkts else 1.0
+        if half:
+            if ratio >= HALF_DUPLEX_ERR_RATIO:
+                f.append(Finding(LV_WARN, f"半雙工錯誤 {phys:,}（{fmt_ratio(ratio)}）",
+                                 "Cisco：半雙工錯誤超過 1% 需處理，建議改為全雙工"))
+        else:
+            parts = [f"CRC {max(c('crc') - stomped, 0):,}"] + \
+                [f"{n} {c(k):,}" for k, n in (("runts", "Runts"), ("align", "Align")) if c(k)]
+            f.append(Finding(LV_WARN if ratio >= CRC_RATIO_WARN else LV_NOTE,
+                             f"{' / '.join(parts)}（{fmt_ratio(ratio)}）",
+                             "檢查線材 / 光模組 / 跳線與對端網卡，並確認雙工；clear counters 後觀察是否持續增加"))
+    if stomped:
+        f.append(Finding(LV_NOTE, f"Stomped CRC {stomped:,}",
+                         "錯誤來自上游 cut-through 設備，往對端設備的 ingress 介面追查，不是本鏈路"))
+    if c("giants"):
+        f.append(Finding(LV_NOTE, f"Giants {c('giants'):,}", "Cisco：多為對端網卡問題，檢查對端設備"))
+    buf = {n: c(k) for k, n in (("overrun", "overrun"), ("ignored", "ignored"), ("no_buffer", "no buffer")) if c(k)}
+    if buf:
+        f.append(Finding(LV_NOTE, "Input " + " / ".join(f"{n} {v:,}" for n, v in buf.items()),
+                         "Cisco：broadcast storm 或突發流量造成緩衝不足，檢查廣播量與迴圈"))
+    if c("out_errors"):
+        f.append(Finding(LV_NOTE, f"Output errors {c('out_errors'):,}", "輸出佇列不足或介面超額使用，檢查流量與 QoS"))
+    drops = c("out_drops")
+    base = c("out_bytes") if drops_in_bytes else c("out_pkts")
+    if drops and base:
+        row.drop_pct = drops / base
+        if row.drop_pct >= DROP_RATIO_NOTE:
+            f.append(Finding(LV_WARN if row.drop_pct >= DROP_RATIO_WARN else LV_NOTE,
+                             f"Output drops {drops:,}（{fmt_ratio(row.drop_pct)}）",
+                             "Cisco：多為超額訂閱或 micro-burst（多對一、10G→1G），檢查流量與佇列 buffer"))
+    if row.flaps >= FLAP_NOTE:
+        f.append(Finding(LV_WARN if row.flaps >= FLAP_WARN else LV_NOTE, f"Link down {row.flaps} 次（Log 期間）",
+                         "Cisco：port flap 多為實體層，更換線材 / 光模組或改接其他 port 確認"))
+
+
+HEALTH_TYPES = {"Switch", "WLC", "NX-OS"}        # 有 show interfaces 的平台（IOS / IOS-XE / C9800 / NX-OS）
+
+
+def device_health(parser: "BaseParser", dev_type: str) -> HealthDevice:
+    """analyze_file 呼叫：支援的平台解析介面，其他平台標示未支援；介面解析失敗不影響維護報表。"""
+    if dev_type not in HEALTH_TYPES:
+        model = next((u.model for u in parser.units if u.model not in ("", "Unknown")), "Unknown")
+        return HealthDevice(parser.info.hostname, parser.info.oob_ip, model, dev_type, parser.source, False,
+                            note="此平台的介面格式尚未支援")
+    try:
+        return collect_interfaces(parser, dev_type)
+    except Exception as e:                                   # pragma: no cover
+        return HealthDevice(parser.info.hostname, parser.info.oob_ip, "Unknown", dev_type, parser.source,
+                            True, note=f"介面解析失敗：{type(e).__name__}: {e}")
+
+
+def collect_interfaces(parser: "BaseParser", dev_type: str) -> HealthDevice:
+    """由已完成 run_all() 的解析器取出介面資料並判斷。"""
+    model = next((u.model for u in parser.units if u.model not in ("", "Unknown")), "Unknown")
+    dev = HealthDevice(parser.info.hostname, parser.info.oob_ip, model, dev_type, parser.source, True)
+    show_int = parser.cmd("show interfaces")
+    status = parse_interfaces_status(parser.cmd("show interfaces status"))
+    rows = parse_show_interfaces(show_int)
+    for key, st in status.items():                     # 只有 status 的介面也列出
+        rows.setdefault(key, IfaceRow(st["port"]))
+    if not rows:
+        dev.note = "Log 未收 show interfaces / show interfaces status"
+        return dev
+    errors = parse_counters_errors(parser.cmd("show interfaces counters errors"))
+    log_text = parser.cmd("show logging") or parser.content
+    reasons = parse_errdisable_reasons(parser.cmd("show interfaces status err-disabled"),
+                                       parser.cmd("show errdisable recovery"), log_text)
+    flaps = count_link_flaps(log_text)
+    in_bytes = dev_type == "Switch" and model.upper().startswith("C9")   # C9000 output drops 以 bytes 計
+    for key, row in rows.items():
+        st = status.get(key)
+        if st:
+            row.name = st["port"]
+            row.desc = row.desc or st["name"]
+            if st["status"] == "err-disabled" or not row.counters:
+                row.status = st["status"]
+            elif st["status"] not in ("connected",) and row.status == "connected":
+                row.status = st["status"]
+            row.vlan, row.ptype = st["vlan"], st["type"]
+            row.duplex, row.speed = st["duplex"], st["speed"]     # status 有 auto 前綴（a-full），較完整
+        ce = errors.get(key, {})
+        if ce:
+            cnt = row.counters
+            cnt["crc"] = max(cnt.get("crc", 0), ce.get("fcs-err", 0))
+            cnt["align"] = ce.get("align-err", 0)
+            cnt["late_col"] = max(cnt.get("late_col", 0), ce.get("late-col", 0))
+            cnt["collisions"] = max(cnt.get("collisions", 0),
+                                    sum(ce.get(k, 0) for k in ("single-col", "multi-col", "excess-col", "exces-col")))
+            cnt["runts"] = max(cnt.get("runts", 0), ce.get("runts", 0))
+            cnt["giants"] = max(cnt.get("giants", 0), ce.get("giants", 0))
+            cnt["out_drops"] = max(cnt.get("out_drops", 0), ce.get("outdiscards", 0))
+        row.errdis_reason = reasons.get(key, "")
+        row.flaps = flaps.get(key, 0)
+        evaluate_interface(row, drops_in_bytes=in_bytes)
+    dev.rows = sorted(rows.values(), key=lambda r: [int(x) if x.isdigit() else x
+                                                     for x in re.split(r"(\d+)", r.name)])
+    return dev
+
+
+@dataclass
+class HealthResult:
+    devices: List[HealthDevice]
+
+    def stats(self) -> Dict[str, int]:
+        out = {"嚴重": 0, "警告": 0, "注意": 0, "正常": 0, "無介面資料": 0, "此平台未支援": 0}
+        for d in self.devices:
+            out[d.result] += 1
+        return out
+
+    def problem_rows(self) -> List[Tuple[HealthDevice, IfaceRow]]:
+        rows = [(d, r) for d in self.devices for r in d.rows if r.level > LV_OK]
+        return sorted(rows, key=lambda x: (-x[1].level, x[0].host, x[1].name))
+
+
+def build_health(results: List["FileResult"]) -> HealthResult:
+    """各檔結果 → 介面健康檢查結果；設備依嚴重度排序（同 Hostname 只留第一份，例：HA 兩份 Log）。"""
+    devices, seen = [], set()
+    for r in results:
+        dev = r.health
+        if dev is None:
+            continue
+        if dev.host in seen and dev.host != "Unknown":
+            continue
+        seen.add(dev.host)
+        devices.append(dev)
+    order = {"此平台未支援": -2, "無介面資料": -1}
+    devices.sort(key=lambda d: (-(d.level if d.has_data else order.get(d.result, -1)) if d.supported else 2,
+                                ip_sort_key(d.ip), d.host))
+    return HealthResult(devices)
+
+
+def analyze_health(folder: str, log: Callable[[str], None] = print,
+                   progress: Optional[Callable[[int, int], None]] = None) -> HealthResult:
+    """分析資料夾並回傳介面健康檢查結果（GUI / CLI / 網頁版共用）。"""
+    _, _, results = analyze_folder(folder, log=log, progress=progress)
+    hr = build_health(results)
+    for line in health_log_lines(hr):
+        log(line)
+    return hr
+
+
+def health_log_lines(hr: HealthResult) -> List[str]:
+    lines = []
+    for d in hr.devices:
+        if not d.supported or not d.has_data:
+            lines.append(f"[{d.result}] {d.host}（{d.dev_type}）{('：' + d.note) if d.note else ''}")
+            continue
+        lines.append(f"[{d.result}] {d.host}｜實體介面 {len(d.rows)}｜問題 "
+                     f"{sum(1 for r in d.rows if r.level)}" + (f"｜{d.top_issue()}" if d.level else ""))
+    s = hr.stats()
+    lines.append("｜".join(f"{k} {v} 台" for k, v in s.items() if v or k in ("嚴重", "警告", "注意", "正常")))
+    return lines
+
+
+def health_items(hr: HealthResult) -> List[Dict]:
+    """網頁版預覽：每台設備的結果與問題介面（給 worker 轉成 JSON）。"""
+    items = []
+    for d in hr.devices:
+        items.append({
+            "host": d.host, "ip": d.ip, "model": d.model, "type": d.dev_type, "result": d.result,
+            "level": d.level if d.has_data else -1, "total": len(d.rows),
+            "problems": sum(1 for r in d.rows if r.level), "top": d.top_issue(), "lastClear": d.last_clear(),
+            "rows": [{"name": r.name, "status": r.status, "duplex": r.duplex, "speed": r.speed,
+                      "level": r.level, "levelName": LEVEL_NAME[r.level],
+                      "issues": [x.title for x in r.findings], "advice": [x.advice for x in r.findings]}
+                     for r in d.rows if r.level],
+        })
+    return items
+
+
+HEALTH_SHEETS = ("摘要", "問題介面", "介面明細", "判斷規則")
+HEALTH_SUMMARY_COLS = ["Hostname", "OOB IP", "Model", "類型", "結果", "嚴重", "警告", "注意", "實體介面",
+                       "已連線", "計數器清除", "最主要問題", "Source File"]
+HEALTH_PROBLEM_COLS = ["等級", "Hostname", "介面", "Description", "狀態", "雙工", "速度", "問題", "建議",
+                       "Source File"]
+HEALTH_DETAIL_COLS = ["Hostname", "介面", "Description", "狀態", "VLAN", "雙工", "速度", "類型", "Input 封包",
+                      "CRC/FCS", "Input errors", "Collisions", "Late col", "Output errors", "Output drops",
+                      "Drops %", "Link down 次數", "計數器清除", "判定", "問題 / 建議"]
+HEALTH_RULE_COLS = ["等級", "規則", "條件", "說明", "Cisco 文件"]
+
+
+def _health_detail_rows(hr: HealthResult) -> Tuple[List[List], Dict[str, int]]:
+    """介面明細：每台設備一列群組標題 + 各介面列；回傳（資料列, {hostname: 標題列號（Excel 列號）}）。"""
+    rows, anchor = [], {}
+    for d in hr.devices:
+        if not d.has_data:
+            continue
+        anchor[d.host] = len(rows) + 2
+        problems = sum(1 for r in d.rows if r.level)
+        rows.append([d.host, f"▼ {len(d.rows)} 個實體介面", d.ip, d.result] + [""] * 13 +
+                    [d.last_clear(), "", f"問題介面 {problems}｜{d.model}｜{d.source}"])
+        for r in d.rows:
+            c = r.c
+            rows.append([d.host, r.name, r.desc, r.status, r.vlan, r.duplex, r.speed, r.ptype,
+                         c("in_pkts"), max(c("crc"), 0), c("in_errors"), c("collisions"), c("late_col"),
+                         c("out_errors"), c("out_drops"),
+                         fmt_ratio(r.drop_pct) if r.drop_pct is not None else "", r.flaps or "", r.last_clear,
+                         LEVEL_NAME[r.level] if r.level else "",
+                         "\n".join(f"{x.title} → {x.advice}" for x in r.findings)])
+    return rows, anchor
+
+
+def build_health_sheets(hr: HealthResult) -> Dict[str, Sheet]:
+    summary = [[d.host, d.ip, d.model, d.dev_type, d.result,
+                *([d.count(LV_CRIT), d.count(LV_WARN), d.count(LV_NOTE), len(d.rows),
+                   sum(1 for r in d.rows if r.status == "connected")] if d.has_data else [""] * 5),
+                d.last_clear(), d.top_issue(), d.source]
+               for d in hr.devices]
+    problems = [[LEVEL_NAME[r.level], d.host, r.name, r.desc, r.status, r.duplex, r.speed,
+                 "\n".join(x.title for x in r.findings), "\n".join(x.advice for x in r.findings), d.source]
+                for d, r in hr.problem_rows()]
+    detail, _ = _health_detail_rows(hr)
+    none = lambda cols: [["無"] + [""] * (len(cols) - 1)]
+    return {
+        "摘要": (HEALTH_SUMMARY_COLS, summary or none(HEALTH_SUMMARY_COLS)),
+        "問題介面": (HEALTH_PROBLEM_COLS, problems or none(HEALTH_PROBLEM_COLS)),
+        "介面明細": (HEALTH_DETAIL_COLS, detail or none(HEALTH_DETAIL_COLS)),
+        "判斷規則": (HEALTH_RULE_COLS, [list(r) for r in HEALTH_RULES]),
+    }
+
+
+def _decorate_health(hr: HealthResult):
+    from openpyxl.worksheet.hyperlink import Hyperlink
+    fill = lambda hex_: PatternFill("solid", fgColor=hex_)
+    name_fill = {v: LEVEL_FILL[k] for k, v in LEVEL_NAME.items()}
+    name_fill.update({"無介面資料": FILL_NODATA, "此平台未支援": FILL_NODATA})
+    wrap = Alignment(wrap_text=True, vertical="top")
+    _, anchor = _health_detail_rows(hr)
+
+    def decorate(name: str, ws):
+        header = [c.value for c in ws[1]]
+        col = {h: i + 1 for i, h in enumerate(header)}
+        ws.freeze_panes = "B2" if name != "判斷規則" else "A2"
+        if name != "判斷規則" and ws.max_row > 1:
+            ws.auto_filter.ref = f"A1:{get_column_letter(len(header))}{ws.max_row}"
+        if name == "摘要":
+            for r in range(2, ws.max_row + 1):
+                res = ws.cell(r, col["結果"])
+                if res.value in name_fill:
+                    res.fill = fill(name_fill[res.value])
+                host = ws.cell(r, col["Hostname"])
+                if host.value in anchor:
+                    host.hyperlink = Hyperlink(ref=host.coordinate, location=f"'介面明細'!A{anchor[host.value]}",
+                                               tooltip="跳到這台設備的介面明細")
+                    host.font = Font(name="微軟正黑體", size=12, color="0563C1", underline="single")
+        elif name == "問題介面":
+            for r in range(2, ws.max_row + 1):
+                lv = ws.cell(r, col["等級"])
+                if lv.value in name_fill:
+                    lv.fill = fill(name_fill[lv.value])
+                for h in ("問題", "建議"):
+                    ws.cell(r, col[h]).alignment = wrap
+            ws.column_dimensions[get_column_letter(col["建議"])].width = 60
+        elif name == "介面明細":
+            ws.sheet_properties.outlinePr.summaryBelow = False       # 「+ / −」放在群組標題列
+            group_fill, bold = fill("DCE6F1"), Font(name="微軟正黑體", size=12, bold=True)
+            heads = set(anchor.values())
+            for r in range(2, ws.max_row + 1):
+                if r in heads:
+                    for c in ws[r]:
+                        c.fill, c.font = group_fill, bold
+                    res = ws.cell(r, col["狀態"])
+                    if res.value in name_fill:
+                        res.fill = fill(name_fill[res.value])
+                    continue
+                ws.row_dimensions[r].outlineLevel = 1
+                lv = ws.cell(r, col["判定"]).value
+                if lv in name_fill:
+                    ws.cell(r, col["判定"]).fill = fill(name_fill[lv])
+                    ws.cell(r, col["介面"]).fill = fill(name_fill[lv])
+                if ws.cell(r, col["狀態"]).value == "err-disabled":
+                    ws.cell(r, col["狀態"]).fill = fill(LEVEL_FILL[LV_CRIT])
+                ws.cell(r, col["問題 / 建議"]).alignment = wrap
+            ws.column_dimensions[get_column_letter(col["問題 / 建議"])].width = 80
+        elif name == "判斷規則":
+            for r in range(2, ws.max_row + 1):
+                link = ws.cell(r, col["Cisco 文件"])
+                link.hyperlink = link.value
+                link.font = Font(name="微軟正黑體", size=12, color="0563C1", underline="single")
+                for h in ("條件", "說明"):
+                    ws.cell(r, col[h]).alignment = wrap
+    return decorate
+
+
+def write_health_excel(path: str, hr: HealthResult):
+    write_workbook(path, build_health_sheets(hr), decorate=_decorate_health(hr))
+
+
+def default_health_name() -> str:
+    return f"介面健康檢查_{datetime.now():%m%d_%H%M}.xlsx"
+
+
+# ==============================================================================
 # 16. GUI（Tkinter）
 # ==============================================================================
 
@@ -2582,7 +3233,8 @@ class CiscoParserApp:
         self.selected_path = tk.StringVar()
         self.old_report = tk.StringVar()
         self.new_report = tk.StringVar()
-        self.mode = "analyze"                             # analyze / compare
+        self.mode = "analyze"                             # analyze / compare / health
+        self.health: Optional[HealthResult] = None
         self.compare_result: Optional[CompareResult] = None
         self.devices: List[Dict] = []
         self.aps: List[Dict] = []
@@ -2633,7 +3285,8 @@ class CiscoParserApp:
         self.mode_frame = tk.Frame(self.mode_outer, padx=1, pady=1)
         self.mode_frame.pack(side="left")
         self.mode_tabs: Dict[str, "tk.Label"] = {}
-        for i, (mode, text) in enumerate((("analyze", "分析 Log"), ("compare", "維護設備比對"))):
+        for i, (mode, text) in enumerate((("analyze", "分析 Log"), ("compare", "維護設備比對"),
+                                                ("health", "介面健康檢查"))):
             lbl = tk.Label(self.mode_frame, text=text, font=(self.FONT_ZH, 10), padx=16, pady=4,
                            cursor="hand2")
             lbl.grid(row=0, column=i, padx=(1 if i else 0, 0))
@@ -2720,7 +3373,8 @@ class CiscoParserApp:
                 "btn_border": btn_border, "btn": btn}
 
     def set_mode(self, mode: str):
-        """切換「分析 Log」/「維護設備比對」；執行中不切換。"""
+        """切換「分析 Log」/「維護設備比對」/「介面健康檢查」；執行中不切換。
+        分析 Log 與介面健康檢查共用同一個 Log 資料夾欄位。"""
         if mode == self.mode or not self._btn_enabled:
             return
         self.mode = mode
@@ -2773,7 +3427,8 @@ class CiscoParserApp:
             c.create_arc(x0, y0, x0 + 2 * r, y0 + 2 * r, start=start, extent=90, fill=bg, outline="")
         c.create_rectangle(r, 0, w - r, h, fill=bg, outline="")
         c.create_rectangle(0, r, w, h - r, fill=bg, outline="")
-        c.create_text(w // 2, h // 2, text="產生比對報表" if self.mode == "compare" else "產生分析報表",
+        label = {"compare": "產生比對報表", "health": "產生健康檢查報表"}.get(self.mode, "產生分析報表")
+        c.create_text(w // 2, h // 2, text=label,
                       fill=t["btn_run_fg"],
                       font=(self.FONT_ZH, 11, "bold"))
 
@@ -2852,6 +3507,8 @@ class CiscoParserApp:
                     self._on_analyzed()
                 elif kind == "compared":
                     self._on_compared(value)
+                elif kind == "health":
+                    self._on_health(value)
                 elif kind == "saved":
                     self._on_saved(value)
         except queue.Empty:
@@ -2881,7 +3538,8 @@ class CiscoParserApp:
             return
         self._set_run_btn_state(False)
         self.progress.configure(value=0)
-        threading.Thread(target=self._analyze_worker, daemon=True).start()
+        target = self._health_worker if self.mode == "health" else self._analyze_worker
+        threading.Thread(target=target, daemon=True).start()
 
     def _analyze_worker(self):
         """背景執行緒：解析整個資料夾（不碰任何 Tk 物件）。"""
@@ -2912,6 +3570,44 @@ class CiscoParserApp:
         def _save():
             try:
                 write_excel(path, self.devices, self.aps)
+                self._ui_queue.put(("saved", None))
+            except Exception as e:
+                self._ui_queue.put(("saved", e))
+        threading.Thread(target=_save, daemon=True).start()
+
+    # ── 介面健康檢查（V24）────────────────────────────────────────────────────
+    def _health_worker(self):
+        """背景執行緒：分析資料夾並判斷介面（不碰任何 Tk 物件）。"""
+        t0 = time.perf_counter()
+        try:
+            self.health = analyze_health(
+                self.selected_path.get(), log=self.log,
+                progress=lambda i, n: self._ui_queue.put(("progress", i / n * 100)))
+            self.log(f"介面健康檢查完成，耗時 {time.perf_counter() - t0:.2f} 秒")
+            self._ui_queue.put(("health", None))
+        except Exception as e:
+            self.health = None
+            self.log(f"[ERR] {e}")
+            self._ui_queue.put(("health", e))
+
+    def _on_health(self, error: Optional[Exception]):
+        """主執行緒：詢問儲存路徑，再交由背景執行緒寫檔。"""
+        if error or not self.health or not self.health.devices:
+            messagebox.showwarning("警告", f"無可分析資料{('：' + str(error)) if error else ''}")
+            self._set_run_btn_state(True)
+            return
+        path = filedialog.asksaveasfilename(initialfile=default_health_name(),
+                                            initialdir=self.selected_path.get(), defaultextension=".xlsx",
+                                            filetypes=[("Excel", "*.xlsx")])
+        if not path:
+            self._set_run_btn_state(True)
+            return
+        hr = self.health
+
+        def _save():
+            try:
+                write_health_excel(path, hr)
+                self.log(f"已儲存：{path}")
                 self._ui_queue.put(("saved", None))
             except Exception as e:
                 self._ui_queue.put(("saved", e))
@@ -2973,7 +3669,8 @@ class CiscoParserApp:
         if error:
             messagebox.showerror("錯誤", f"儲存失敗: {error}")
         else:
-            messagebox.showinfo("成功", "比對報表已儲存" if self.mode == "compare" else "報表已儲存")
+            messagebox.showinfo("成功", {"compare": "比對報表已儲存", "health": "介面健康檢查報表已儲存"}
+                                .get(self.mode, "報表已儲存"))
         self._set_run_btn_state(True)
 
 
@@ -2999,13 +3696,16 @@ def main(argv: Optional[List[str]] = None):
     ap = argparse.ArgumentParser(
         description=f"Cisco / Aruba / FortiGate Log 分析工具 {APP_VERSION}",
         epilog="維護設備比對：--compare 上季.xlsx 本季.xlsx [-o 比對.xlsx]；"
-               "分析後順便比對：<Log資料夾> -o 本季.xlsx --compare-with 上季.xlsx")
+               "分析後順便比對：<Log資料夾> -o 本季.xlsx --compare-with 上季.xlsx；"
+               "介面健康檢查：<Log資料夾> --health [-o 介面健康檢查.xlsx]")
     ap.add_argument("folder", nargs="?", help="Log 資料夾（省略則開啟 GUI）")
     ap.add_argument("-o", "--output", help="輸出 Excel 路徑（預設存在 Log 資料夾內）")
     ap.add_argument("--compare", nargs=2, metavar=("上季.xlsx", "本季.xlsx"),
                     help="維護設備比對：比較兩份本工具產出的維護報表")
     ap.add_argument("--compare-with", metavar="上季.xlsx",
                     help="分析 Log 資料夾後，再與這份上季報表比對")
+    ap.add_argument("--health", action="store_true",
+                    help="介面健康檢查：輸出介面健康檢查報表（-o 指定此報表路徑）")
     args = ap.parse_args(argv)
 
     if args.compare:
@@ -3015,6 +3715,15 @@ def main(argv: Optional[List[str]] = None):
         return
     if args.compare_with and not args.folder:
         ap.error("--compare-with 需要搭配 Log 資料夾")
+    if args.health:
+        if not args.folder or args.compare_with:
+            ap.error("--health 需要搭配 Log 資料夾，且不能與 --compare-with 同時使用")
+        t0 = time.perf_counter()
+        hr = analyze_health(args.folder)
+        out = args.output or os.path.join(args.folder, default_health_name())
+        write_health_excel(out, hr)
+        print(f"完成：{len(hr.devices)} 台設備 → {out}（{time.perf_counter() - t0:.2f} 秒）")
+        return
 
     if args.folder:
         t0 = time.perf_counter()
