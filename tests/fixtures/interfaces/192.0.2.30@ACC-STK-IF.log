@@ -1,0 +1,602 @@
+ACC-STK-IF#terminal length 0
+ACC-STK-IF#show version
+Cisco IOS XE Software, Version 17.09.05
+Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.9.5, RELEASE SOFTWARE (fc1)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2024 by Cisco Systems, Inc.
+Compiled Wed 20-Mar-24 12:00 by mcpre
+
+
+Cisco IOS-XE software, Copyright (c) 2005-2024 by cisco Systems, Inc.
+
+ROM: IOS-XE ROMMON
+BOOTLDR: System Bootstrap, Version 17.12.1r, RELEASE SOFTWARE (P)
+
+ACC-STK-IF uptime is 10 weeks, 1 day, 2 hours, 3 minutes
+Uptime for this control processor is 10 weeks, 1 day, 2 hours, 5 minutes
+System returned to ROM by Reload Command
+System image file is "flash:packages.conf"
+Last reload reason: Reload Command
+
+cisco C9300-48P (X86) processor with 1392780K/6147K bytes of memory.
+Processor board ID FOC0000TST1
+1 Virtual Ethernet interface
+136 Gigabit Ethernet interfaces
+12 Ten Gigabit Ethernet interfaces
+2048K bytes of non-volatile configuration memory.
+8388608K bytes of physical memory.
+
+Base Ethernet MAC Address          : aa:bb:cc:00:01:00
+Motherboard Assembly Number        : 73-00000-01
+Motherboard Serial Number          : FOC0000MB01
+Model Revision Number              : B0
+Motherboard Revision Number        : A0
+Model Number                       : C9300-48P
+System Serial Number               : FOC0000TST1
+CLEI Code Number                   :
+
+
+Switch Ports Model              SW Version        SW Image              Mode
+------ ----- -----              ----------        ----------            ----
+*    1 65    C9300-48P          17.09.05          CAT9K_IOSXE           INSTALL
+     2 65    C9300-48P          17.09.05          CAT9K_IOSXE           INSTALL
+     3 41    C9300-24P          17.09.05          CAT9K_IOSXE           INSTALL
+
+
+Switch 02
+---------
+Switch uptime                      : 10 weeks, 1 day, 2 hours, 1 minute
+Base Ethernet MAC Address          : aa:bb:cc:00:02:00
+Motherboard Assembly Number        : 73-00000-01
+Motherboard Serial Number          : FOC0000MB02
+Model Revision Number              : B0
+Motherboard Revision Number        : A0
+Model Number                       : C9300-48P
+System Serial Number               : FOC0000TST2
+Last reload reason                 : Reload Command
+
+Switch 03
+---------
+Switch uptime                      : 3 days, 4 hours, 5 minutes
+Base Ethernet MAC Address          : aa:bb:cc:00:03:00
+Motherboard Assembly Number        : 73-00000-02
+Motherboard Serial Number          : FOC0000MB03
+Model Revision Number              : B0
+Motherboard Revision Number        : A0
+Model Number                       : C9300-24P
+System Serial Number               : FOC0000TST3
+Last reload reason                 : stack merge
+
+Configuration register is 0x102
+
+ACC-STK-IF#show inventory
+NAME: "c93xx Stack", DESCR: "c93xx Stack"
+PID: C9300-48P         , VID: V02  , SN: FOC0000TST1
+
+NAME: "Switch 1", DESCR: "C9300-48P"
+PID: C9300-48P         , VID: V02  , SN: FOC0000TST1
+
+NAME: "Switch 1 - Power Supply A", DESCR: "Switch 1 - Power Supply A"
+PID: PWR-C1-715WAC     , VID: V02  , SN: DCB0000PS1A
+
+NAME: "Switch 2", DESCR: "C9300-48P"
+PID: C9300-48P         , VID: V02  , SN: FOC0000TST2
+
+NAME: "Switch 2 - Power Supply A", DESCR: "Switch 2 - Power Supply A"
+PID: PWR-C1-715WAC     , VID: V02  , SN: DCB0000PS2A
+
+NAME: "Switch 3", DESCR: "C9300-24P"
+PID: C9300-24P         , VID: V03  , SN: FOC0000TST3
+
+NAME: "Switch 3 - Power Supply A", DESCR: "Switch 3 - Power Supply A"
+PID: PWR-C1-715WAC     , VID: V02  , SN: DCB0000PS3A
+
+NAME: "Switch 3 - Power Supply B", DESCR: "Switch 3 - Power Supply B"
+PID: PWR-C1-715WAC     , VID: V02  , SN: DCB0000PS3B
+
+ACC-STK-IF#show env all
+Switch 1 FAN 1 is OK
+Switch 1 FAN 2 is OK
+Switch 1 FAN 3 is OK
+FAN PS-1 is OK
+FAN PS-2 is NOT PRESENT
+Switch 2 FAN 1 is OK
+Switch 2 FAN 2 is OK
+Switch 2 FAN 3 is OK
+FAN PS-1 is OK
+FAN PS-2 is NOT PRESENT
+Switch 3 FAN 1 is OK
+Switch 3 FAN 2 is OK
+Switch 3 FAN 3 is OK
+FAN PS-1 is OK
+FAN PS-2 is OK
+Switch 1: SYSTEM TEMPERATURE is OK
+Inlet Temperature Value: 29 Degree Celsius
+Temperature State: GREEN
+Yellow Threshold : 46 Degree Celsius
+Red Threshold    : 56 Degree Celsius
+
+Switch 2: SYSTEM TEMPERATURE is OK
+Inlet Temperature Value: 30 Degree Celsius
+Temperature State: GREEN
+Yellow Threshold : 46 Degree Celsius
+Red Threshold    : 56 Degree Celsius
+
+Switch 3: SYSTEM TEMPERATURE is OK
+Inlet Temperature Value: 31 Degree Celsius
+Temperature State: GREEN
+Yellow Threshold : 46 Degree Celsius
+Red Threshold    : 56 Degree Celsius
+
+SW  PID                 Serial#     Status           Sys Pwr  PoE Pwr  Watts
+--  ------------------  ----------  ---------------  -------  -------  -----
+1A  PWR-C1-715WAC       DCB0000PS1A  OK              Good     Good     715
+1B  Not Present
+2A  PWR-C1-715WAC       DCB0000PS2A  OK              Good     Good     715
+2B  Not Present
+3A  PWR-C1-715WAC       DCB0000PS3A  OK              Good     Good     715
+3B  PWR-C1-715WAC       DCB0000PS3B  No Input Power  Bad      Bad      715
+
+ACC-STK-IF#show processes cpu sorted | i CPU
+CPU utilization for five seconds: 9%/1%; one minute: 8%; five minutes: 99%
+ACC-STK-IF#show processes cpu sorted
+CPU utilization for five seconds: 5%/1%; one minute: 6%; five minutes: 7%
+ PID Runtime(ms)     Invoked      uSecs   5Sec   1Min   5Min TTY Process
+ 109    11111111   222222222        50  1.27%  1.21%  1.20%   0 IOSD ipc task
+ACC-STK-IF#show processes memory platform sorted
+System memory: 7869044K total, 3627520K used, 4241524K free,
+Lowest: 4206596K
+   Pid    Text      Data   Stack   Dynamic       RSS              Name
+--------------------------------------------------------------------
+ 22337  414008   1093856     136       344   1093856   linux_iosd-imag
+ACC-STK-IF#show running-config
+Building configuration...
+
+Current configuration : 4096 bytes
+!
+version 17.9
+hostname ACC-STK-IF
+!
+vrf definition Mgmt-vrf
+ address-family ipv4
+ exit-address-family
+!
+interface GigabitEthernet0/0
+ vrf forwarding Mgmt-vrf
+ ip address 192.0.2.30 255.255.255.0
+ negotiation auto
+!
+interface Vlan1
+ no ip address
+ shutdown
+!
+interface Vlan10
+ ip address 198.51.100.1 255.255.255.0
+!
+ip route vrf Mgmt-vrf 0.0.0.0 0.0.0.0 192.0.2.254
+!
+end
+
+ACC-STK-IF#show logging
+Syslog logging: enabled (0 messages dropped, 0 flushes, 0 overruns)
+Log Buffer (102400 bytes):
+
+000101: Oct 21 08:00:00.123 TW: %ILPOWER-3-CONTROLLER_PORT_ERR: Controller port error, Interface Gi2/0/5: Power Controller reports power Imax error detected
+000102: Oct 21 08:05:12.001 TW: %LINK-3-UPDOWN: Interface GigabitEthernet2/0/5, changed state to down
+000103: Oct 21 09:12:44.512 TW: %PLATFORM_PS-3-PS_FAIL: Switch 3: power supply B: No input power
+000104: Oct 22 09:30:00.456 TW: %ILPOWER-3-CONTROLLER_PORT_ERR: Controller port error, Interface Gi2/0/5: Power Controller reports power Imax error detected
+000105: Oct 22 10:00:00.000 TW: %SYS-5-CONFIG_I: Configured from console by admin on vty0 (192.0.2.99)
+000200: Oct 23 00:10:00.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet2/0/1, changed state to down
+000201: Oct 23 01:11:00.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet2/0/1, changed state to down
+000202: Oct 23 02:12:00.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet2/0/1, changed state to down
+000203: Oct 23 03:13:00.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet2/0/1, changed state to down
+000204: Oct 23 04:14:00.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet2/0/1, changed state to down
+000205: Oct 23 05:15:00.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet2/0/1, changed state to down
+000206: Oct 23 06:10:00.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet2/0/1, changed state to down
+000207: Oct 23 07:11:00.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet2/0/1, changed state to down
+000208: Oct 23 08:12:00.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet2/0/1, changed state to down
+000209: Oct 23 09:13:00.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet2/0/1, changed state to down
+000210: Oct 23 00:14:00.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet2/0/1, changed state to down
+000211: Oct 23 01:15:00.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet2/0/1, changed state to down
+000190: Oct 23 11:00:00.000 TW: %PM-4-ERR_DISABLE: bpduguard error detected on Gi1/0/4, putting Gi1/0/4 in err-disable state
+ACC-STK-IF#show interfaces
+Vlan1 is up, line protocol is up 
+  Hardware is Ethernet SVI, address is aabb.cc00.0001
+  Internet address is 192.0.2.30/24
+     0 input errors, 99 CRC, 0 frame, 0 overrun, 0 ignored
+GigabitEthernet1/0/1 is up, line protocol is up (connected) 
+  Hardware is Gigabit Ethernet, address is aabb.cc00.0000 (bia aabb.cc00.0000)
+  Description: TO-PC-101
+  MTU 1500 bytes, BW 1000000 Kbit/sec, DLY 10 usec, 
+     reliability 255/255, txload 1/255, rxload 1/255
+  Encapsulation ARPA, loopback not set
+  Keepalive set (10 sec)
+  Full-duplex, 1000Mb/s, media type is 10/100/1000BaseTX
+  input flow-control is on, output flow-control is unsupported 
+  ARP type: ARPA, ARP Timeout 04:00:00
+  Last input never, output 00:00:01, output hang never
+  Last clearing of "show interface" counters never
+  Input queue: 0/2000/0/0 (size/max/drops/flushes); Total output drops: 0
+  Queueing strategy: fifo
+  Output queue: 0/40 (size/max)
+  5 minute input rate 1000 bits/sec, 1 packets/sec
+  5 minute output rate 2000 bits/sec, 2 packets/sec
+     50000000 packets input, 900000000 bytes, 0 no buffer
+     Received 1234 broadcasts (1000 multicasts)
+     0 runts, 0 giants, 0 throttles 
+     0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored
+     0 watchdog, 1000 multicast, 0 pause input
+     0 input packets with dribble condition detected
+     2000000 packets output, 1800000000 bytes, 0 underruns
+     Output 0 broadcasts (0 multicasts)
+     0 output errors, 0 collisions, 1 interface resets
+     0 unknown protocol drops
+     0 babbles, 0 late collision, 0 deferred
+     0 lost carrier, 0 no carrier, 0 pause output
+     0 output buffer failures, 0 output buffers swapped out
+GigabitEthernet1/0/2 is up, line protocol is up (connected) 
+  Hardware is Gigabit Ethernet, address is aabb.cc00.0000 (bia aabb.cc00.0000)
+  Description: TO-PRINTER-3F
+  MTU 1500 bytes, BW 1000000 Kbit/sec, DLY 10 usec, 
+     reliability 255/255, txload 1/255, rxload 1/255
+  Encapsulation ARPA, loopback not set
+  Keepalive set (10 sec)
+  Half-duplex, 100Mb/s, media type is 10/100/1000BaseTX
+  input flow-control is on, output flow-control is unsupported 
+  ARP type: ARPA, ARP Timeout 04:00:00
+  Last input never, output 00:00:01, output hang never
+  Last clearing of "show interface" counters never
+  Input queue: 0/2000/0/0 (size/max/drops/flushes); Total output drops: 0
+  Queueing strategy: fifo
+  Output queue: 0/40 (size/max)
+  5 minute input rate 1000 bits/sec, 1 packets/sec
+  5 minute output rate 2000 bits/sec, 2 packets/sec
+     1000000 packets input, 900000000 bytes, 0 no buffer
+     Received 1234 broadcasts (1000 multicasts)
+     0 runts, 0 giants, 0 throttles 
+     0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored
+     0 watchdog, 1000 multicast, 0 pause input
+     0 input packets with dribble condition detected
+     2000000 packets output, 1800000000 bytes, 0 underruns
+     Output 0 broadcasts (0 multicasts)
+     0 output errors, 1500 collisions, 1 interface resets
+     0 unknown protocol drops
+     0 babbles, 412 late collision, 0 deferred
+     0 lost carrier, 0 no carrier, 0 pause output
+     0 output buffer failures, 0 output buffers swapped out
+GigabitEthernet1/0/3 is up, line protocol is up (connected) 
+  Hardware is Gigabit Ethernet, address is aabb.cc00.0000 (bia aabb.cc00.0000)
+  Description: TO-AP-2F
+  MTU 1500 bytes, BW 1000000 Kbit/sec, DLY 10 usec, 
+     reliability 255/255, txload 1/255, rxload 1/255
+  Encapsulation ARPA, loopback not set
+  Keepalive set (10 sec)
+  Full-duplex, 1000Mb/s, media type is 10/100/1000BaseTX
+  input flow-control is on, output flow-control is unsupported 
+  ARP type: ARPA, ARP Timeout 04:00:00
+  Last input never, output 00:00:01, output hang never
+  Last clearing of "show interface" counters never
+  Input queue: 0/2000/0/0 (size/max/drops/flushes); Total output drops: 0
+  Queueing strategy: fifo
+  Output queue: 0/40 (size/max)
+  5 minute input rate 1000 bits/sec, 1 packets/sec
+  5 minute output rate 2000 bits/sec, 2 packets/sec
+     1000000 packets input, 900000000 bytes, 0 no buffer
+     Received 1234 broadcasts (1000 multicasts)
+     0 runts, 0 giants, 0 throttles 
+     0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored
+     0 watchdog, 1000 multicast, 0 pause input
+     0 input packets with dribble condition detected
+     2000000 packets output, 1800000000 bytes, 0 underruns
+     Output 0 broadcasts (0 multicasts)
+     0 output errors, 37 collisions, 1 interface resets
+     0 unknown protocol drops
+     0 babbles, 0 late collision, 0 deferred
+     0 lost carrier, 0 no carrier, 0 pause output
+     0 output buffer failures, 0 output buffers swapped out
+GigabitEthernet1/0/4 is down, line protocol is down (err-disabled) 
+  Hardware is Gigabit Ethernet, address is aabb.cc00.0000 (bia aabb.cc00.0000)
+  Description: MEETING-ROOM
+  MTU 1500 bytes, BW 1000000 Kbit/sec, DLY 10 usec, 
+     reliability 255/255, txload 1/255, rxload 1/255
+  Encapsulation ARPA, loopback not set
+  Keepalive set (10 sec)
+  Auto-duplex, Auto-speed, media type is 10/100/1000BaseTX
+  input flow-control is on, output flow-control is unsupported 
+  ARP type: ARPA, ARP Timeout 04:00:00
+  Last input never, output 00:00:01, output hang never
+  Last clearing of "show interface" counters never
+  Input queue: 0/2000/0/0 (size/max/drops/flushes); Total output drops: 0
+  Queueing strategy: fifo
+  Output queue: 0/40 (size/max)
+  5 minute input rate 1000 bits/sec, 1 packets/sec
+  5 minute output rate 2000 bits/sec, 2 packets/sec
+     1000000 packets input, 900000000 bytes, 0 no buffer
+     Received 1234 broadcasts (1000 multicasts)
+     0 runts, 0 giants, 0 throttles 
+     0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored
+     0 watchdog, 1000 multicast, 0 pause input
+     0 input packets with dribble condition detected
+     2000000 packets output, 1800000000 bytes, 0 underruns
+     Output 0 broadcasts (0 multicasts)
+     0 output errors, 0 collisions, 1 interface resets
+     0 unknown protocol drops
+     0 babbles, 0 late collision, 0 deferred
+     0 lost carrier, 0 no carrier, 0 pause output
+     0 output buffer failures, 0 output buffers swapped out
+GigabitEthernet1/0/5 is up, line protocol is up (connected) 
+  Hardware is Gigabit Ethernet, address is aabb.cc00.0000 (bia aabb.cc00.0000)
+  Description: TO-NVR
+  MTU 1500 bytes, BW 1000000 Kbit/sec, DLY 10 usec, 
+     reliability 255/255, txload 1/255, rxload 1/255
+  Encapsulation ARPA, loopback not set
+  Keepalive set (10 sec)
+  Full-duplex, 1000Mb/s, media type is 10/100/1000BaseTX
+  input flow-control is on, output flow-control is unsupported 
+  ARP type: ARPA, ARP Timeout 04:00:00
+  Last input never, output 00:00:01, output hang never
+  Last clearing of "show interface" counters never
+  Input queue: 0/2000/0/0 (size/max/drops/flushes); Total output drops: 0
+  Queueing strategy: fifo
+  Output queue: 0/40 (size/max)
+  5 minute input rate 1000 bits/sec, 1 packets/sec
+  5 minute output rate 2000 bits/sec, 2 packets/sec
+     50000000 packets input, 900000000 bytes, 0 no buffer
+     Received 1234 broadcasts (1000 multicasts)
+     0 runts, 0 giants, 0 throttles 
+     20 input errors, 20 CRC, 0 frame, 0 overrun, 0 ignored
+     0 watchdog, 1000 multicast, 0 pause input
+     0 input packets with dribble condition detected
+     2000000 packets output, 1800000000 bytes, 0 underruns
+     Output 0 broadcasts (0 multicasts)
+     0 output errors, 0 collisions, 1 interface resets
+     0 unknown protocol drops
+     0 babbles, 0 late collision, 0 deferred
+     0 lost carrier, 0 no carrier, 0 pause output
+     0 output buffer failures, 0 output buffers swapped out
+GigabitEthernet1/0/6 is up, line protocol is up (connected) 
+  Hardware is Gigabit Ethernet, address is aabb.cc00.0000 (bia aabb.cc00.0000)
+  Description: TO-IPCAM-B1
+  MTU 1500 bytes, BW 1000000 Kbit/sec, DLY 10 usec, 
+     reliability 255/255, txload 1/255, rxload 1/255
+  Encapsulation ARPA, loopback not set
+  Keepalive set (10 sec)
+  Full-duplex, 1000Mb/s, media type is 10/100/1000BaseTX
+  input flow-control is on, output flow-control is unsupported 
+  ARP type: ARPA, ARP Timeout 04:00:00
+  Last input never, output 00:00:01, output hang never
+  Last clearing of "show interface" counters never
+  Input queue: 0/2000/0/0 (size/max/drops/flushes); Total output drops: 0
+  Queueing strategy: fifo
+  Output queue: 0/40 (size/max)
+  5 minute input rate 1000 bits/sec, 1 packets/sec
+  5 minute output rate 2000 bits/sec, 2 packets/sec
+     1000000 packets input, 900000000 bytes, 0 no buffer
+     Received 1234 broadcasts (1000 multicasts)
+     0 runts, 0 giants, 0 throttles 
+     5000 input errors, 5000 CRC, 0 frame, 0 overrun, 0 ignored
+     0 watchdog, 1000 multicast, 0 pause input
+     0 input packets with dribble condition detected
+     2000000 packets output, 1800000000 bytes, 0 underruns
+     Output 0 broadcasts (0 multicasts)
+     0 output errors, 0 collisions, 1 interface resets
+     0 unknown protocol drops
+     0 babbles, 0 late collision, 0 deferred
+     0 lost carrier, 0 no carrier, 0 pause output
+     0 output buffer failures, 0 output buffers swapped out
+GigabitEthernet1/0/7 is down, line protocol is down (notconnect) 
+  Hardware is Gigabit Ethernet, address is aabb.cc00.0000 (bia aabb.cc00.0000)
+  MTU 1500 bytes, BW 1000000 Kbit/sec, DLY 10 usec, 
+     reliability 255/255, txload 1/255, rxload 1/255
+  Encapsulation ARPA, loopback not set
+  Keepalive set (10 sec)
+  Auto-duplex, Auto-speed, media type is 10/100/1000BaseTX
+  input flow-control is on, output flow-control is unsupported 
+  ARP type: ARPA, ARP Timeout 04:00:00
+  Last input never, output 00:00:01, output hang never
+  Last clearing of "show interface" counters never
+  Input queue: 0/2000/0/0 (size/max/drops/flushes); Total output drops: 0
+  Queueing strategy: fifo
+  Output queue: 0/40 (size/max)
+  5 minute input rate 1000 bits/sec, 1 packets/sec
+  5 minute output rate 2000 bits/sec, 2 packets/sec
+     1000000 packets input, 900000000 bytes, 0 no buffer
+     Received 1234 broadcasts (1000 multicasts)
+     0 runts, 0 giants, 0 throttles 
+     0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored
+     0 watchdog, 1000 multicast, 0 pause input
+     0 input packets with dribble condition detected
+     2000000 packets output, 1800000000 bytes, 0 underruns
+     Output 0 broadcasts (0 multicasts)
+     0 output errors, 0 collisions, 1 interface resets
+     0 unknown protocol drops
+     0 babbles, 0 late collision, 0 deferred
+     0 lost carrier, 0 no carrier, 0 pause output
+     0 output buffer failures, 0 output buffers swapped out
+GigabitEthernet1/0/8 is administratively down, line protocol is down (disabled) 
+  Hardware is Gigabit Ethernet, address is aabb.cc00.0000 (bia aabb.cc00.0000)
+  Description: UNUSED
+  MTU 1500 bytes, BW 1000000 Kbit/sec, DLY 10 usec, 
+     reliability 255/255, txload 1/255, rxload 1/255
+  Encapsulation ARPA, loopback not set
+  Keepalive set (10 sec)
+  Auto-duplex, Auto-speed, media type is 10/100/1000BaseTX
+  input flow-control is on, output flow-control is unsupported 
+  ARP type: ARPA, ARP Timeout 04:00:00
+  Last input never, output 00:00:01, output hang never
+  Last clearing of "show interface" counters never
+  Input queue: 0/2000/0/0 (size/max/drops/flushes); Total output drops: 0
+  Queueing strategy: fifo
+  Output queue: 0/40 (size/max)
+  5 minute input rate 1000 bits/sec, 1 packets/sec
+  5 minute output rate 2000 bits/sec, 2 packets/sec
+     1000000 packets input, 900000000 bytes, 0 no buffer
+     Received 1234 broadcasts (1000 multicasts)
+     0 runts, 0 giants, 0 throttles 
+     0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored
+     0 watchdog, 1000 multicast, 0 pause input
+     0 input packets with dribble condition detected
+     2000000 packets output, 1800000000 bytes, 0 underruns
+     Output 0 broadcasts (0 multicasts)
+     0 output errors, 0 collisions, 1 interface resets
+     0 unknown protocol drops
+     0 babbles, 0 late collision, 0 deferred
+     0 lost carrier, 0 no carrier, 0 pause output
+     0 output buffer failures, 0 output buffers swapped out
+TenGigabitEthernet1/1/1 is up, line protocol is up (connected) 
+  Hardware is Gigabit Ethernet, address is aabb.cc00.0000 (bia aabb.cc00.0000)
+  Description: UPLINK-CORE
+  MTU 1500 bytes, BW 1000000 Kbit/sec, DLY 10 usec, 
+     reliability 255/255, txload 1/255, rxload 1/255
+  Encapsulation ARPA, loopback not set
+  Keepalive set (10 sec)
+  Full-duplex, 10Gb/s, media type is 10/100/1000BaseTX
+  input flow-control is on, output flow-control is unsupported 
+  ARP type: ARPA, ARP Timeout 04:00:00
+  Last input never, output 00:00:01, output hang never
+  Last clearing of "show interface" counters never
+  Input queue: 0/2000/0/0 (size/max/drops/flushes); Total output drops: 30000000
+  Queueing strategy: fifo
+  Output queue: 0/40 (size/max)
+  5 minute input rate 1000 bits/sec, 1 packets/sec
+  5 minute output rate 2000 bits/sec, 2 packets/sec
+     1000000 packets input, 900000000 bytes, 0 no buffer
+     Received 1234 broadcasts (1000 multicasts)
+     0 runts, 0 giants, 0 throttles 
+     0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored
+     0 watchdog, 1000 multicast, 0 pause input
+     0 input packets with dribble condition detected
+     2000000 packets output, 1000000000 bytes, 0 underruns
+     Output 0 broadcasts (0 multicasts)
+     0 output errors, 0 collisions, 1 interface resets
+     0 unknown protocol drops
+     0 babbles, 0 late collision, 0 deferred
+     0 lost carrier, 0 no carrier, 0 pause output
+     0 output buffer failures, 0 output buffers swapped out
+GigabitEthernet2/0/1 is up, line protocol is up (connected) 
+  Hardware is Gigabit Ethernet, address is aabb.cc00.0000 (bia aabb.cc00.0000)
+  Description: TO-SERVER-9
+  MTU 1500 bytes, BW 1000000 Kbit/sec, DLY 10 usec, 
+     reliability 255/255, txload 1/255, rxload 1/255
+  Encapsulation ARPA, loopback not set
+  Keepalive set (10 sec)
+  Full-duplex, 1000Mb/s, media type is 10/100/1000BaseTX
+  input flow-control is on, output flow-control is unsupported 
+  ARP type: ARPA, ARP Timeout 04:00:00
+  Last input never, output 00:00:01, output hang never
+  Last clearing of "show interface" counters never
+  Input queue: 0/2000/0/0 (size/max/drops/flushes); Total output drops: 0
+  Queueing strategy: fifo
+  Output queue: 0/40 (size/max)
+  5 minute input rate 1000 bits/sec, 1 packets/sec
+  5 minute output rate 2000 bits/sec, 2 packets/sec
+     1000000 packets input, 900000000 bytes, 0 no buffer
+     Received 1234 broadcasts (1000 multicasts)
+     0 runts, 0 giants, 0 throttles 
+     0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored
+     0 watchdog, 1000 multicast, 0 pause input
+     0 input packets with dribble condition detected
+     2000000 packets output, 1800000000 bytes, 0 underruns
+     Output 0 broadcasts (0 multicasts)
+     0 output errors, 0 collisions, 1 interface resets
+     0 unknown protocol drops
+     0 babbles, 0 late collision, 0 deferred
+     0 lost carrier, 0 no carrier, 0 pause output
+     0 output buffer failures, 0 output buffers swapped out
+GigabitEthernet2/0/2 is up, line protocol is up (connected) 
+  Hardware is Gigabit Ethernet, address is aabb.cc00.0000 (bia aabb.cc00.0000)
+  Description: TO-POS-01
+  MTU 1500 bytes, BW 1000000 Kbit/sec, DLY 10 usec, 
+     reliability 255/255, txload 1/255, rxload 1/255
+  Encapsulation ARPA, loopback not set
+  Keepalive set (10 sec)
+  Full-duplex, 1000Mb/s, media type is 10/100/1000BaseTX
+  input flow-control is on, output flow-control is unsupported 
+  ARP type: ARPA, ARP Timeout 04:00:00
+  Last input never, output 00:00:01, output hang never
+  Last clearing of "show interface" counters never
+  Input queue: 0/2000/0/0 (size/max/drops/flushes); Total output drops: 0
+  Queueing strategy: fifo
+  Output queue: 0/40 (size/max)
+  5 minute input rate 1000 bits/sec, 1 packets/sec
+  5 minute output rate 2000 bits/sec, 2 packets/sec
+     1000000 packets input, 900000000 bytes, 0 no buffer
+     Received 1234 broadcasts (1000 multicasts)
+     0 runts, 5 giants, 0 throttles 
+     5 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored
+     0 watchdog, 1000 multicast, 0 pause input
+     0 input packets with dribble condition detected
+     2000000 packets output, 1800000000 bytes, 0 underruns
+     Output 0 broadcasts (0 multicasts)
+     0 output errors, 0 collisions, 1 interface resets
+     0 unknown protocol drops
+     0 babbles, 0 late collision, 0 deferred
+     0 lost carrier, 0 no carrier, 0 pause output
+     0 output buffer failures, 0 output buffers swapped out
+GigabitEthernet2/0/3 is up, line protocol is up (connected) 
+  Hardware is Gigabit Ethernet, address is aabb.cc00.0000 (bia aabb.cc00.0000)
+  Description: TO-STORAGE
+  MTU 1500 bytes, BW 1000000 Kbit/sec, DLY 10 usec, 
+     reliability 255/255, txload 1/255, rxload 1/255
+  Encapsulation ARPA, loopback not set
+  Keepalive set (10 sec)
+  Full-duplex, 1000Mb/s, media type is 10/100/1000BaseTX
+  input flow-control is on, output flow-control is unsupported 
+  ARP type: ARPA, ARP Timeout 04:00:00
+  Last input never, output 00:00:01, output hang never
+  Last clearing of "show interface" counters never
+  Input queue: 0/2000/0/0 (size/max/drops/flushes); Total output drops: 0
+  Queueing strategy: fifo
+  Output queue: 0/40 (size/max)
+  5 minute input rate 1000 bits/sec, 1 packets/sec
+  5 minute output rate 2000 bits/sec, 2 packets/sec
+     1000000 packets input, 900000000 bytes, 0 no buffer
+     Received 1234 broadcasts (1000 multicasts)
+     0 runts, 0 giants, 0 throttles 
+     150 input errors, 0 CRC, 0 frame, 120 overrun, 30 ignored
+     0 watchdog, 1000 multicast, 0 pause input
+     0 input packets with dribble condition detected
+     2000000 packets output, 1800000000 bytes, 0 underruns
+     Output 0 broadcasts (0 multicasts)
+     0 output errors, 0 collisions, 1 interface resets
+     0 unknown protocol drops
+     0 babbles, 0 late collision, 0 deferred
+     0 lost carrier, 0 no carrier, 0 pause output
+     0 output buffer failures, 0 output buffers swapped out
+Port-channel1 is up, line protocol is up (connected) 
+     0 input errors, 7 CRC, 0 frame
+ACC-STK-IF#show interfaces status
+
+Port         Name               Status       Vlan       Duplex  Speed Type 
+Gi1/0/1      TO-PC-101          connected    10         a-full a-1000 10/100/1000BaseTX
+Gi1/0/2      TO-PRINTER-3F      connected    10         a-half  a-100 10/100/1000BaseTX
+Gi1/0/3      TO-AP-2F           connected    trunk      a-full a-1000 10/100/1000BaseTX
+Gi1/0/4      MEETING-ROOM       err-disabled 10           auto   auto 10/100/1000BaseTX
+Gi1/0/5      TO-NVR             connected    20         a-full a-1000 10/100/1000BaseTX
+Gi1/0/6      TO-IPCAM-B1        connected    20         a-full a-1000 10/100/1000BaseTX
+Gi1/0/7                         notconnect   1            auto   auto 10/100/1000BaseTX
+Gi1/0/8      UNUSED             disabled     1            auto   auto 10/100/1000BaseTX
+Te1/1/1      UPLINK-CORE        connected    trunk        full    10G SFP-10GBase-SR
+Gi2/0/1      TO-SERVER-9        connected    30         a-full a-1000 10/100/1000BaseTX
+Gi2/0/2      TO-POS-01          connected    40         a-full a-1000 10/100/1000BaseTX
+Gi2/0/3      TO-STORAGE         connected    30         a-full a-1000 10/100/1000BaseTX
+Po1          UPLINK-PO          connected    trunk      a-full a-1000 
+
+ACC-STK-IF#show interfaces counters errors
+
+Port        Align-Err     FCS-Err    Xmit-Err     Rcv-Err  UnderSize  OutDiscards
+Gi1/0/1             0           0           0           0          0            0
+Gi1/0/5             0          20           0           0          0            0
+Gi1/0/6             3        5000           0           0          0            0
+
+Port      Single-Col  Multi-Col   Late-Col  Excess-Col  Carri-Sen      Runts     Giants
+Gi1/0/1            0          0          0           0          0          0          0
+Gi1/0/2         1200        300        412           0         88          0          0
+Gi1/0/3           30          7          0           0          0          0          0
+
+ACC-STK-IF#show interfaces status err-disabled
+
+Port         Name               Status       Reason               Err-disabled Vlans
+Gi1/0/4      MEETING-ROOM       err-disabled bpduguard
+
+ACC-STK-IF#exit

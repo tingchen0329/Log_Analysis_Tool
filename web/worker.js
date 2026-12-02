@@ -6,6 +6,7 @@
 //   2. 把 wheels/manifest.json 列出的 openpyxl / et_xmlfile wheel 解壓到 site-packages（不用 micropip、不連外）
 //   3. 載入 ./Cisco_Log_Analysis.py，呼叫 analyze_folder() 與 write_excel()
 //      維護設備比對（V23）：呼叫 compare_reports() 與 write_compare_excel()
+//      介面健康檢查（V24）：呼叫 analyze_health() 與 write_health_excel()
 //   4. 回傳 Excel bytes 與各分頁列數
 // Log 只寫進瀏覽器記憶體內的虛擬檔案系統，不會上傳到任何伺服器。
 //
@@ -14,7 +15,8 @@
 // 訊息格式
 //   主執行緒 → worker：{ type: "analyze", files: [{ name, data: ArrayBuffer }] }
 //                      { type: "compare", old: { name, data }, new: { name, data } }
-//   worker → 主執行緒：status / ready / log / progress / done / compared / error（含 job）/ fatal
+//                      { type: "health", files: [{ name, data }] }
+//   worker → 主執行緒：status / ready / log / progress / done / compared / health-done / error（含 job）/ fatal
 // =============================================================================
 
 import { loadPyodide } from "./pyodide/pyodide.mjs";
@@ -22,8 +24,8 @@ import { loadPyodide } from "./pyodide/pyodide.mjs";
 const BASE = new URL(".", import.meta.url);
 const send = (type, data = {}, transfer = []) => self.postMessage({ type, ...data }, transfer);
 
-// analyze_folder / write_excel / build_sheets / compare_reports / write_compare_excel / compare_items
-// 為桌面版既有介面；若修改其參數，需同步修改這裡
+// analyze_folder / write_excel / build_sheets / compare_reports / write_compare_excel / compare_items /
+// analyze_health / write_health_excel / health_items 為桌面版既有介面；若修改其參數，需同步修改這裡
 const PY_HELPER = `
 import json
 import Cisco_Log_Analysis as cla
@@ -54,6 +56,12 @@ def run_compare(old_path, new_path, out_path):
         "lines": cla.compare_log_lines(r),
         "fileName": cla.default_compare_name(old_path, new_path),
     }, ensure_ascii=False)
+
+def run_health(folder, out_path, log, progress):
+    hr = cla.analyze_health(folder, log=log, progress=progress)
+    cla.write_health_excel(out_path, hr)
+    return json.dumps({"stats": hr.stats(), "devices": cla.health_items(hr),
+                       "fileName": cla.default_health_name()}, ensure_ascii=False)
 `;
 
 async function fetchBytes(path) {
@@ -90,7 +98,8 @@ for _name in sorted(os.listdir("/wheels")):
 
   const version = pyodide.runPython("cla.APP_VERSION");
   send("ready", { version });
-  return { pyodide, runWeb: pyodide.globals.get("run_web"), runCompare: pyodide.globals.get("run_compare") };
+  return { pyodide, runWeb: pyodide.globals.get("run_web"), runCompare: pyodide.globals.get("run_compare"),
+           runHealth: pyodide.globals.get("run_health") };
 }
 
 function resetDir(FS, dir) {
@@ -100,24 +109,36 @@ function resetDir(FS, dir) {
   }
 }
 
-async function analyze(engine, files) {
-  const { pyodide, runWeb } = engine;
-  const FS = pyodide.FS;
+// 分析 Log 與介面健康檢查共用：Log 寫入 /logs → 執行 Python → 讀回 Excel → 清除記憶體中的 Log
+async function runOnLogs(engine, files, fn, reply) {
+  const FS = engine.pyodide.FS;
   resetDir(FS, "/logs");
   for (const f of files) {
     FS.writeFile(`/logs/${f.name.replace(/[\\/]/g, "_")}`, new Uint8Array(f.data));
   }
   FS.mkdirTree("/out");
   const out = "/out/report.xlsx";
-  const result = JSON.parse(runWeb(
-    "/logs", out,
-    (text) => send("log", { text: String(text) }),
-    (done, total) => send("progress", { done, total }),
-  ));
+  let result;
+  try {
+    result = JSON.parse(fn(
+      "/logs", out,
+      (text) => send("log", { text: String(text) }),
+      (done, total) => send("progress", { done, total }),
+    ));
+  } finally {
+    resetDir(FS, "/logs");
+  }
   const bytes = FS.readFile(out);
   FS.unlink(out);
-  resetDir(FS, "/logs");                       // 分析完即清除記憶體中的 Log
-  send("done", { ...result, xlsx: bytes.buffer }, [bytes.buffer]);
+  send(reply, { ...result, xlsx: bytes.buffer }, [bytes.buffer]);
+}
+
+async function analyze(engine, files) {
+  await runOnLogs(engine, files, engine.runWeb, "done");
+}
+
+async function health(engine, files) {
+  await runOnLogs(engine, files, engine.runHealth, "health-done");
 }
 
 async function compare(engine, oldFile, newFile) {
@@ -150,10 +171,11 @@ const ready = boot().catch((err) => {
 let busy = Promise.resolve();
 self.onmessage = (event) => {
   const msg = event.data || {};
-  if (msg.type !== "analyze" && msg.type !== "compare") return;
+  if (!["analyze", "compare", "health"].includes(msg.type)) return;
   busy = busy.then(async () => {
     try {
       if (msg.type === "compare") await compare(await ready, msg.old, msg.new);
+      else if (msg.type === "health") await health(await ready, msg.files || []);
       else await analyze(await ready, msg.files || []);
     } catch (err) {
       send("error", { job: msg.type, text: String(err && err.message ? err.message : err) });

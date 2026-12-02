@@ -7,6 +7,8 @@
 !requirements*.txt
 # 例外：合成測試資料（無客戶資訊）
 !tests/fixtures/*
+!tests/fixtures/**/
+!tests/fixtures/**/*
 
 # ── Python / 打包產物 ──────────────────────────────────────────────
 __pycache__/
