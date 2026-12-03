@@ -1,9 +1,11 @@
 """
 介面健康檢查測試（V24）：只使用 tests/fixtures/interfaces 的合成 Log
-（由 tests/make_interface_fixtures.py 產生，每條判斷規則各有一個介面）。
+（由 tests/make_interface_fixtures.py 依各家官方文件的輸出格式產生，每條判斷規則各有一個介面）。
+平台：Cisco IOS-XE（C9300 Stack）、NX-OS、Aruba AOS-CX、Cisco C1300、FortiGate、AireOS。
 """
 import importlib.util
 import os
+import re
 import tempfile
 import unittest
 
@@ -24,6 +26,10 @@ class TestHealthScenario(unittest.TestCase):
         cls.dev = {d.host: d for d in cls.hr.devices}
         cls.ios = {r.name: r for r in cls.dev["ACC-STK-IF"].rows}
         cls.nx = {r.name: r for r in cls.dev["N9K-IF"].rows}
+        cls.cx = {r.name: r for r in cls.dev["CX-ACC-IF"].rows}
+        cls.sb = {r.name: r for r in cls.dev["C1300-IF"].rows}
+        cls.fgt = {r.name: r for r in cls.dev["FGT-IF"].rows}
+        cls.wlc = {r.name: r for r in cls.dev["WLC-IF"].rows}
 
     def level(self, row):
         return cla.LEVEL_NAME[row.level]
@@ -59,21 +65,66 @@ class TestHealthScenario(unittest.TestCase):
         self.assertAlmostEqual(r.drop_pct, 0.03)
         self.assertEqual(self.level(r), "警告")
 
-    def test_flaps_giants_buffers(self):
-        self.assertEqual((self.ios["Gi2/0/1"].flaps, self.level(self.ios["Gi2/0/1"])), (12, "警告"))
+    def test_link_down_count_is_reference_only(self):
+        r = self.ios["Gi2/0/1"]                     # Log 內 down 12 次 + 曾 link-flap err-disable、目前已恢復
+        self.assertEqual((r.flaps, r.status, self.level(r)), (12, "connected", "注意"))
+        self.assertEqual([f.title for f in r.findings], ["Log 內曾 err-disabled（原因：link-flap），目前已恢復"])
+        self.assertNotIn("Link", " ".join(f.title for f in self.nx["Eth1/2"].findings))   # 4 次 down 不判定
+        self.assertEqual(self.nx["Eth1/2"].flaps, 4)
+
+    def test_giants_buffers(self):
         self.assertEqual(self.level(self.ios["Gi2/0/2"]), "注意")
         self.assertIn("overrun 120", self.ios["Gi2/0/3"].findings[0].title)
 
     def test_nxos_stomped_and_discard(self):
         self.assertEqual([f.title for f in self.nx["Eth1/1"].findings], ["Stomped CRC 1,832"])
         self.assertEqual(self.level(self.nx["Eth1/2"]), "警告")
-        self.assertEqual(self.nx["Eth1/2"].flaps, 4)
         self.assertAlmostEqual(self.nx["Eth1/5"].drop_pct, 0.02)       # NX-OS 以封包數計
 
+    def test_aoscx(self):
+        cx = self.cx
+        self.assertNotIn("vlan1", cx)
+        self.assertEqual((cx["1/1/3"].c("crc"), self.level(cx["1/1/3"])), (800, "警告"))       # 新版 Statistics 表格
+        self.assertEqual(self.level(cx["1/1/4"]), "警告")                                      # Half-duplex
+        self.assertEqual((cx["1/1/5"].status, cx["1/1/5"].errdis_reason), ("err-disabled", "Disabled by VSX"))
+        self.assertEqual((cx["1/1/6"].c("collisions"), self.level(cx["1/1/6"])), (25, "警告"))  # 舊版 Rx / Tx
+        self.assertEqual((cx["1/1/7"].status, cx["1/1/7"].level), ("disabled", cla.LV_OK))
+        self.assertEqual((cx["1/1/8"].status, cx["1/1/8"].level), ("notconnect", cla.LV_OK))   # 只在 brief
+        self.assertAlmostEqual(cx["2/1/1"].drop_pct, 0.025)
+        self.assertEqual(cx["2/1/1"].flaps, 37)                                               # Link transitions
+
+    def test_c1300(self):
+        sb = self.sb
+        self.assertEqual(sorted(sb), ["Gi1/0/1", "Gi1/0/2", "Gi1/0/3", "Gi1/0/4", "Gi1/0/5", "Te1/0/1"])
+        self.assertEqual(sb["Gi1/0/1"].c("in_pkts"), 501200)                                   # In 表格加總
+        self.assertEqual(sb["Gi1/0/2"].c("collisions"), 300)
+        self.assertEqual([f.title for f in sb["Gi1/0/2"].findings], ["半雙工連線（half）"])      # 半雙工 collisions 正常
+        self.assertEqual(self.level(sb["Gi1/0/3"]), "警告")                                    # FCS 120 / 60 萬
+        self.assertEqual((sb["Gi1/0/4"].status, sb["Gi1/0/4"].errdis_reason), ("err-disabled", "port-security"))
+        self.assertIn("late collision 9", sb["Gi1/0/5"].findings[0].title)
+
+    def test_fortigate(self):
+        f = self.fgt
+        self.assertEqual(sorted(f), ["port1", "port2", "port3", "port4", "wan1"])
+        self.assertEqual((f["port2"].c("crc"), self.level(f["port2"])), (3000, "警告"))     # 「:」格式
+        self.assertEqual((f["port3"].duplex, f["port3"].c("collisions")), ("half", 40))     # 「=」格式
+        self.assertEqual([x.title for x in f["port3"].findings], ["半雙工連線（half）"])
+        self.assertEqual(f["port4"].status, "notconnect")
+        self.assertEqual(f["wan1"].findings[0].title, "Input no buffer 500")                # Rx_Dropped
+
+    def test_aireos(self):
+        w = self.wlc
+        self.assertEqual((w["Port 1"].status, w["Port 1"].speed, w["Port 1"].level), ("connected", "10000", 0))
+        self.assertEqual(w["Port 2"].c("in_pkts"), 1000905)
+        self.assertEqual(self.level(w["Port 2"]), "警告")                                    # FCS 900 + Undersize 5
+        self.assertEqual(w["Port 2"].last_clear, "2 day 11 hr 16 min 23 sec")
+        self.assertEqual(w["Port 3"].status, "notconnect")
+        self.assertEqual(self.level(w["Port 4"]), "警告")                                    # 100 Half
+
     def test_stats_and_items(self):
-        self.assertEqual(self.hr.stats()["嚴重"], 2)
+        self.assertEqual(self.hr.stats()["嚴重"], 4)
         items = cla.health_items(self.hr)
-        self.assertEqual(items[0]["problems"], 9)
+        self.assertEqual(items[0]["problems"], 5)                                           # CX-ACC-IF（IP 排序）
         self.assertTrue(all(r["level"] > 0 for it in items for r in it["rows"]))
 
     def test_excel(self):
@@ -83,25 +134,50 @@ class TestHealthScenario(unittest.TestCase):
             wb = load_workbook(out)
             self.assertEqual(wb.sheetnames, list(cla.HEALTH_SHEETS))
             s = wb["摘要"]
-            self.assertEqual(s["A2"].value, "ACC-STK-IF")
+            self.assertEqual(s["A2"].value, "CX-ACC-IF")
             self.assertTrue(s["A2"].hyperlink.location.startswith("'介面明細'!A"))
             detail = wb["介面明細"]
             row = int(s["A2"].hyperlink.location.split("!A")[1])
-            self.assertEqual(detail.cell(row, 1).value, "ACC-STK-IF")
-            self.assertTrue(detail.cell(row, 2).value.startswith("▼ 12"))
+            self.assertEqual(detail.cell(row, 1).value, "CX-ACC-IF")
+            self.assertTrue(detail.cell(row, 2).value.startswith("▼ 9"))
             self.assertEqual(detail.row_dimensions[row + 1].outlineLevel, 1)
             self.assertEqual(wb["問題介面"]["A2"].value, "嚴重")
-            self.assertEqual(wb["問題介面"].max_row, 14)              # 13 個問題介面
+            self.assertEqual(wb["問題介面"].max_row, 28)              # 27 個問題介面
             self.assertEqual(wb["判斷規則"].max_row, len(cla.HEALTH_RULES) + 1)
+            self.assertEqual(wb["平台與指令"].max_row, len(cla.HEALTH_PLATFORMS) + 1)
+            self.assertTrue(wb["判斷規則"]["E2"].hyperlink.target.startswith("https://"))
 
 
 class TestHealthEdgeCases(unittest.TestCase):
-    def test_no_interface_data_and_unsupported(self):
+    def test_no_interface_data_and_status_only(self):
         hr = cla.analyze_health(FX, log=lambda _m: None)
-        result = {d.host: d.result for d in hr.devices}
-        self.assertEqual(result["CORE-STK"], "無介面資料")
-        self.assertEqual(result["aruba-core"] if "aruba-core" in result else "此平台未支援", "此平台未支援")
-        self.assertIn("此平台未支援", result.values())
+        dev = {d.host: d for d in hr.devices}
+        self.assertEqual(dev["CORE-STK"].result, "無介面資料")
+        self.assertIn("show interfaces", dev["CORE-STK"].note)
+        self.assertEqual(dev["FGT-BRANCH"].result, "無介面資料")                 # .conf 備份檔沒有介面輸出
+        cx = dev["6300-VSF"]                                                    # show tech 只有 brief
+        self.assertEqual((cx.result, len(cx.rows)), ("正常", 3))
+        self.assertIn("需補收 show interface", cx.top_issue())
+        self.assertNotIn("此平台未支援", [d.result for d in hr.devices])
+
+    def test_tech_section_ignores_table_rules(self):
+        text = ("------------------ show interfaces counters ------------------\n"
+                "Port       InUcastPkts\n---------- ------------ ------------ ------------\ngi1/0/1  5\n")
+        idx = cla.CommandIndex(text, cla.TECH_SECTION_RE)
+        self.assertEqual(len(idx), 1)                                           # 表格虛線不是區段標頭
+        self.assertIn("gi1/0/1", idx.get("show interfaces counters"))
+
+    def test_find_all_with_args(self):
+        text = "FW # diag hard dev nic port1\nSpeed :1000\nFW # diagnose hardware deviceinfo nic wan1 | grep x\n" \
+               "y\nFW # diagnose hardware deviceinfo nic\nlist\n"
+        idx = cla.CommandIndex(text, re.compile(r"^FW # (?P<cmd>[^\n]*)", re.M))
+        self.assertEqual(idx.find_all("diagnose hardware deviceinfo nic"), [(("port1",), "Speed :1000")])
+
+    def test_fixed_columns_values_with_spaces(self):
+        text = ("Pr  Type   Stat   Mode     Mode      Status   Status\n"
+                "-- ------- ---- ------- ---------- ---------- ------\n"
+                "1  Normal  Forw Enable  Auto       1000 Full  Up\n")
+        self.assertEqual(cla.fixed_columns(text), [["1", "Normal", "Forw", "Enable", "Auto", "1000 Full", "Up"]])
 
     def test_iface_key(self):
         for a, b in (("GigabitEthernet1/0/1", "Gi1/0/1"), ("TenGigabitEthernet1/1/1", "Te1/1/1"),

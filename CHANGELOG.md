@@ -4,14 +4,19 @@
 
 ## V24
 
-新功能：介面健康檢查（依 Cisco 官方文件判斷每個實體介面）
+新功能：介面健康檢查（依各家官方文件判斷每個實體介面）
 
 - 支援 Cisco IOS / IOS-XE Switch（含 Stack）、C9800、NX-OS；解析 `show interfaces`、`show interfaces status`、`show interfaces counters errors`，err-disabled 原因取自 status err-disabled / errdisable recovery / Log
-- 判斷：err-disabled（嚴重）、半雙工、全雙工出現 collisions、CRC / FCS / Runts / Align（依比例分級）、NX-OS Stomped CRC、Giants、緩衝不足、Output errors、Output drops（C9000 以 bytes 計）、Link flap；notconnect / 管理性關閉不判定
-- 報表：摘要（Hostname 超連結）、問題介面、介面明細（每台可收合）、判斷規則（附 Cisco 文件連結）
+- 支援 Aruba AOS-CX（`show interface` 新舊兩種格式、`show interface brief`）、Cisco C1300（`show interfaces status` / `counters` / `show errdisable interfaces`）、FortiGate（`get system interface physical`、`diagnose hardware deviceinfo nic <port>`）、AireOS（`show port summary`、`show stats port summary / detailed <port>`，也讀 show tech-support 內的 Show port summary）；各平台轉成相同計數器後套同一組規則
+- 判斷：err-disabled（嚴重）、曾 err-disabled 已恢復（注意）、半雙工、全雙工出現 collisions、CRC / FCS / Runts / Align / Symbol（依比例分級）、NX-OS Stomped CRC、Giants、緩衝不足、Output errors、Output drops（C9000 以 bytes 計）；notconnect / 管理性關閉不判定
+- Link down 次數改為僅供參考（不判定）：Log 期間不一定、終端關機 / 省電也會 down；真正的 flap 由 link-flap err-disable（Cisco 預設 10 秒 5 次）判斷
+- 只有介面狀態、沒有計數器的設備會註明要補收的指令
+- 報表：摘要（Hostname 超連結）、問題介面、介面明細（每台可收合）、判斷規則、平台與指令（附官方文件連結）
+- 網頁版設備清單加上標題列（Hostname / OOB IP / 問題 / 介面 / 最主要問題），捲動時固定在上方；收集指令說明可展開
+- 修正：show tech 區段標頭 Regex 會把「---------- ------------ ----------」表格虛線誤判成新區段（C1300 show interfaces counters 等表格）
 - GUI 新增第三個模式「介面健康檢查」；網頁版新增標籤頁（`#health`，與分析 Log 共用選好的 Log，點設備展開問題介面）；CLI 新增 `--health`
 - 收集指令新增介面相關指令（README）；新增 `push_release_tag.bat`（自動讀取版本號推送 tag）
-- 新增介面合成 Log 與 15 個測試（56 → 71 個測試）；網頁版煙霧測試涵蓋介面健康檢查；維護報表輸出與 V23 逐格相同
+- 新增 6 個平台的介面合成 Log（依官方文件格式）與 23 個測試（56 → 79 個測試）；網頁版煙霧測試涵蓋介面健康檢查；維護報表輸出與 V23 逐格相同
 
 ## V23
 

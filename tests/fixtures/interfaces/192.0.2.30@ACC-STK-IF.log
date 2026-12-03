@@ -199,6 +199,7 @@ Log Buffer (102400 bytes):
 000210: Oct 23 00:14:00.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet2/0/1, changed state to down
 000211: Oct 23 01:15:00.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet2/0/1, changed state to down
 000190: Oct 23 11:00:00.000 TW: %PM-4-ERR_DISABLE: bpduguard error detected on Gi1/0/4, putting Gi1/0/4 in err-disable state
+000191: Oct 23 11:05:00.000 TW: %PM-4-ERR_DISABLE: link-flap error detected on Gi2/0/1, putting Gi2/0/1 in err-disable state
 ACC-STK-IF#show interfaces
 Vlan1 is up, line protocol is up 
   Hardware is Ethernet SVI, address is aabb.cc00.0001

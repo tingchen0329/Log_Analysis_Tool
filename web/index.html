@@ -181,6 +181,9 @@
 
   .h2-note { font-size: 13px; font-weight: 400; color: var(--muted); margin-left: 10px; }
   .hint-left { color: var(--muted); font-size: 13px; margin: 12px 0 0; }
+  .cmds summary { cursor: pointer; width: fit-content; }
+  .cmds ul { margin: 6px 0 0; padding-left: 20px; }
+  .cmds li { margin: 3px 0; overflow-wrap: anywhere; }
   .devices { margin-top: 12px; border-top: 1px solid var(--line); }
   .dev { border-bottom: 1px solid var(--line); }
   .dev > summary, .dev-row { display: grid; grid-template-columns: 14px minmax(0, 1.3fr) minmax(0, 1fr) 84px minmax(0, 2.4fr);
@@ -191,6 +194,9 @@
   .dev > summary .host::before { content: "▸ "; color: var(--muted); }
   .dev[open] > summary .host::before { content: "▾ "; }
   .dev-row .host::before { content: "  "; }
+  .dev-head { position: sticky; top: 0; z-index: 1; background: var(--accent-soft); border-bottom: 1px solid var(--line);
+    color: var(--muted); font-size: 12px; font-weight: 700; padding-top: 7px; padding-bottom: 7px; }
+  .dev-head .host { font-weight: 700; }
   .dev .host { font-weight: 700; overflow-wrap: anywhere; }
   .dev .muted, .dev-row .muted { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
   .dot { width: 12px; height: 12px; border-radius: 50%; }
@@ -383,8 +389,19 @@
         <div class="status" id="status-health" aria-live="polite">正在準備執行環境…</div>
       </div>
     </div>
-    <p class="hint-left">需要 Log 包含 <code>show interfaces</code>、<code>show interfaces status</code>（NX-OS：<code>show interface</code>、<code>show interface status</code>）；
-      支援 Cisco IOS / IOS-XE / C9800 / NX-OS。判斷規則依 Cisco 官方文件，報表「判斷規則」分頁附來源連結。</p>
+    <p class="hint-left">支援 Cisco IOS / IOS-XE / C9800 / NX-OS、Aruba AOS-CX、Cisco C1300、FortiGate、AireOS WLC；
+      判斷規則依各家官方文件，報表「判斷規則」「平台與指令」分頁附來源連結。</p>
+    <details class="hint-left cmds">
+      <summary>各平台要收的指令</summary>
+      <ul>
+        <li>Cisco IOS / IOS-XE / C9800：<code>show interfaces</code>、<code>show interfaces status</code>、<code>show interfaces counters errors</code></li>
+        <li>Cisco NX-OS：<code>show interface</code>、<code>show interface status</code></li>
+        <li>Aruba AOS-CX：<code>show interface</code>（show tech 只有 brief 時無計數器）</li>
+        <li>Cisco C1300：<code>show interfaces status</code>、<code>show interfaces counters detailed</code>（或逐 port）、<code>show errdisable interfaces</code></li>
+        <li>FortiGate：<code>get system interface physical</code>、每個 port 各一次 <code>diagnose hardware deviceinfo nic &lt;port&gt;</code></li>
+        <li>AireOS：<code>show port summary</code>、每個 port 各一次 <code>show stats port summary &lt;port&gt;</code> 與 <code>show stats port detailed &lt;port&gt;</code></li>
+      </ul>
+    </details>
   </section>
 
   <section class="card result" id="result-health">
@@ -846,12 +863,23 @@
     return e;
   };
 
+  // 設備清單標題列（欄位與 deviceSummary 對齊；手機版隱藏 OOB IP / 最主要問題，與資料列相同）
+  function deviceHead() {
+    const row = el("div", "dev-row dev-head");
+    row.setAttribute("role", "row");
+    row.append(el("span", ""), el("span", "host", "Hostname"), el("span", "ip", "OOB IP"),
+               el("span", "", "問題 / 介面"), el("span", "top", "最主要問題"));
+    return row;
+  }
+
   function deviceSummary(d, tag) {
     const row = el(tag, tag === "div" ? "dev-row" : "");
-    const top = d.level > 0 ? d.top : (d.result === "正常" ? "無異常" : d.top || d.result);
+    // 有問題 → 最嚴重的一項；沒問題但有說明（只有狀態、無資料）→ 說明；其餘 → 無異常
+    const top = d.level > 0 ? d.top : (d.top || (d.result === "正常" ? "無異常" : d.result));
     row.append(el("span", `dot ${LV_CLASS(d.level)}`), el("span", "host", d.host), el("span", "muted ip", d.ip),
                el("span", "muted", d.total ? `${d.problems} / ${d.total}` : d.result), el("span", "muted top", top));
     row.children[0].title = d.result;
+    row.children[1].title = `${d.type}｜${d.model}`;
     return row;
   }
 
@@ -897,7 +925,7 @@
       chip.append(el("b", "", String(v)), " 台");
       return chip;
     }));
-    $("health-devices").replaceChildren(...m.devices.map(deviceDetail));
+    $("health-devices").replaceChildren(deviceHead(), ...m.devices.map(deviceDetail));
     $("bar-health").style.width = "100%";
     const s = m.stats;
     setStatusHealth(`完成：嚴重 ${s["嚴重"]}、警告 ${s["警告"]}、注意 ${s["注意"]}、正常 ${s["正常"]} 台` +

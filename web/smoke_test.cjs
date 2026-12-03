@@ -212,10 +212,12 @@ async function main() {
     const t2 = Date.now();
     context.onmessage({ data: { type: "health", files: ifaceFiles } });
     const h = await waitFor((m) => m.type === "health-done", "介面健康檢查");
-    // 與 tests/test_health.py 的情境一致：兩台都有 err-disabled → 嚴重
-    if (h.stats["嚴重"] !== 2) fail(`介面健康檢查結果不符：${JSON.stringify(h.stats)}`);
+    // 與 tests/test_health.py 的情境一致：6 個平台各一台；IOS / NX-OS / AOS-CX / C1300 有 err-disabled → 嚴重
+    if (h.stats["嚴重"] !== 4 || h.stats["警告"] !== 2) fail(`介面健康檢查結果不符：${JSON.stringify(h.stats)}`);
     const problems = h.devices.reduce((n, d) => n + d.problems, 0);
-    if (problems !== 13) fail(`問題介面數不符：${problems}`);
+    if (problems !== 27) fail(`問題介面數不符：${problems}`);
+    const types = h.devices.map((d) => d.type).sort().join(",");
+    if (types !== "AireOS,Aruba,C1300,FortiGate,NX-OS,Switch") fail(`平台不符：${types}`);
     const hx = Buffer.from(h.xlsx);
     if (hx.length < 1000 || hx.subarray(0, 2).toString() !== "PK") fail("介面健康檢查輸出不是有效的 xlsx");
     console.log(`✓ 介面健康檢查：${h.devices.length} 台設備、${problems} 個問題介面（${((Date.now() - t2) / 1000).toFixed(2)} 秒）`);

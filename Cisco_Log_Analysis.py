@@ -4,7 +4,7 @@
 #
 # 功能：讀取 Cisco / Aruba / FortiGate 設備 Log 檔案，解析設備資訊並彙整輸出成 Excel 報表；
 #       並可比對上季 / 本季兩份維護報表，列出新增、移除、換機與欄位異動（維護設備比對）；
-#       以及依 Cisco 官方文件判斷每個實體介面是否有問題（介面健康檢查）。
+#       以及依各家官方文件判斷每個實體介面是否有問題（介面健康檢查）。
 #
 # 支援設備：
 #   - Cisco C9800 WLC / EWC（IOS-XE，含 HA SSO 雙機判定）
@@ -34,15 +34,16 @@
 #   13. analyze_folder      分析引擎：Stack / HA 合併、排序、「○」標記（GUI / CLI / 網頁版共用）
 #   14. Excel 輸出          build_sheets / write_workbook / write_excel
 #   15. 維護設備比對        compare_reports / write_compare_excel（設備總表顏色標註）
-#   15-1. 介面健康檢查      analyze_health / write_health_excel（show interfaces 計數器 → 問題介面）
+#   15-1. 介面健康檢查      analyze_health / write_health_excel（各平台介面計數器 → 統一規則 → 問題介面）
 #   16. GUI（Tkinter）      分析 Log / 維護設備比對 / 介面健康檢查三種模式；背景執行緒解析，Tk 只在主執行緒
 #   17. 程式進入點          無參數開 GUI；帶參數為 CLI
 #
 # 版本：見 APP_VERSION；V19 起的完整版本紀錄見 CHANGELOG.md
 # V24 重點：
-#   - 新增介面健康檢查（Cisco IOS / IOS-XE / C9800 / NX-OS）：err-disabled、雙工不符、CRC、
-#     Stomped CRC、Giants、緩衝不足、Output errors / drops、Link flap，依 Cisco 官方文件分級
-#   - 報表：摘要（Hostname 超連結）、問題介面、介面明細（每台可收合）、判斷規則（附 Cisco 文件連結）
+#   - 新增介面健康檢查（Cisco IOS / IOS-XE / C9800 / NX-OS、Aruba AOS-CX、C1300、FortiGate、AireOS）：
+#     err-disabled、雙工不符、CRC、Stomped CRC、Giants、緩衝不足、Output errors / drops，依官方文件分級；
+#     Link down 次數只列參考（真正的 flap 看 link-flap err-disable）
+#   - 報表：摘要（Hostname 超連結）、問題介面、介面明細（每台可收合）、判斷規則、平台與指令（附官方文件連結）
 # =============================================================================
 
 
@@ -132,7 +133,7 @@ WLC_FAN_SPEED_RE = re.compile(r"Fan Speed\s+\d+%", re.I)   # C9800 風扇轉速�
 # IOS / NX-OS / C9800：提示符「hostname#」或「hostname>」錨定行首（動態產生，見 build_prompt_index）
 PROMPT_CANDIDATE_RE = re.compile(r"^([A-Za-z0-9][\w.\-/:]{0,62})[#>]", re.M)
 # show tech 區段：「------------------ show version ------------------」（IOS 與 C1300 共用）
-TECH_SECTION_RE = re.compile(r"^-{10,}[ \t]+(?P<cmd>\S[^\n]*?)[ \t]+-{10,}[ \t]*$", re.M)
+TECH_SECTION_RE = re.compile(r"^-{10,}[ \t]+(?P<cmd>[A-Za-z][^\n]*?)[ \t]+-{10,}[ \t]*$", re.M)
 # AireOS：「(Cisco Controller) >show sysinfo」
 AIREOS_PROMPT_RE = re.compile(r"^\([^)\n]{1,40}\)[ \t]*>[ \t]*(?P<cmd>[^\n]*)$", re.M)
 # Aruba AOS-CX show tech：「*****\nCommand : show system\n*****」
@@ -398,6 +399,21 @@ class CommandIndex:
                 break
         self._cache[key] = result
         return result
+
+    def find_all(self, prefix: str) -> List[Tuple[Tuple[str, ...], str]]:
+        """
+        帶參數的指令：找出所有「前綴相符、後面還有參數」的輸出（可縮寫），回傳 [(參數, 輸出)]。
+        例：find_all("diagnose hardware deviceinfo nic") → [(("port1",), "..."), (("port2",), "...")]
+        """
+        want = tuple(prefix.lower().split())
+        found = []
+        for toks, has_pipe, start, end in self._entries:
+            if has_pipe or len(toks) <= len(want) or not self._abbrev_match(toks[:len(want)], want):
+                continue
+            out = self.text[start:end].strip()
+            if out and not CLI_ERROR_RE.match(out):
+                found.append((toks[len(want):], out))
+        return found
 
 
 def build_prompt_index(text: str) -> Optional[CommandIndex]:
@@ -2538,29 +2554,32 @@ def default_compare_name(old_path: str, new_path: str) -> str:
 
 
 # ==============================================================================
-# 15-1. 介面健康檢查（V24）：show interfaces 計數器 → 問題介面判斷
+# 15-1. 介面健康檢查（V24）：各平台介面計數器 → 問題介面判斷
 # ==============================================================================
 #
-# 支援：Cisco IOS / IOS-XE Switch（含 Stack）、C9800 WLC、NX-OS。其他平台列為「此平台未支援」。
-# 資料來源（缺少的指令只會讓對應欄位空白，不會中斷）：
-#   show interfaces            計數器、雙工 / 速度、Last clearing of counters
-#   show interfaces status     狀態（connected / notconnect / err-disabled…）、VLAN、雙工、速度、類型
-#   show interfaces counters errors   FCS / Align / Late-Col 等（補 show interfaces 沒有的欄位）
-#   show interfaces status err-disabled / show errdisable recovery / show logging   err-disabled 原因
-#   show logging               Link down 次數（%LINK-3-UPDOWN、%ETHPORT-5-IF_DOWN_*）
+# 各平台資料來源（缺少的指令只會讓對應欄位空白，不會中斷；報表「平台與指令」分頁同步列出）：
+#   Cisco IOS / IOS-XE / C9800 / NX-OS  show interfaces、show interfaces status、show interfaces counters errors、
+#                                       show interfaces status err-disabled、show errdisable recovery、show logging
+#   Aruba AOS-CX                        show interface、show interface brief
+#   Cisco C1300                         show interfaces status、show interfaces counters detailed（或逐 port）、
+#                                       show errdisable interfaces
+#   FortiGate                           get system interface physical、diagnose hardware deviceinfo nic <port>
+#   AireOS WLC                          show port summary、show stats port detailed / summary <port>
+# 各平台先轉成同一組計數器名稱（in_pkts / crc / collisions …），再用同一套規則判斷（evaluate_interface）。
 #
-# 判斷規則依 Cisco 官方文件（來源見 HEALTH_RULES，報表「判斷規則」分頁同步列出）：
-#   - err-disabled：port 已被關閉，不收送任何流量（Recover Errdisable Port State, 69980）
-#   - Collisions 在半雙工是正常的，全雙工不應出現（Troubleshoot Switch Port and Interface Problems, 12027）
-#   - 全雙工下 FCS / CRC / Alignment / Runts 增加 → 檢查雙工不符或實體層（12027）
-#   - 半雙工：錯誤佔總流量 1% 以內通常可接受（12027）
-#   - Output drops 以「drops ÷ 輸出量」計算比例判斷影響（Catalyst 9000 Output Drops, 220491）；
-#     Catalyst 9000 的 output drops 以 bytes 計，分母改用 output bytes
-#   - NX-OS Stomped CRC：錯誤來自上游 cut-through 設備，不是本鏈路（Nexus 9000 CRC, 216239）
+# 判斷規則依官方文件（來源見 HEALTH_RULES，報表「判斷規則」分頁同步列出）：
+#   - err-disabled：port 已被關閉，不收送任何流量（Cisco 69980）；AOS-CX「State information: Disabled by …」同義
+#   - Collisions 只在半雙工有效，全雙工出現 → 雙工不符（Cisco 12027、Fortinet 306050）
+#   - 全雙工下 CRC / FCS / Alignment / Runts 增加 → 實體層或雙工不符（Cisco 12027、Fortinet CRC KB、Aruba Central）
+#   - 半雙工：錯誤佔總流量 1% 以內通常可接受（Cisco 12027）
+#   - Output drops 以「drops ÷ 輸出量」計算比例（Cisco 220491）；Catalyst 9000 以 bytes 計
+#   - NX-OS Stomped CRC：錯誤來自上游 cut-through 設備，不是本鏈路（Cisco 216239）
+# Link down 次數不列入判定：Log 涵蓋期間不一定、終端關機 / 省電也會 down（Cisco 218397 要先判斷是否預期），
+#   真正的 link flap 由設備自己的 link-flap 偵測（Cisco 預設 10 秒 5 次）err-disable，已由 err-disabled 規則涵蓋；
+#   Log 內曾 err-disable 但目前已恢復的 port 另列「注意」。次數只放在介面明細供參考。
 # 計數器是「上次清除以來」的累計值，單次快照看不出是否持續增加：
-#   報表列出 Last clearing，並以比例而非絕對數字分級；確認時依 Cisco 建議 clear counters 後再觀察。
-# 比例門檻（全雙工 CRC、Output drops、Link down 次數）Cisco 沒有給固定數字，為本工具的預設值，
-# 集中在下方常數，可依現場調整。
+#   報表列出 Last clearing，並以比例而非絕對數字分級；確認時依官方建議 clear counters 後再觀察。
+# 比例門檻（全雙工 CRC、Output drops）官方沒有給固定數字，為本工具的預設值，集中在下方常數，可依現場調整。
 
 LV_OK, LV_NOTE, LV_WARN, LV_CRIT = 0, 1, 2, 3
 LEVEL_NAME = {LV_CRIT: "嚴重", LV_WARN: "警告", LV_NOTE: "注意", LV_OK: "正常"}
@@ -2571,36 +2590,72 @@ CRC_RATIO_WARN = 1e-4            # 全雙工 CRC / 輸入封包 ≥ 0.01% → �
 HALF_DUPLEX_ERR_RATIO = 0.01     # 半雙工錯誤 / 輸入封包 ≥ 1% → 警告【Cisco 12027】
 DROP_RATIO_NOTE = 1e-3           # Output drops ≥ 0.1% → 注意【工具預設值】
 DROP_RATIO_WARN = 1e-2           # Output drops ≥ 1% → 警告【工具預設值】
-FLAP_NOTE, FLAP_WARN = 3, 10     # Log 內 Link down 次數 ≥ 3 → 注意、≥ 10 → 警告【工具預設值】
 
 DOC_ERRDISABLE = "https://www.cisco.com/c/en/us/support/docs/lan-switching/spanning-tree-protocol/69980-errdisable-recovery.html"
 DOC_PORT = "https://www.cisco.com/c/en/us/support/docs/switches/catalyst-6500-series-switches/12027-53.html"
 DOC_DROPS = "https://www.cisco.com/c/en/us/support/docs/switches/catalyst-9600-series-switches/220491-understand-output-drops-on-high-speed-in.html"
 DOC_FLAP = "https://www.cisco.com/c/en/us/support/docs/switches/catalyst-9500-series-switches/218397-troubleshoot-port-flaps-on-catalyst-9000.html"
 DOC_STOMP = "https://www.cisco.com/c/en/us/support/docs/switches/nexus-9000-series-switches/216239-nexus-9000-cloud-scale-asic-crc-identifi.html"
+DOC_CX_INT = "https://arubanetworking.hpe.com/techdocs/AOS-CX/10.14/HTML/fundamentals_6300-6400/Content/Chp_IfaceCfg/Iface_cmds/sho-int-10.htm"
+DOC_CX_CRC = "https://arubanetworking.hpe.com/techdocs/new-central/content/alerts/switch-alerts/interface-crc-error.htm"
+DOC_C1300 = "https://www.cisco.com/c/en/us/td/docs/switches/campus-lan-switches-access/Catalyst-1200-and-1300-Switches/cli/C1300-cli/ethernet-configuration-commands.html"
+DOC_FGT_NIC = "https://docs.fortinet.com/document/fortigate/7.4.3/administration-guide/306050"
+DOC_FGT_CRC = "https://community.fortinet.com/t5/FortiGate/Technical-Tip-CRC-Errors-troubleshooting/ta-p/265309"
+DOC_FGT_PHY = "https://docs.fortinet.com/document/fortigate/8.0.0/administration-guide/969232"
+DOC_WLC = "https://www3-realm.cisco.com/en/US/docs/wireless/controller/7.5/command/reference/cr75_chapter_011.html"
 
-# (等級, 規則, 條件, 門檻來源, Cisco 文件)：報表「判斷規則」分頁
+# (等級, 規則, 條件, 說明, 官方文件)：報表「判斷規則」分頁
 HEALTH_RULES = [
-    ("嚴重", "err-disabled", "介面狀態為 err-disabled（原因取自 status err-disabled / errdisable recovery / Log）",
-     "Cisco：port 已被關閉，不收送任何流量；先排除原因再恢復", DOC_ERRDISABLE),
+    ("嚴重", "err-disabled", "Cisco / C1300：介面為 err-disabled（原因取自 status err-disabled / errdisable 表格 / Log）；"
+     "AOS-CX：Admin up 但 State information 為「Disabled by …」",
+     "port 已被系統關閉，不收送任何流量；先排除原因再恢復", DOC_ERRDISABLE),
+    ("注意", "曾 err-disabled（已恢復）", "Log 有 %PM-4-ERR_DISABLE，但目前狀態不是 err-disabled",
+     "多為 errdisable recovery 自動恢復；原因若是 link-flap（Cisco 預設 10 秒內 5 次）代表實體層曾不穩", DOC_ERRDISABLE),
     ("警告", "半雙工連線", "已連線且雙工為 half / a-half",
-     "Cisco：雙工不符造成極慢、斷續、斷線", DOC_PORT),
-    ("警告", "全雙工出現 collisions", "非半雙工，但 collisions 或 late collision > 0",
-     "Cisco：全雙工不應出現 collisions → 雙工不符", DOC_PORT),
-    ("注意 / 警告", "CRC / FCS 錯誤（全雙工）", f"CRC+Runts+Align > 0 為注意；佔輸入封包 ≥ {CRC_RATIO_WARN:.2%} 為警告",
-     "Cisco：實體層（線材、光模組、port、網卡）或雙工不符；門檻比例為工具預設值", DOC_PORT),
+     "雙工不符造成極慢、斷續、斷線；兩端都 auto 或都固定 full", DOC_PORT),
+    ("警告", "全雙工出現 collisions", "非半雙工，但 collisions / late collision / excessive collision > 0",
+     "Collisions 只在半雙工有效（Fortinet 306050），全雙工出現代表雙工不符", DOC_PORT),
+    ("注意 / 警告", "CRC / FCS 錯誤（全雙工）",
+     f"CRC+Runts+Align+Symbol > 0 為注意；佔輸入封包 ≥ {CRC_RATIO_WARN:.2%} 為警告",
+     "實體層（線材、光模組、port、網卡）或雙工不符；門檻比例為工具預設值", DOC_PORT),
     ("警告", "錯誤過多（半雙工）", f"半雙工錯誤佔輸入封包 ≥ {HALF_DUPLEX_ERR_RATIO:.0%}",
      "Cisco：半雙工錯誤 1% 以內通常可接受", DOC_PORT),
     ("注意", "Stomped CRC（NX-OS）", "Stomped CRC > 0",
-     "Cisco：錯誤來自上游 cut-through 設備，不是本鏈路；NX-OS 10.2(1) 起才有此計數器", DOC_STOMP),
-    ("注意", "Giants", "Giants > 0", "Cisco：多為對端網卡問題", DOC_PORT),
-    ("注意", "Input 緩衝不足", "overrun / ignored / no buffer > 0", "Cisco：broadcast storm 或突發流量", DOC_PORT),
-    ("注意", "Output errors", "output errors > 0", "Cisco：輸出佇列不足或介面超額使用", DOC_FLAP),
+     "錯誤來自上游 cut-through 設備，不是本鏈路；NX-OS 10.2(1) 起才有此計數器", DOC_STOMP),
+    ("注意", "Giants", "Giants / Oversize > 0", "多為對端網卡問題", DOC_PORT),
+    ("注意", "Input 緩衝不足", "overrun / ignored / no buffer > 0（FortiGate：Rx_Dropped、Rx_Over_Errors）",
+     "broadcast storm 或突發流量；FortiGate Rx_Dropped = 緩衝區不足", DOC_PORT),
+    ("注意", "Output errors", "output errors > 0", "輸出佇列不足或介面超額使用", DOC_FLAP),
     ("注意 / 警告", "Output drops", f"drops ÷ 輸出量 ≥ {DROP_RATIO_NOTE:.1%} 注意、≥ {DROP_RATIO_WARN:.0%} 警告；C9000 以 bytes 計",
-     "Cisco：多為超額訂閱 / micro-burst；門檻比例為工具預設值", DOC_DROPS),
-    ("注意 / 警告", "Link flap", f"Log 內 Link down ≥ {FLAP_NOTE} 次注意、≥ {FLAP_WARN} 次警告",
-     "Cisco：port flap 多為實體層（線材、光模組）；次數門檻為工具預設值", DOC_FLAP),
-    ("不判定", "notconnect / disabled", "未接線、管理性關閉", "Cisco：多數交換器本來就有 notconnect 的 port", DOC_PORT),
+     "多為超額訂閱 / micro-burst；門檻比例為工具預設值", DOC_DROPS),
+    ("僅供參考", "Link down / Link transitions", "Cisco：Log 內 down 次數；AOS-CX：Link transitions",
+     "不列入判定：Log 涵蓋期間不一定、終端關機 / 省電也會 down；真正的 flap 由 link-flap err-disable 規則判斷",
+     DOC_FLAP),
+    ("不判定", "notconnect / disabled", "未接線、管理性關閉", "多數交換器本來就有未接線的 port", DOC_PORT),
+]
+
+# (平台, 收集指令, 欄位對應, 官方文件)：報表「平台與指令」分頁
+HEALTH_PLATFORMS = [
+    ("Cisco IOS / IOS-XE / C9800", "show interfaces\nshow interfaces status\nshow interfaces counters errors\n"
+     "show interfaces status err-disabled\nshow errdisable recovery\nshow logging",
+     "CRC、runts、giants、collisions、late collision、overrun、ignored、no buffer、output errors、"
+     "Total output drops（C9000 以 bytes 計）；FCS-Err / Align-Err / Single-Col… 由 counters errors 補", DOC_PORT),
+    ("Cisco NX-OS", "show interface\nshow interface status\nshow logging",
+     "CRC、Stomped CRC、output discard、collision、late collision", DOC_STOMP),
+    ("Aruba AOS-CX", "show interface\nshow interface brief",
+     "Statistic 表 RX / TX：Packets、Errors、CRC/FCS、Collision、Runts、Giants、Dropped(TX→Output drops)；"
+     "Full-/Half-duplex、Speed；Link transitions（僅參考）；State information「Disabled by …」→ err-disabled",
+     DOC_CX_INT),
+    ("Cisco C1300", "show interfaces status\nshow interfaces counters detailed（或 show interfaces counters gi1/0/1…）\n"
+     "show errdisable interfaces",
+     "FCS Errors → CRC；Single / Multiple / Excessive Collision Frames → collisions；Late Collisions；"
+     "Oversize Packets → giants；Symbol Errors → 實體層錯誤；show errdisable interfaces → err-disabled", DOC_C1300),
+    ("FortiGate", "get system interface physical\ndiagnose hardware deviceinfo nic <port>（每個 port 各一次）",
+     "Rx_CRC_Errors → CRC；Collisions / Tx_Aborted_Errors → collisions；Tx_Window_Errors → late collision；"
+     "Rx_Dropped / Rx_Over_Errors → 緩衝不足；Speed / Duplex / link_status", DOC_FGT_NIC),
+    ("AireOS WLC", "show port summary\nshow stats port detailed <port>（或 summary <port>）",
+     "Physical Status（1000 Full）、Link Status；FCS Errors → CRC；Alignment；Undersize → runts；"
+     "Single / Multiple / Excessive Coll → collisions；Packets Received With Error / Transmit Errors", DOC_WLC),
 ]
 
 # 介面名稱：長名稱 / 縮寫 → 族群代碼（show interfaces 用長名稱，status 用縮寫）
@@ -2676,6 +2731,32 @@ def iface_short(name: str) -> str:
     return f"{IFACE_SHORT.get(code, code)}{num}" if num else name
 
 
+def is_physical(name: str) -> bool:
+    return iface_key(name)[0] in PHYSICAL_FAMILIES
+
+
+def natural_key(text: str) -> list:
+    """「Gi1/0/10」排在「Gi1/0/9」之後、「port10」排在「port9」之後。"""
+    return [int(x) if x.isdigit() else x.lower() for x in re.split(r"(\d+)", text)]
+
+
+def fixed_columns(text: str) -> List[List[str]]:
+    """
+    以「-- ------- ----」虛線列切出固定寬度欄位（AireOS show port summary 這類兩列標題、值含空白的表格，
+    例：Physical Status「1000 Full」）。回傳虛線以下每一列依欄位切開的值；欄位意義由呼叫端依位置決定
+    （標題列可能被 CommandIndex 去掉行首空白，不能拿來對位置）。
+    """
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if re.fullmatch(r"[ \t]*-+(?:[ \t]+-+)+[ \t]*", line):
+            starts = [m.start() for m in re.finditer(r"-+", line)]
+            break
+    else:
+        return []
+    bounds = list(zip(starts, starts[1:] + [None]))
+    return [[(line[a:b] if b else line[a:]).strip() for a, b in bounds] for line in lines[i + 1:] if line.strip()]
+
+
 @dataclass
 class Finding:
     level: int
@@ -2685,17 +2766,18 @@ class Finding:
 
 @dataclass
 class IfaceRow:
-    name: str                        # 縮寫（Gi1/0/1）
+    name: str                        # 縮寫（Gi1/0/1）；其他平台用原名（1/1/1、port1、Port 1）
     desc: str = ""
-    status: str = ""                 # connected / notconnect / err-disabled / disabled…
+    status: str = ""                 # connected / notconnect / err-disabled / disabled
     vlan: str = ""
     duplex: str = ""                 # full / half / a-full / a-half / auto
     speed: str = ""
     ptype: str = ""
     counters: Dict[str, int] = field(default_factory=dict)
     last_clear: str = ""
-    flaps: int = 0
+    flaps: int = 0                   # Link down（Cisco Log）/ Link transitions（AOS-CX）；僅供參考，不判定
     errdis_reason: str = ""
+    past_errdis: str = ""            # Log 內曾 err-disable 的原因（目前已非 err-disabled）
     drop_pct: Optional[float] = None
     findings: List[Finding] = field(default_factory=list)
 
@@ -2716,7 +2798,7 @@ class HealthDevice:
     source: str
     supported: bool
     rows: List[IfaceRow] = field(default_factory=list)
-    note: str = ""                   # 無資料 / 未支援的說明
+    note: str = ""                   # 無資料 / 未支援 / 只有狀態的說明
 
     @property
     def has_data(self) -> bool:
@@ -2746,6 +2828,69 @@ class HealthDevice:
         values = Counter(r.last_clear for r in self.rows if r.last_clear)
         return values.most_common(1)[0][0] if values else ""
 
+
+# ── 判斷（所有平台共用）──────────────────────────────────────────────────────
+
+def evaluate_interface(row: IfaceRow, drops_in_bytes: bool = False):
+    """依官方文件規則產生 Finding（規則與來源見 HEALTH_RULES）。計數器名稱已由各平台解析統一。"""
+    f = row.findings
+    c = row.c
+    if row.status == "err-disabled":
+        reason = f"（原因：{row.errdis_reason}）" if row.errdis_reason else ""
+        f.append(Finding(LV_CRIT, f"err-disabled{reason}",
+                         "先依原因排除問題，再 shutdown / no shutdown 恢復；show errdisable recovery 可查自動恢復設定"))
+    elif row.past_errdis:
+        f.append(Finding(LV_NOTE, f"Log 內曾 err-disabled（原因：{row.past_errdis}），目前已恢復",
+                         "確認原因是否已排除；link-flap 代表短時間內反覆斷線（Cisco 預設 10 秒 5 次），檢查線材 / 光模組"))
+    connected = row.status == "connected"
+    half = "half" in row.duplex.lower()
+    in_pkts = c("in_pkts")
+    if connected and half:
+        extra = f"，late collision {c('late_col'):,}" if c("late_col") else ""
+        f.append(Finding(LV_WARN, f"半雙工連線（{row.duplex}{extra}）",
+                         "確認兩端速度 / 雙工設定一致（兩端都 auto 或都固定 full）；late collision 也可能是線路過長"))
+    if not half and (c("collisions") or c("late_col")):
+        parts = [f"{n} {c(k):,}" for k, n in (("collisions", "collisions"), ("late_col", "late collision")) if c(k)]
+        f.append(Finding(LV_WARN, f"全雙工卻有 {' / '.join(parts)}",
+                         "全雙工不應出現 collisions，檢查對端是否為半雙工（雙工不符）"))
+    stomped = c("stomped")
+    phys = max(c("crc") - stomped, 0) + c("runts") + c("align") + c("symbol")
+    if phys:
+        ratio = phys / in_pkts if in_pkts else 1.0
+        if half:
+            if in_pkts and ratio >= HALF_DUPLEX_ERR_RATIO:
+                f.append(Finding(LV_WARN, f"半雙工錯誤 {phys:,}（{fmt_ratio(ratio)}）",
+                                 "Cisco：半雙工錯誤超過 1% 需處理，建議改為全雙工"))
+        else:
+            parts = [f"CRC {max(c('crc') - stomped, 0):,}"] + \
+                [f"{n} {c(k):,}" for k, n in (("runts", "Runts"), ("align", "Align"), ("symbol", "Symbol"))
+                 if c(k)]
+            ratio_text = f"（{fmt_ratio(ratio)}）" if in_pkts else "（Log 沒有輸入封包數，無法算比例）"
+            level = LV_WARN if in_pkts and ratio >= CRC_RATIO_WARN else LV_NOTE
+            f.append(Finding(level, f"{' / '.join(parts)}{ratio_text}",
+                             "檢查線材 / 光模組 / 跳線與對端網卡，並確認雙工；clear counters 後觀察是否持續增加"))
+    if stomped:
+        f.append(Finding(LV_NOTE, f"Stomped CRC {stomped:,}",
+                         "錯誤來自上游 cut-through 設備，往對端設備的 ingress 介面追查，不是本鏈路"))
+    if c("giants"):
+        f.append(Finding(LV_NOTE, f"Giants {c('giants'):,}", "多為對端網卡問題，檢查對端設備與 MTU"))
+    buf = {n: c(k) for k, n in (("overrun", "overrun"), ("ignored", "ignored"), ("no_buffer", "no buffer")) if c(k)}
+    if buf:
+        f.append(Finding(LV_NOTE, "Input " + " / ".join(f"{n} {v:,}" for n, v in buf.items()),
+                         "broadcast storm 或突發流量造成緩衝不足，檢查廣播量與迴圈"))
+    if c("out_errors"):
+        f.append(Finding(LV_NOTE, f"Output errors {c('out_errors'):,}", "輸出佇列不足或介面超額使用，檢查流量與 QoS"))
+    drops = c("out_drops")
+    base = c("out_bytes") if drops_in_bytes else c("out_pkts")
+    if drops and base:
+        row.drop_pct = drops / base
+        if row.drop_pct >= DROP_RATIO_NOTE:
+            f.append(Finding(LV_WARN if row.drop_pct >= DROP_RATIO_WARN else LV_NOTE,
+                             f"Output drops {drops:,}（{fmt_ratio(row.drop_pct)}）",
+                             "多為超額訂閱或 micro-burst（多對一、10G→1G），檢查流量與佇列 buffer"))
+
+
+# ── Cisco IOS / IOS-XE / C9800 / NX-OS ─────────────────────────────────────
 
 def _status_norm(status: str) -> str:
     s = status.lower().replace("_", "")
@@ -2823,7 +2968,8 @@ def parse_interfaces_status(text: str) -> Dict[Tuple[str, str], Dict[str, str]]:
 
 
 def parse_counters_errors(text: str) -> Dict[Tuple[str, str], Dict[str, int]]:
-    """show interfaces counters errors（多個表格，各有 Port 標題列）→ {介面鍵: {欄位: 值}}。"""
+    """有「Port」標題列的計數器表格（可多個）→ {介面鍵: {欄位(小寫): 值}}。
+    用於 IOS show interfaces counters errors、C1300 show interfaces counters 的 In / Out 表格。"""
     out: Dict[Tuple[str, str], Dict[str, int]] = {}
     header: List[str] = []
     for line in text.splitlines():
@@ -2861,6 +3007,11 @@ def parse_errdisable_reasons(*texts: str) -> Dict[Tuple[str, str], str]:
     return out
 
 
+def errdisable_history(log_text: str) -> Dict[Tuple[str, str], str]:
+    """Log 內 %PM-4-ERR_DISABLE 事件 → {介面鍵: 最後一次原因}（用來找「曾 err-disable、目前已恢復」的 port）。"""
+    return {iface_key(m.group(2)): m.group(1) for m in ERRDIS_REASON_LOG_RE.finditer(log_text)}
+
+
 def count_link_flaps(log_text: str) -> Counter:
     flaps: Counter = Counter()
     for m in FLAP_RE.finditer(log_text):
@@ -2868,97 +3019,19 @@ def count_link_flaps(log_text: str) -> Counter:
     return flaps
 
 
-def evaluate_interface(row: IfaceRow, drops_in_bytes: bool = False):
-    """依 Cisco 文件規則產生 Finding（規則與來源見 HEALTH_RULES）。"""
-    f = row.findings
-    c = row.c
-    if row.status == "err-disabled":
-        reason = f"（原因：{row.errdis_reason}）" if row.errdis_reason else ""
-        f.append(Finding(LV_CRIT, f"err-disabled{reason}",
-                         "先依原因排除問題，再 shutdown / no shutdown 恢復；show errdisable recovery 可查自動恢復設定"))
-    connected = row.status == "connected"
-    half = "half" in row.duplex.lower()
-    in_pkts = c("in_pkts")
-    if connected and half:
-        extra = f"，late collision {c('late_col'):,}" if c("late_col") else ""
-        f.append(Finding(LV_WARN, f"半雙工連線（{row.duplex}{extra}）",
-                         "確認兩端速度 / 雙工設定一致（兩端都 auto 或都固定 full）；late collision 也可能是線路過長"))
-    if not half and (c("collisions") or c("late_col")):
-        parts = [f"{n} {c(k):,}" for k, n in (("collisions", "collisions"), ("late_col", "late collision")) if c(k)]
-        f.append(Finding(LV_WARN, f"全雙工卻有 {' / '.join(parts)}",
-                         "Cisco：全雙工不應出現 collisions，檢查對端是否為半雙工（雙工不符）"))
-    stomped = c("stomped")
-    phys = max(c("crc") - stomped, 0) + c("runts") + c("align")
-    if phys:
-        ratio = phys / in_pkts if in_pkts else 1.0
-        if half:
-            if ratio >= HALF_DUPLEX_ERR_RATIO:
-                f.append(Finding(LV_WARN, f"半雙工錯誤 {phys:,}（{fmt_ratio(ratio)}）",
-                                 "Cisco：半雙工錯誤超過 1% 需處理，建議改為全雙工"))
-        else:
-            parts = [f"CRC {max(c('crc') - stomped, 0):,}"] + \
-                [f"{n} {c(k):,}" for k, n in (("runts", "Runts"), ("align", "Align")) if c(k)]
-            f.append(Finding(LV_WARN if ratio >= CRC_RATIO_WARN else LV_NOTE,
-                             f"{' / '.join(parts)}（{fmt_ratio(ratio)}）",
-                             "檢查線材 / 光模組 / 跳線與對端網卡，並確認雙工；clear counters 後觀察是否持續增加"))
-    if stomped:
-        f.append(Finding(LV_NOTE, f"Stomped CRC {stomped:,}",
-                         "錯誤來自上游 cut-through 設備，往對端設備的 ingress 介面追查，不是本鏈路"))
-    if c("giants"):
-        f.append(Finding(LV_NOTE, f"Giants {c('giants'):,}", "Cisco：多為對端網卡問題，檢查對端設備"))
-    buf = {n: c(k) for k, n in (("overrun", "overrun"), ("ignored", "ignored"), ("no_buffer", "no buffer")) if c(k)}
-    if buf:
-        f.append(Finding(LV_NOTE, "Input " + " / ".join(f"{n} {v:,}" for n, v in buf.items()),
-                         "Cisco：broadcast storm 或突發流量造成緩衝不足，檢查廣播量與迴圈"))
-    if c("out_errors"):
-        f.append(Finding(LV_NOTE, f"Output errors {c('out_errors'):,}", "輸出佇列不足或介面超額使用，檢查流量與 QoS"))
-    drops = c("out_drops")
-    base = c("out_bytes") if drops_in_bytes else c("out_pkts")
-    if drops and base:
-        row.drop_pct = drops / base
-        if row.drop_pct >= DROP_RATIO_NOTE:
-            f.append(Finding(LV_WARN if row.drop_pct >= DROP_RATIO_WARN else LV_NOTE,
-                             f"Output drops {drops:,}（{fmt_ratio(row.drop_pct)}）",
-                             "Cisco：多為超額訂閱或 micro-burst（多對一、10G→1G），檢查流量與佇列 buffer"))
-    if row.flaps >= FLAP_NOTE:
-        f.append(Finding(LV_WARN if row.flaps >= FLAP_WARN else LV_NOTE, f"Link down {row.flaps} 次（Log 期間）",
-                         "Cisco：port flap 多為實體層，更換線材 / 光模組或改接其他 port 確認"))
-
-
-HEALTH_TYPES = {"Switch", "WLC", "NX-OS"}        # 有 show interfaces 的平台（IOS / IOS-XE / C9800 / NX-OS）
-
-
-def device_health(parser: "BaseParser", dev_type: str) -> HealthDevice:
-    """analyze_file 呼叫：支援的平台解析介面，其他平台標示未支援；介面解析失敗不影響維護報表。"""
-    if dev_type not in HEALTH_TYPES:
-        model = next((u.model for u in parser.units if u.model not in ("", "Unknown")), "Unknown")
-        return HealthDevice(parser.info.hostname, parser.info.oob_ip, model, dev_type, parser.source, False,
-                            note="此平台的介面格式尚未支援")
-    try:
-        return collect_interfaces(parser, dev_type)
-    except Exception as e:                                   # pragma: no cover
-        return HealthDevice(parser.info.hostname, parser.info.oob_ip, "Unknown", dev_type, parser.source,
-                            True, note=f"介面解析失敗：{type(e).__name__}: {e}")
-
-
-def collect_interfaces(parser: "BaseParser", dev_type: str) -> HealthDevice:
-    """由已完成 run_all() 的解析器取出介面資料並判斷。"""
-    model = next((u.model for u in parser.units if u.model not in ("", "Unknown")), "Unknown")
-    dev = HealthDevice(parser.info.hostname, parser.info.oob_ip, model, dev_type, parser.source, True)
-    show_int = parser.cmd("show interfaces")
+def _collect_cisco(parser: "BaseParser", dev_type: str, model: str) -> Tuple[List[IfaceRow], bool]:
     status = parse_interfaces_status(parser.cmd("show interfaces status"))
-    rows = parse_show_interfaces(show_int)
+    rows = parse_show_interfaces(parser.cmd("show interfaces"))
     for key, st in status.items():                     # 只有 status 的介面也列出
         rows.setdefault(key, IfaceRow(st["port"]))
     if not rows:
-        dev.note = "Log 未收 show interfaces / show interfaces status"
-        return dev
+        return [], False
     errors = parse_counters_errors(parser.cmd("show interfaces counters errors"))
     log_text = parser.cmd("show logging") or parser.content
     reasons = parse_errdisable_reasons(parser.cmd("show interfaces status err-disabled"),
                                        parser.cmd("show errdisable recovery"), log_text)
+    history = errdisable_history(log_text)
     flaps = count_link_flaps(log_text)
-    in_bytes = dev_type == "Switch" and model.upper().startswith("C9")   # C9000 output drops 以 bytes 計
     for key, row in rows.items():
         st = status.get(key)
         if st:
@@ -2982,10 +3055,407 @@ def collect_interfaces(parser: "BaseParser", dev_type: str) -> HealthDevice:
             cnt["giants"] = max(cnt.get("giants", 0), ce.get("giants", 0))
             cnt["out_drops"] = max(cnt.get("out_drops", 0), ce.get("outdiscards", 0))
         row.errdis_reason = reasons.get(key, "")
+        if row.status != "err-disabled":
+            row.past_errdis = history.get(key, "")
         row.flaps = flaps.get(key, 0)
+    in_bytes = dev_type == "Switch" and model.upper().startswith("C9")   # C9000 output drops 以 bytes 計
+    return list(rows.values()), in_bytes
+
+
+# ── Aruba AOS-CX ───────────────────────────────────────────────────────────
+# show interface（AOS-CX 10.14 官方範例）：
+#   Interface 1/1/1 is up / Admin state is up / State information: Disabled by VSX / Link transitions: 1
+#   Full-duplex / Speed 1000 Mb/s，以及「Statistics RX TX Total」表格（Packets、Dropped、Errors、CRC/FCS、
+#   Collision、Runts、Giants；不適用的欄位為 n/a）。舊版（10.0x）為「Rx / N input packets …」兩段格式。
+CX_IFACE_RE = re.compile(r"^(?:Interface|Aggregate) (\S+) is (up|down)\b", re.M)   # lag / vlan 也切開，只留 1/1/1
+CX_STAT_RE = re.compile(r"^[ \t]*(Packets|Bytes|Dropped|Errors|CRC/FCS|Collision|Runts|Giants)"
+                        r"[ \t]+(\S+)[ \t]+(\S+)[ \t]+(\S+)[ \t]*$", re.M)
+CX_STAT_MAP = {("Packets", 0): "in_pkts", ("Packets", 1): "out_pkts", ("Bytes", 1): "out_bytes",
+               ("Dropped", 1): "out_drops", ("Errors", 0): "in_errors", ("Errors", 1): "out_errors",
+               ("CRC/FCS", 0): "crc", ("Collision", 1): "collisions", ("Runts", 0): "runts", ("Giants", 0): "giants"}
+CX_OLD_RX = [("in_pkts", r"(\d+) input packets"), ("in_errors", r"(\d+) input errors?\b"),
+             ("crc", r"(\d+) CRC/FCS")]
+CX_OLD_TX = [("out_pkts", r"(\d+) output packets"), ("out_bytes", r"output packets\s+(\d+) bytes"),
+             ("out_errors", r"(\d+) (?:input|output) errors?\b"), ("out_drops", r"(\d+) dropped"),
+             ("collisions", r"(\d+) collisions?\b")]
+
+
+def _cx_status(admin_up: bool, oper_up: bool, info: str, row: IfaceRow):
+    if not admin_up:
+        row.status = "disabled"
+    elif oper_up:
+        row.status = "connected"
+    elif info.lower().startswith("disabled by"):          # 系統關閉（BPDU guard、VSX split…），等同 err-disabled
+        row.status, row.errdis_reason = "err-disabled", info
+    else:
+        row.status = "notconnect"
+
+
+def parse_aoscx_interfaces(text: str) -> Dict[str, IfaceRow]:
+    rows: Dict[str, IfaceRow] = {}
+    heads = list(CX_IFACE_RE.finditer(text))
+    for i, m in enumerate(heads):
+        name = m.group(1)
+        if name in rows or not re.fullmatch(r"\d+/\d+/\d+", name):
+            continue
+        block = text[m.end():heads[i + 1].start() if i + 1 < len(heads) else len(text)]
+        row = rows[name] = IfaceRow(name)
+        admin = rsearch(r"^[ \t]*Admin state is (\w+)", block, default="up")
+        info = rsearch(r"^[ \t]*State information:[ \t]*(\S.*?)[ \t]*$", block, default="")
+        _cx_status(admin.lower() != "down", m.group(2) == "up", info, row)
+        if row.status == "connected":                        # 未連線時的雙工 / 速度（Speed 0 Mb/s）無意義
+            row.duplex = (rsearch(r"^[ \t]*(Full|Half)-duplex\b", block, default="") or "").lower()
+            speed = rsearch(r"^[ \t]*Speed (\d+) Mb/s", block, default="")
+            row.speed = speed if speed not in ("", "0") else ""
+        row.desc = rsearch(r"^[ \t]*Description:[ \t]*(.*?)[ \t]*$", block, default="")
+        row.vlan = rsearch(r"^[ \t]*(?:Access|Native) VLAN:[ \t]*(\S+)", block, default="")
+        row.flaps = int(rsearch(r"^[ \t]*Link transitions:[ \t]*(\d+)", block, default="0"))
+        cnt: Dict[str, int] = {}
+        for hit in CX_STAT_RE.finditer(block):
+            for col in (0, 1):
+                key = CX_STAT_MAP.get((hit.group(1), col))
+                val = hit.group(2 + col).replace(",", "")
+                if key and key not in cnt and val.isdigit():
+                    cnt[key] = int(val)
+        rx_m = re.search(r"^[ \t]*Rx[ \t]*$", block, re.M)
+        tx_m = re.search(r"^[ \t]*Tx[ \t]*$", block, re.M)
+        if not cnt and rx_m and tx_m:                        # 舊版 Rx / Tx 兩段格式
+            for part, specs in ((block[rx_m.end():tx_m.start()], CX_OLD_RX), (block[tx_m.end():], CX_OLD_TX)):
+                for k, p in specs:
+                    v = rsearch(p, part, default="")
+                    if v:
+                        cnt[k] = int(v)
+        row.counters = cnt
+    return rows
+
+
+def parse_aoscx_brief(text: str) -> Dict[str, Dict[str, str]]:
+    """show interface brief（Port / Native VLAN / Mode / Type / Enabled / Status / Reason / Speed / Description）。"""
+    out: Dict[str, Dict[str, str]] = {}
+    cols: List[Tuple[str, int]] = []
+    for line in text.splitlines():
+        if line.startswith("Port") and "Status" in line and "Reason" in line:
+            cols = sorted(((h, line.index(h)) for h in ("Native", "Mode", "Type", "Enabled", "Status", "Reason",
+                                                        "Speed", "Description") if h in line), key=lambda x: x[1])
+            continue
+        m = re.match(r"(\d+/\d+/\d+)\s", line)
+        if not cols or not m:
+            continue
+        bounds = [(h, a, cols[i + 1][1] if i + 1 < len(cols) else None) for i, (h, a) in enumerate(cols)]
+        out[m.group(1)] = {h: (line[a:b] if b else line[a:]).strip() for h, a, b in bounds}
+    return out
+
+
+def _collect_aoscx(parser: "BaseParser", dev_type: str, model: str) -> Tuple[List[IfaceRow], bool]:
+    rows = parse_aoscx_interfaces(health_cmd(parser, "show interface"))
+    for name, b in parse_aoscx_brief(health_cmd(parser, "show interface brief")).items():
+        row = rows.get(name)
+        if row is None:
+            row = rows[name] = IfaceRow(name)
+            _cx_status(b.get("Enabled", "yes").lower() != "no", b.get("Status", "").lower() == "up",
+                       b.get("Reason", ""), row)
+        row.ptype = row.ptype or b.get("Type", "")
+        row.vlan = row.vlan or b.get("Native", "")
+        row.desc = row.desc or ("" if b.get("Description") == "--" else b.get("Description", ""))
+        if not row.speed and b.get("Speed", "--").isdigit():
+            row.speed = b["Speed"]
+    return list(rows.values()), False
+
+
+# ── Cisco C1300 ────────────────────────────────────────────────────────────
+# show interfaces status：Port Type Duplex Speed Neg Flow-ctrl Link-State …（State 為 Up / Down）
+# show interfaces counters <port>：In / Out 封包表格 + 「FCS Errors: 0」等 Etherlike 計數（C1300 CLI Guide）
+# show errdisable interfaces：Interface Reason Time-to-recovery
+C1300_KV = {"fcs errors": "crc", "single collision frames": "col_single", "multiple collision frames": "col_multi",
+            "late collisions": "late_col", "excessive collisions": "col_excess", "oversize packets": "giants",
+            "internal mac rx errors": "in_errors", "symbol errors": "symbol"}
+C1300_KV_RE = re.compile(r"^[ \t]*([A-Za-z][A-Za-z /]*?)[ \t]*:[ \t]*(\d+)[ \t]*$")
+
+
+def parse_c1300_status(text: str) -> Dict[Tuple[str, str], Dict[str, str]]:
+    out: Dict[Tuple[str, str], Dict[str, str]] = {}
+    for line in text.splitlines():
+        t = line.split()
+        if len(t) < 4 or not is_physical(t[0]):
+            continue
+        state = next((x for x in t[6:7] + t[2:] if x.lower() in ("up", "down")), "")
+        out[iface_key(t[0])] = {"port": t[0], "type": t[1], "duplex": "" if t[2] == "--" else t[2].lower(),
+                                "speed": "" if t[3] == "--" else t[3],
+                                "status": {"up": "connected", "down": "notconnect"}.get(state.lower(), "")}
+    return out
+
+
+def parse_c1300_counters(text: str) -> Dict[Tuple[str, str], Dict[str, int]]:
+    """In / Out 表格 + 每個 port 後面的「欄位: 值」；「欄位: 值」歸屬最近一次出現的介面。"""
+    out: Dict[Tuple[str, str], Dict[str, int]] = {}
+    for key, vals in parse_counters_errors(text).items():
+        out[key] = {"in_pkts": sum(vals.get(k, 0) for k in ("inucastpkts", "inmcastpkts", "inbcastpkts")),
+                    "out_pkts": sum(vals.get(k, 0) for k in ("outucastpkts", "outmcastpkts", "outbcastpkts")),
+                    "out_bytes": vals.get("outoctets", 0)}
+    current = None
+    for line in text.splitlines():
+        t = line.split()
+        if t and is_physical(t[0]):
+            current = iface_key(t[0])
+            continue
+        m = C1300_KV_RE.match(line)
+        if current and m and m.group(1).lower() in C1300_KV:
+            out.setdefault(current, {})[C1300_KV[m.group(1).lower()]] = int(m.group(2))
+    for vals in out.values():
+        cols = [vals.pop(k, 0) for k in ("col_single", "col_multi", "col_excess")]
+        if any(cols):
+            vals["collisions"] = sum(cols)
+    return out
+
+
+def _collect_c1300(parser: "BaseParser", dev_type: str, model: str) -> Tuple[List[IfaceRow], bool]:
+    status = parse_c1300_status(health_cmd(parser, "show interfaces status"))
+    texts = [health_cmd(parser, "show interfaces counters")] + \
+        [out for _, out in health_cmd_all(parser, "show interfaces counters")]
+    counters: Dict[Tuple[str, str], Dict[str, int]] = {}
+    for text in texts:
+        for key, vals in parse_c1300_counters(text).items():
+            merged = counters.setdefault(key, {})
+            for k, v in vals.items():
+                merged[k] = max(merged.get(k, 0), v)
+    errdis = {iface_key(t[0]): t[1] for t in (line.split() for line in
+                                               health_cmd(parser, "show errdisable interfaces").splitlines())
+              if len(t) >= 2 and is_physical(t[0])}
+    rows = []
+    for key in set(status) | set(counters) | set(errdis):
+        st = status.get(key, {})
+        row = IfaceRow(iface_short(st.get("port", f"{key[0]}{key[1]}")))
+        row.ptype, row.duplex, row.speed = st.get("type", ""), st.get("duplex", ""), st.get("speed", "")
+        row.status = st.get("status", "")
+        if key in errdis:
+            row.status, row.errdis_reason = "err-disabled", errdis[key]
+        row.counters = counters.get(key, {})
+        rows.append(row)
+    return rows, False
+
+
+# ── FortiGate ──────────────────────────────────────────────────────────────
+# get system interface physical：「==[port1]」區塊內 status: up、speed: 1000Mbps (Duplex: full)
+# diagnose hardware deviceinfo nic <port>：欄位名稱依網卡驅動不同（Fortinet 306050：「The output may vary
+#   depending on the interface driver」），格式有「Rx_CRC_Errors   :0」與「Rx_Packets=5685708」兩種；
+#   欄位名稱轉小寫、非英數轉底線後比對，依序取第一個出現的別名。
+FGT_PHYS_RE = re.compile(r"^[ \t]*==\[([^\]\n]+)\][ \t]*$", re.M)
+FGT_KV_RE = re.compile(r"^[ \t]*([A-Za-z][\w .\-/]*?)[ \t]*[:=][ \t]*(\S[^\n]*?)[ \t]*$", re.M)
+FGT_WORD_RE = re.compile(r"^[ \t]*(Speed|Duplex|Link|State)[ \t]+(\w+)[ \t]*$", re.M | re.I)
+FGT_COUNTER_KEYS = {
+    "in_pkts": ("rx_packets", "rx_pkts", "sw_rx_pkts"),
+    "out_pkts": ("tx_packets", "tx_pkts", "sw_tx_pkts"),
+    "out_bytes": ("tx_bytes", "sw_tx_bytes"),
+    "in_errors": ("rx_errors", "rx_err"),
+    "crc": ("rx_crc_errors", "rx_crc_err"),
+    "align": ("rx_frame_errors",),                      # Fortinet：same as Rx_Align_Errors（10/100M）
+    "runts": ("rx_undersize",),
+    "giants": ("rx_frame_too_longs",),
+    "late_col": ("tx_window_errors",),                   # Fortinet：LATECOL
+    "overrun": ("rx_over_errors", "rx_over_err"),        # Fortinet：Receive FIFO overflow
+    "no_buffer": ("rx_dropped", "rx_no_buffer_count", "rx_drop_pkts"),   # Fortinet：Running out of buffer space
+}
+FGT_COLLISION_KEYS = ("collisions", "tx_collision_err", "tx_aborted_errors")   # Tx_Aborted_Errors = ECOL
+
+
+def _fgt_key(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
+
+
+def parse_fgt_physical(text: str) -> Dict[str, Dict[str, str]]:
+    out: Dict[str, Dict[str, str]] = {}
+    heads = list(FGT_PHYS_RE.finditer(text))
+    for i, m in enumerate(heads):
+        block = text[m.end():heads[i + 1].start() if i + 1 < len(heads) else len(text)]
+        sp = re.search(r"^\s*speed:\s*(\d+)\s*Mbps\s*\(Duplex:\s*(\w+)\)", block, re.M | re.I)
+        out[m.group(1).strip().lower()] = {"name": m.group(1).strip(),
+                                           "status": rsearch(r"^[ \t]*status:[ \t]*(\w+)", block, default=""),
+                                           "speed": sp.group(1) if sp else "",
+                                           "duplex": sp.group(2).lower() if sp else ""}
+    return out
+
+
+def parse_fgt_nic(text: str) -> Dict[str, object]:
+    fields: Dict[str, str] = {}
+    for m in FGT_KV_RE.finditer(text):
+        fields.setdefault(_fgt_key(m.group(1)), m.group(2).strip())
+    for m in FGT_WORD_RE.finditer(text):
+        fields.setdefault(_fgt_key(m.group(1)), m.group(2).strip())
+    num = lambda k: int(fields[k]) if fields.get(k, "").isdigit() else None
+    cnt: Dict[str, int] = {}
+    for key, aliases in FGT_COUNTER_KEYS.items():
+        val = next((num(a) for a in aliases if num(a) is not None), None)
+        if val is not None:
+            cnt[key] = val
+    cols = [num(k) for k in FGT_COLLISION_KEYS if num(k) is not None]
+    if cols:
+        cnt["collisions"] = max(cols)
+    link = (fields.get("link_status") or fields.get("link") or fields.get("state") or "").lower()
+    return {"counters": cnt, "link": link, "admin": fields.get("admin", "").lower(),
+            "speed": fields.get("speed", "") if fields.get("speed", "").isdigit() else "",
+            "duplex": fields.get("duplex", "").lower()}
+
+
+def _collect_fortigate(parser: "BaseParser", dev_type: str, model: str) -> Tuple[List[IfaceRow], bool]:
+    phys = parse_fgt_physical(parser.cmd("get system interface physical"))
+    nics: Dict[str, Dict] = {}
+    for prefix in ("diagnose hardware deviceinfo nic", "get hardware nic"):
+        for args, out in health_cmd_all(parser, prefix):
+            if len(args) == 1:
+                nics.setdefault(args[0].lower(), parse_fgt_nic(out))
+    rows = []
+    for key in set(phys) | set(nics):
+        p, n = phys.get(key, {}), nics.get(key, {})
+        row = IfaceRow(p.get("name", key))
+        link = n.get("link") or p.get("status", "").lower()
+        row.status = ("disabled" if n.get("admin") == "down"
+                      else "connected" if link == "up" else "notconnect" if link else "")
+        row.speed = n.get("speed") or p.get("speed", "")
+        row.duplex = n.get("duplex") or p.get("duplex", "")
+        if link == "down":                                   # 斷線時網卡回報的速度 / 雙工無意義（例：Speed 0、Half）
+            row.speed, row.duplex = "", ""
+        row.counters = dict(n.get("counters", {}))
+        rows.append(row)
+    return rows, False
+
+
+# ── AireOS WLC ─────────────────────────────────────────────────────────────
+# show port summary：Pr / Type / STP Stat / Admin Mode / Physical Mode / Physical Status（1000 Full）/ Link Status
+# show stats port summary <port>：「Packets Received With Error....... N」等（WLC Command Reference）
+# show stats port detailed <port>：「FCS Errors:0」「Alignment :0」「Single Coll Frames :0」等
+AIREOS_STAT_RES = [
+    ("in_ok", r"Packets Received Without Errors?[.: \t]*(\d+)"),
+    ("in_errors", r"Packets Received With Errors?[.: \t]*(\d+)"),
+    ("out_ok", r"Packets Transmitted Without Errors?[.: \t]*(\d+)"),
+    ("out_errors", r"Transmit\w* Packets? Errors?[.: \t]*(\d+)|Packets Transmitted With Errors?[.: \t]*(\d+)"),
+    ("collisions", r"Collisions? Frames?[.: \t]*(\d+)"),
+    ("crc", r"FCS Errors\s*:\s*(\d+)"), ("align", r"Alignment\s*:\s*(\d+)"),
+    ("runts", r"Undersize\s*:\s*(\d+)"), ("overrun", r"Overruns\s*:\s*(\d+)"),
+    ("col_single", r"Single Coll\w* Frames?\s*:\s*(\d+)"), ("col_multi", r"Multiple Coll\w* Frames?\s*:\s*(\d+)"),
+    ("col_excess", r"Excessive Coll\w* Frames?\s*:\s*(\d+)"), ("late_col", r"Late Coll\w*\s*:\s*(\d+)"),
+]
+
+
+def parse_aireos_stats(text: str) -> Tuple[Dict[str, int], str]:
+    cnt: Dict[str, int] = {}
+    for key, pat in AIREOS_STAT_RES:
+        m = re.search(pat, text, re.I)
+        if m:
+            cnt[key] = int(next(g for g in m.groups() if g is not None))
+    cols = [cnt.pop(k) for k in ("col_single", "col_multi", "col_excess") if k in cnt]
+    if cols:
+        cnt["collisions"] = max(cnt.get("collisions", 0), sum(cols))
+    for ok, total in (("in_ok", "in_pkts"), ("out_ok", "out_pkts")):     # 總封包 = 無錯誤 + 有錯誤
+        if ok in cnt:
+            cnt[total] = cnt.pop(ok) + cnt.get("in_errors" if ok == "in_ok" else "out_errors", 0)
+    last = rsearch(r"Time Since Counters Last Cleared[.: \t]*(\S.*?)[ \t]*$", text, default="")
+    return cnt, last
+
+
+def _collect_aireos(parser: "BaseParser", dev_type: str, model: str) -> Tuple[List[IfaceRow], bool]:
+    rows: Dict[str, IfaceRow] = {}
+    # 欄位順序（各版本相同）：Pr / Type / STP Stat / Admin Mode / Physical Mode / Physical Status / Link Status …
+    for v in fixed_columns(health_cmd(parser, "show port summary")):
+        if len(v) < 7 or not v[0].isdigit():
+            continue
+        row = rows[v[0]] = IfaceRow(f"Port {v[0]}")
+        row.ptype = v[1]
+        row.status = ("disabled" if v[3].lower().startswith("disa")
+                      else "connected" if v[6].lower() == "up" else "notconnect")
+        sp = re.match(r"(\d+)\s+(Full|Half)", v[5], re.I)
+        if sp and row.status == "connected":
+            row.speed, row.duplex = sp.group(1), sp.group(2).lower()
+    for prefix in ("show stats port detailed", "show stats port summary"):
+        for args, out in health_cmd_all(parser, prefix):
+            if len(args) != 1 or not args[0].isdigit():
+                continue
+            row = rows.setdefault(args[0], IfaceRow(f"Port {args[0]}"))
+            cnt, last = parse_aireos_stats(out)
+            for k, v in cnt.items():
+                row.counters[k] = max(row.counters.get(k, 0), v)
+            row.last_clear = row.last_clear or last
+    return list(rows.values()), False
+
+
+# ── 平台分派 ────────────────────────────────────────────────────────────────
+
+HEALTH_COLLECTORS: Dict[str, Callable] = {
+    "Switch": _collect_cisco, "WLC": _collect_cisco, "NX-OS": _collect_cisco,
+    "Aruba": _collect_aoscx, "C1300": _collect_c1300, "FortiGate": _collect_fortigate, "AireOS": _collect_aireos,
+}
+HEALTH_TYPES = set(HEALTH_COLLECTORS)
+# 無資料 / 只有狀態時提示要收的指令
+HEALTH_NEED_CMDS = {
+    "Switch": "show interfaces / show interfaces status", "WLC": "show interfaces / show interfaces status",
+    "NX-OS": "show interface / show interface status", "Aruba": "show interface",
+    "C1300": "show interfaces status / show interfaces counters detailed",
+    "FortiGate": "get system interface physical / diagnose hardware deviceinfo nic <port>",
+    "AireOS": "show port summary / show stats port detailed <port>",
+}
+HEALTH_COUNTER_CMDS = {                                  # 只有狀態、沒有計數器時提示要補收的指令
+    "Switch": "show interfaces", "WLC": "show interfaces", "NX-OS": "show interface", "Aruba": "show interface",
+    "C1300": "show interfaces counters detailed", "FortiGate": "diagnose hardware deviceinfo nic <port>",
+    "AireOS": "show stats port summary <port> 與 show stats port detailed <port>",
+}
+
+
+# AireOS show tech-support 區段：「---------------Show port summary---------------」
+AIREOS_TECH_RE = re.compile(r"^-{10,}[ \t]*(?P<cmd>[A-Za-z][^\n]*?)[ \t]*-{10,}[ \t]*$", re.M)
+
+
+def _extra_index(parser: "BaseParser") -> Optional[CommandIndex]:
+    """
+    介面指令的第二個來源（主索引找不到時才用）：
+      AOS-CX / C1300（show tech 格式）→ 使用者另外在提示符下執行的指令（例：「SW# show interface」）
+      AireOS（提示符格式）→ show tech-support 內的區段（例：Show port summary）
+    """
+    if not hasattr(parser, "_health_extra_idx"):
+        if parser.DEVICE_TYPE in ("Aruba", "C1300"):
+            parser._health_extra_idx = build_prompt_index(parser.content)
+        elif parser.DEVICE_TYPE == "AireOS-WLC":
+            parser._health_extra_idx = CommandIndex(parser.content, AIREOS_TECH_RE)
+        else:
+            parser._health_extra_idx = None
+    return parser._health_extra_idx
+
+
+def health_cmd(parser: "BaseParser", *commands: str) -> str:
+    out = parser.cmd(*commands)
+    extra = None if out else _extra_index(parser)
+    return extra.get(*commands) if extra else out
+
+
+def health_cmd_all(parser: "BaseParser", prefix: str) -> List[Tuple[Tuple[str, ...], str]]:
+    """帶參數的指令（diagnose hardware deviceinfo nic port1、show stats port detailed 1…）全部輸出。"""
+    extra = _extra_index(parser)
+    return parser.idx.find_all(prefix) + (extra.find_all(prefix) if extra else [])
+
+
+def device_health(parser: "BaseParser", dev_type: str) -> HealthDevice:
+    """analyze_file 呼叫：支援的平台解析介面，其他平台標示未支援；介面解析失敗不影響維護報表。"""
+    model = next((u.model for u in parser.units if u.model not in ("", "Unknown")), "Unknown")
+    if dev_type not in HEALTH_TYPES:
+        return HealthDevice(parser.info.hostname, parser.info.oob_ip, model, dev_type, parser.source, False,
+                            note="此平台的介面格式尚未支援")
+    try:
+        return collect_interfaces(parser, dev_type, model)
+    except Exception as e:                                   # pragma: no cover
+        return HealthDevice(parser.info.hostname, parser.info.oob_ip, model, dev_type, parser.source,
+                            True, note=f"介面解析失敗：{type(e).__name__}: {e}")
+
+
+def collect_interfaces(parser: "BaseParser", dev_type: str, model: str = "Unknown") -> HealthDevice:
+    """由已完成 run_all() 的解析器取出介面資料（各平台 collector）並判斷。"""
+    dev = HealthDevice(parser.info.hostname, parser.info.oob_ip, model, dev_type, parser.source, True)
+    rows, in_bytes = HEALTH_COLLECTORS[dev_type](parser, dev_type, model)
+    if not rows:
+        dev.note = f"Log 未收介面指令（{HEALTH_NEED_CMDS[dev_type]}）"
+        return dev
+    for row in rows:
         evaluate_interface(row, drops_in_bytes=in_bytes)
-    dev.rows = sorted(rows.values(), key=lambda r: [int(x) if x.isdigit() else x
-                                                     for x in re.split(r"(\d+)", r.name)])
+    if not any(r.counters for r in rows):
+        dev.note = f"只有介面狀態、沒有計數器，CRC / collisions 未判斷（需補收 {HEALTH_COUNTER_CMDS[dev_type]}）"
+    dev.rows = sorted(rows, key=lambda r: natural_key(r.name))
     return dev
 
 
@@ -3060,15 +3530,16 @@ def health_items(hr: HealthResult) -> List[Dict]:
     return items
 
 
-HEALTH_SHEETS = ("摘要", "問題介面", "介面明細", "判斷規則")
+HEALTH_SHEETS = ("摘要", "問題介面", "介面明細", "判斷規則", "平台與指令")
 HEALTH_SUMMARY_COLS = ["Hostname", "OOB IP", "Model", "類型", "結果", "嚴重", "警告", "注意", "實體介面",
                        "已連線", "計數器清除", "最主要問題", "Source File"]
 HEALTH_PROBLEM_COLS = ["等級", "Hostname", "介面", "Description", "狀態", "雙工", "速度", "問題", "建議",
                        "Source File"]
 HEALTH_DETAIL_COLS = ["Hostname", "介面", "Description", "狀態", "VLAN", "雙工", "速度", "類型", "Input 封包",
                       "CRC/FCS", "Input errors", "Collisions", "Late col", "Output errors", "Output drops",
-                      "Drops %", "Link down 次數", "計數器清除", "判定", "問題 / 建議"]
-HEALTH_RULE_COLS = ["等級", "規則", "條件", "說明", "Cisco 文件"]
+                      "Drops %", "Link 變化（參考）", "計數器清除", "判定", "問題 / 建議"]
+HEALTH_RULE_COLS = ["等級", "規則", "條件", "說明", "官方文件"]
+HEALTH_PLATFORM_COLS = ["平台", "收集指令", "欄位對應 / 判斷方式", "官方文件"]
 
 
 def _health_detail_rows(hr: HealthResult) -> Tuple[List[List], Dict[str, int]]:
@@ -3108,6 +3579,7 @@ def build_health_sheets(hr: HealthResult) -> Dict[str, Sheet]:
         "問題介面": (HEALTH_PROBLEM_COLS, problems or none(HEALTH_PROBLEM_COLS)),
         "介面明細": (HEALTH_DETAIL_COLS, detail or none(HEALTH_DETAIL_COLS)),
         "判斷規則": (HEALTH_RULE_COLS, [list(r) for r in HEALTH_RULES]),
+        "平台與指令": (HEALTH_PLATFORM_COLS, [list(r) for r in HEALTH_PLATFORMS]),
     }
 
 
@@ -3122,8 +3594,9 @@ def _decorate_health(hr: HealthResult):
     def decorate(name: str, ws):
         header = [c.value for c in ws[1]]
         col = {h: i + 1 for i, h in enumerate(header)}
-        ws.freeze_panes = "B2" if name != "判斷規則" else "A2"
-        if name != "判斷規則" and ws.max_row > 1:
+        reference = name in ("判斷規則", "平台與指令")
+        ws.freeze_panes = "A2" if reference else "B2"
+        if not reference and ws.max_row > 1:
             ws.auto_filter.ref = f"A1:{get_column_letter(len(header))}{ws.max_row}"
         if name == "摘要":
             for r in range(2, ws.max_row + 1):
@@ -3164,13 +3637,15 @@ def _decorate_health(hr: HealthResult):
                     ws.cell(r, col["狀態"]).fill = fill(LEVEL_FILL[LV_CRIT])
                 ws.cell(r, col["問題 / 建議"]).alignment = wrap
             ws.column_dimensions[get_column_letter(col["問題 / 建議"])].width = 80
-        elif name == "判斷規則":
+        elif reference:
             for r in range(2, ws.max_row + 1):
-                link = ws.cell(r, col["Cisco 文件"])
+                link = ws.cell(r, col["官方文件"])
                 link.hyperlink = link.value
                 link.font = Font(name="微軟正黑體", size=12, color="0563C1", underline="single")
-                for h in ("條件", "說明"):
+                for h in header[1:-1]:
                     ws.cell(r, col[h]).alignment = wrap
+            for h in header[1:-1]:
+                ws.column_dimensions[get_column_letter(col[h])].width = 48
     return decorate
 
 
