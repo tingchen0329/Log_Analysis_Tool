@@ -5,7 +5,7 @@
 //   1. 載入 ./pyodide/（自行託管，不連 CDN）
 //   2. 把 wheels/manifest.json 列出的 openpyxl / et_xmlfile wheel 解壓到 site-packages（不用 micropip、不連外）
 //   3. 載入 ./Cisco_Log_Analysis.py，呼叫 analyze_folder() 與 write_excel()
-//      維護設備比對（V23）：呼叫 compare_reports() 與 write_compare_excel()
+//      維護設備比對（V23）：呼叫 compare_any()（維護報表 / 介面健康檢查報表自動判斷）
 //      介面健康檢查（V24）：呼叫 analyze_health() 與 write_health_excel()
 //   4. 回傳 Excel bytes 與各分頁列數
 // Log 只寫進瀏覽器記憶體內的虛擬檔案系統，不會上傳到任何伺服器。
@@ -24,7 +24,7 @@ import { loadPyodide } from "./pyodide/pyodide.mjs";
 const BASE = new URL(".", import.meta.url);
 const send = (type, data = {}, transfer = []) => self.postMessage({ type, ...data }, transfer);
 
-// analyze_folder / write_excel / build_sheets / compare_reports / write_compare_excel / compare_items /
+// analyze_folder / write_excel / build_sheets / compare_any（AnyCompare）/
 // analyze_health / write_health_excel / health_items 為桌面版既有介面；若修改其參數，需同步修改這裡
 const PY_HELPER = `
 import json
@@ -43,18 +43,19 @@ def run_web(folder, out_path, log, progress):
     }, ensure_ascii=False)
 
 def run_compare(old_path, new_path, out_path):
+    # 維護報表 / 介面健康檢查報表自動判斷（compare_any）
     try:
-        r = cla.compare_reports(old_path, new_path)
+        r = cla.compare_any(old_path, new_path)
     except cla.CompareError as e:
         return json.dumps({"error": str(e)}, ensure_ascii=False)
-    cla.write_compare_excel(out_path, r)
-    side = lambda d: {"name": d.name, "devices": len(d.devices), "aps": len(d.aps)}
+    r.write(out_path)
     return json.dumps({
-        "old": side(r.old), "new": side(r.new),
-        "counts": [[name, count] for name, count in r.counts().items()],
-        "items": cla.compare_items(r),
-        "lines": cla.compare_log_lines(r),
-        "fileName": cla.default_compare_name(old_path, new_path),
+        "kind": r.kind,
+        "summary": r.summary(),
+        "counts": [list(c) for c in r.counts()],
+        "items": r.items(),
+        "lines": r.log_lines(),
+        "fileName": r.default_name(),
     }, ensure_ascii=False)
 
 def run_health(folder, out_path, log, progress):

@@ -90,6 +90,7 @@ Gi1/0/6      TO-IPCAM-B1        connected    20         a-full a-1000 10/100/100
 Gi1/0/7                         notconnect   1            auto   auto 10/100/1000BaseTX
 Gi1/0/8      UNUSED             disabled     1            auto   auto 10/100/1000BaseTX
 Te1/1/1      UPLINK-CORE        connected    trunk        full    10G SFP-10GBase-SR
+Gi1/1/4                         notconnect   1            auto   auto SFP-10GBase-SR
 Gi2/0/1      TO-SERVER-9        connected    30         a-full a-1000 10/100/1000BaseTX
 Gi2/0/2      TO-POS-01          connected    40         a-full a-1000 10/100/1000BaseTX
 Gi2/0/3      TO-STORAGE         connected    30         a-full a-1000 10/100/1000BaseTX
@@ -117,8 +118,63 @@ Gi1/0/3           30          7          0           0          0          0    
              f"ACC-STK-IF#show interfaces counters errors\n{errors}\n"
              "ACC-STK-IF#show interfaces status err-disabled\n\n"
              "Port         Name               Status       Reason               Err-disabled Vlans\n"
-             "Gi1/0/4      MEETING-ROOM       err-disabled bpduguard\n\n")
+             "Gi1/0/4      MEETING-ROOM       err-disabled bpduguard\n\n"
+             f"ACC-STK-IF#show interfaces transceiver detail\n{IOS_DOM}\n")
     return base.replace("ACC-STK-IF#exit", extra + "ACC-STK-IF#exit")
+
+
+# Cisco IOS-XE show interfaces transceiver detail（格式依官方範例：值後旗標 + High Alarm / High Warn / Low Warn /
+# Low Alarm 門檻）：Te1/1/1 已連線 Rx 低於警告下限 → 警告；Gi1/1/4 未連線 Rx 低告警 → 不判定
+IOS_DOM = """mA: milliamperes, dBm: decibels (milliwatts), NA or N/A: not applicable.
+++ : high alarm, +  : high warning, -  : low warning, -- : low alarm.
+A2D readouts (if they differ), are reported in parentheses.
+The threshold values are calibrated.
+
+                              High Alarm  High Warn  Low Warn   Low Alarm
+           Temperature        Threshold   Threshold  Threshold  Threshold
+Port       (Celsius)          (Celsius)   (Celsius)  (Celsius)  (Celsius)
+---------  -----------------  ----------  ---------  ---------  ---------
+Te1/1/1      33.4               75.0        70.0        0.0       -5.0
+Gi1/1/4      31.0               75.0        70.0        0.0       -5.0
+
+                              High Alarm  High Warn  Low Warn   Low Alarm
+           Optical            Threshold   Threshold  Threshold  Threshold
+           Transmit Power     Threshold   Threshold  Threshold  Threshold
+Port       (dBm)              (dBm)       (dBm)      (dBm)      (dBm)
+---------  -----------------  ----------  ---------  ---------  ---------
+Te1/1/1      -2.4                2.0        -1.0      -7.3      -11.3
+Gi1/1/4      -2.6                2.0        -1.0      -7.3      -11.3
+
+                              High Alarm  High Warn  Low Warn   Low Alarm
+           Optical            Threshold   Threshold  Threshold  Threshold
+           Receive Power      Threshold   Threshold  Threshold  Threshold
+Port       (dBm)              (dBm)       (dBm)      (dBm)      (dBm)
+---------  -----------------  ----------  ---------  ---------  ---------
+Te1/1/1     -10.9 -              2.0        -1.0      -9.9      -13.9
+Gi1/1/4     -40.0 --             2.0        -1.0      -9.9      -13.9
+"""
+
+
+def nx_dom(name, rx, flag=""):
+    """NX-OS show interface transceiver details（門檻順序 Alarm High / Alarm Low / Warning High / Warning Low）。"""
+    return f"""{name}
+    transceiver is present
+    type is 10Gbase-SR
+    name is CISCO-FAKE
+          SFP Detail Diagnostics Information (internal calibration)
+  ----------------------------------------------------------------------------
+                Current              Alarms                  Warnings
+                Measurement     High        Low         High          Low
+  ----------------------------------------------------------------------------
+  Temperature   30.03 C        75.00 C     -5.00 C     70.00 C        0.00 C
+  Voltage        3.29 V         3.63 V      2.97 V      3.46 V        3.13 V
+  Current        6.51 mA       10.50 mA     2.50 mA    10.50 mA       2.50 mA
+  Tx Power      -2.27 dBm       1.69 dBm  -11.30 dBm   -1.30 dBm     -7.30 dBm
+  Rx Power     {rx:>6} dBm {flag:<2}  1.99 dBm  -13.97 dBm   -1.00 dBm     -9.91 dBm
+  ----------------------------------------------------------------------------
+  Note: ++ high-alarm; + high-warning; -- low-alarm; - low-warning
+
+"""
 
 
 def nx_iface(name, head, desc="--", duplex="full-duplex, 10 Gb/s", crc=0, stomped=None, in_pkts=10000000,
@@ -172,7 +228,9 @@ Eth1/5        TO-HOST-5          connected 100       full    10G     10Gbase-SR
     flaps = "".join(f"2026 Oct 23 0{i}:00:00 N9K-IF %ETHPORT-5-IF_DOWN_LINK_FAILURE: Interface Ethernet1/2 "
                     f"is down (Link failure)\n" for i in range(4))
     base = base.replace("N9K-IF# exit", flaps + "N9K-IF# exit")
-    extra = f"N9K-IF# show interface\n{show_int}N9K-IF# show interface status\n{status}\n"
+    dom = nx_dom("Ethernet1/1", "-2.85") + nx_dom("Ethernet1/4", "-40.00", "--") + nx_dom("Ethernet1/5", "-14.45", "--")
+    extra = (f"N9K-IF# show interface\n{show_int}N9K-IF# show interface status\n{status}\n"
+             f"N9K-IF# show interface transceiver details\n{dom}")
     return base.replace("N9K-IF# exit", extra + "N9K-IF# exit")
 
 
@@ -220,6 +278,44 @@ def cx_iface(name, up=True, admin="up", info="", desc="", duplex="Full", speed=1
     return "\n".join(lines) + "\n"
 
 
+# AOS-CX show interface transceiver detail（官方範例格式）：1/1/1 已連線 Recent Alarms 有 Rx power low warning → 警告；
+# 1/1/2 未連線 Rx power low alarm → 不判定
+CX_DOM = """Transceiver in 1/1/1
+   Interface Name     : 1/1/1
+   Type               : SFP+SR
+   Connector Type     : LC
+   Wavelength         : 850nm
+   Diagnostic Support : DOM
+   Status
+      Temperature     : 41.20C
+      Voltage         : 3.31V
+      Tx Bias         : 7.90mA
+      Rx Power        : 0.09mW, -10.46dBm
+      Tx Power        : 0.56mW, -2.49dBm
+
+      Recent Alarms   :
+          Rx power low warning
+
+      Recent Errors   :
+
+Transceiver in 1/1/2
+   Interface Name     : 1/1/2
+   Type               : SFP+SR
+   Status
+      Temperature     : 39.00C
+      Voltage         : 3.30V
+      Tx Bias         : 7.80mA
+      Rx Power        : 0.00mW, -inf
+      Tx Power        : 0.56mW, -2.51dBm
+
+      Recent Alarms   :
+          Rx power low alarm
+
+      Recent Errors   :
+          Rx loss of signal
+"""
+
+
 def cx_log():
     base = open(os.path.join(FX, "aruba_vsf_show_tech.txt"), encoding="utf-8").read()
     base = base.replace("6300-VSF", "CX-ACC-IF")
@@ -242,7 +338,8 @@ def cx_log():
     sec = lambda cmd: f"*********************************\nCommand : {cmd}\n*********************************\n"
     start = base.index(sec("show interface brief"))
     end = base.index(sec("show running-config"))
-    return base[:start] + sec("show interface") + show_int + "\n" + sec("show interface brief") + brief + "\n" + base[end:]
+    return (base[:start] + sec("show interface") + show_int + "\n" + sec("show interface brief") + brief + "\n"
+            + sec("show interface transceiver detail") + CX_DOM + "\n" + base[end:])
 
 
 # ── Cisco C1300 ─────────────────────────────────────────────────────────────
@@ -283,6 +380,7 @@ gi1/0/3  1G-Copper  Full   1000  Enabled  Off   Up     Disabled On
 gi1/0/4  1G-Copper  --     --     --      --    Down   --       --
 gi1/0/5  1G-Copper  Full   1000  Enabled  Off   Up     Disabled On
 te1/0/1  10G-Fiber  --     --     --      --    Down   --       --
+te1/0/2  10G-Fiber  Full   10000 Disabled Off   Up     Disabled Off
 
                                        Flow     Link
 PO     Type      Duplex Speed  Neg     control  State
@@ -297,8 +395,21 @@ Po1    1G        Full   10000  Disabled Off     Up
 ------------          ------------------                 -------------
 gi1/0/4                    port-security                        250
 """
+    # show fiber-ports optical-transceiver（C1300 CLI Guide 格式，功率 mW，旗標 W = Warning）：
+    # te1/0/2 已連線 Input Power 0.02 mW（-17 dBm）帶 W → 警告；te1/0/1 未連線 → 不判定
+    optics = """   Port      Temp  Voltage Current Output  Input   LOS
+             [C]   [Volt]  [mA]    Power   Power
+                                   [mWatt] [mWatt]
+----------- ------ ------- ------- ------- ------- ---
+  gi1/0/1     Copper
+  te1/0/1      30    3.31    6.80    0.55    0.00 E  Yes
+  te1/0/2      29    3.33    6.50    0.53    0.02 W  No
+ Temp         - Internally measured transceiver temperature
+ N/A - Not Available, N/S - Not Supported, W - Warning, E - Error
+"""
     extra = (sec("show interfaces status") + status + "\n" + sec("show interfaces counters detailed") + counters
-             + sec("show errdisable interfaces") + errdis + "\n")
+             + sec("show errdisable interfaces") + errdis + "\n" + sec("show fiber-ports optical-transceiver")
+             + optics + "\n")
     i = base.index(sec("show logging").rstrip("\n"))
     return base[:i] + extra + base[i:]
 
@@ -359,12 +470,41 @@ Rx_CRC_Errors=0
 """
 
 
+# FortiGate get system interface transceiver（官方範例格式）：彙總表 x1 已連線 Rx 低警告 → 警告；
+# x2 未連線 Rx -40 低告警 → 不判定，但單 port 表格的溫度高告警（++）→ 嚴重（溫度不論連線狀態都判定）
+FGT_DOM = """Interface port1: SFP or QSFP transceiver is not detected.
+Interface x1 - SFP/SFP+
+  Vendor Name  :            FAKE-OPTICS
+  Part No.     :            FAKE-SR
+  Serial No.   :            FAKESN0001
+Interface x2 - SFP/SFP+
+  Vendor Name  :            FAKE-OPTICS
+  Part No.     :            FAKE-SR
+  Serial No.   :            FAKESN0002
+             Optical      Optical      Optical
+SFP/SFP+     Temperature  Voltage      Tx Bias      Tx Power     Rx Power
+Interface    (Celsius)    (Volts)      (mA)         (dBm)        (dBm)
+------------ ------------ ------------ ------------ ------------ ------------
+x1           34.1         3.31         6.35         -1.9         -14.0 -
+x2           78.2 ++      3.30         6.40         -2.0         -40.0 --
+  ++ : high alarm, + : high warning, - : low warning, -- : low alarm, ? : suspect.
+FGT-IF # get system interface transceiver x2
+Interface x2 - SFP/SFP+/SFP28, 10GBASE-SR
+  Measurement  Unit         Value        High Alarm   High Warning Low Warning  Low Alarm
+  ------------ ------------ ------------ ------------ ------------ ------------ ------------
+  Temperature  (Celsius)     78.2 ++      75.0         70.0          0.0         -5.0
+  Rx Power     (dBm)         -40.0 --      3.0         -1.0         -9.9        -15.0
+  ++ : high alarm, + : high warning, - : low warning, -- : low alarm, ? : suspect.
+"""
+
+
 def fgt_log():
     base = open(os.path.join(FX, "10.1.1.1@FGT-HQ-primary.log"), encoding="utf-8").read()
     base = base.replace("FGT-HQ", "FGT-IF")
     phys = "== [onboard]\n" + "".join([fgt_phys("port1"), fgt_phys("port2"), fgt_phys("port3", speed=100,
                                                                                      duplex="half"),
-                                       fgt_phys("port4", up=False), fgt_phys("wan1")])
+                                       fgt_phys("port4", up=False), fgt_phys("wan1"),
+                                       fgt_phys("x1", speed=10000), fgt_phys("x2", up=False)])
     nic = lambda port, body: f"FGT-IF # diagnose hardware deviceinfo nic {port}\n{body}\n"
     extra = (f"FGT-IF # get system interface physical\n{phys}\n"
              + nic("port2", FGT_NIC_COLON.format(mac="02", rx=1000000, tx=2000000, rxb=900000000,
@@ -372,6 +512,7 @@ def fgt_log():
              + "FGT-IF # diag hard dev nic port3\n" + FGT_NIC_EQUAL + "\n"
              + nic("wan1", FGT_NIC_COLON.format(mac="05", rx=5000000, tx=4000000, rxb=4500000000,
                                                 txb=3600000000, crc=0, drop=500)))
+    extra += "FGT-IF # get system interface transceiver\n" + FGT_DOM + "\n"
     return base.replace("FGT-IF # exit", extra + "FGT-IF # exit")
 
 

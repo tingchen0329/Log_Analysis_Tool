@@ -276,4 +276,56 @@ Eth1/3        TO-FW              errDisabl 1         auto    auto    10Gbase-SR
 Eth1/4        --                 notconnec 1         auto    auto    10Gbase-SR
 Eth1/5        TO-HOST-5          connected 100       full    10G     10Gbase-SR
 
+N9K-IF# show interface transceiver details
+Ethernet1/1
+    transceiver is present
+    type is 10Gbase-SR
+    name is CISCO-FAKE
+          SFP Detail Diagnostics Information (internal calibration)
+  ----------------------------------------------------------------------------
+                Current              Alarms                  Warnings
+                Measurement     High        Low         High          Low
+  ----------------------------------------------------------------------------
+  Temperature   30.03 C        75.00 C     -5.00 C     70.00 C        0.00 C
+  Voltage        3.29 V         3.63 V      2.97 V      3.46 V        3.13 V
+  Current        6.51 mA       10.50 mA     2.50 mA    10.50 mA       2.50 mA
+  Tx Power      -2.27 dBm       1.69 dBm  -11.30 dBm   -1.30 dBm     -7.30 dBm
+  Rx Power      -2.85 dBm     1.99 dBm  -13.97 dBm   -1.00 dBm     -9.91 dBm
+  ----------------------------------------------------------------------------
+  Note: ++ high-alarm; + high-warning; -- low-alarm; - low-warning
+
+Ethernet1/4
+    transceiver is present
+    type is 10Gbase-SR
+    name is CISCO-FAKE
+          SFP Detail Diagnostics Information (internal calibration)
+  ----------------------------------------------------------------------------
+                Current              Alarms                  Warnings
+                Measurement     High        Low         High          Low
+  ----------------------------------------------------------------------------
+  Temperature   30.03 C        75.00 C     -5.00 C     70.00 C        0.00 C
+  Voltage        3.29 V         3.63 V      2.97 V      3.46 V        3.13 V
+  Current        6.51 mA       10.50 mA     2.50 mA    10.50 mA       2.50 mA
+  Tx Power      -2.27 dBm       1.69 dBm  -11.30 dBm   -1.30 dBm     -7.30 dBm
+  Rx Power     -40.00 dBm --  1.99 dBm  -13.97 dBm   -1.00 dBm     -9.91 dBm
+  ----------------------------------------------------------------------------
+  Note: ++ high-alarm; + high-warning; -- low-alarm; - low-warning
+
+Ethernet1/5
+    transceiver is present
+    type is 10Gbase-SR
+    name is CISCO-FAKE
+          SFP Detail Diagnostics Information (internal calibration)
+  ----------------------------------------------------------------------------
+                Current              Alarms                  Warnings
+                Measurement     High        Low         High          Low
+  ----------------------------------------------------------------------------
+  Temperature   30.03 C        75.00 C     -5.00 C     70.00 C        0.00 C
+  Voltage        3.29 V         3.63 V      2.97 V      3.46 V        3.13 V
+  Current        6.51 mA       10.50 mA     2.50 mA    10.50 mA       2.50 mA
+  Tx Power      -2.27 dBm       1.69 dBm  -11.30 dBm   -1.30 dBm     -7.30 dBm
+  Rx Power     -14.45 dBm --  1.99 dBm  -13.97 dBm   -1.00 dBm     -9.91 dBm
+  ----------------------------------------------------------------------------
+  Note: ++ high-alarm; + high-warning; -- low-alarm; - low-warning
+
 N9K-IF# exit

@@ -194,8 +194,10 @@
   .dev > summary .host::before { content: "▸ "; color: var(--muted); }
   .dev[open] > summary .host::before { content: "▾ "; }
   .dev-row .host::before { content: "  "; }
-  .dev-head { position: sticky; top: 0; z-index: 1; background: var(--accent-soft); border-bottom: 1px solid var(--line);
-    color: var(--muted); font-size: 12px; font-weight: 700; padding-top: 7px; padding-bottom: 7px; }
+  /* 標題列與「開始檢查」按鈕同色（--accent / --accent-ink，深淺色模式各自對應） */
+  .dev-head { position: sticky; top: 0; z-index: 1; background: var(--accent); border-bottom: 1px solid var(--accent);
+    color: var(--accent-ink); font-size: 12px; font-weight: 700; padding-top: 8px; padding-bottom: 8px;
+    border-radius: 8px 8px 0 0; }
   .dev-head .host { font-weight: 700; }
   .dev .host { font-weight: 700; overflow-wrap: anywhere; }
   .dev .muted, .dev-row .muted { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
@@ -323,7 +325,7 @@
 
   <div id="panel-compare" role="tabpanel" aria-labelledby="tab-compare" hidden>
   <section class="card">
-    <h2><span class="step">1</span>選擇兩份維護報表</h2>
+    <h2><span class="step">1</span>選擇兩份報表（維護報表或介面健康檢查報表）</h2>
     <div class="slots">
       <div class="drop slot" id="slot-old" data-side="old">
         <p class="slot-label">上季報表（基準）</p>
@@ -339,7 +341,7 @@
       </div>
     </div>
     <div class="slot-actions">
-      <span>由本工具「分析 Log」產出的 .xlsx；以 Serial Number 配對，CPU / Memory 不列入異動。比對報表第一頁為「設備總表」，以顏色標註新增 / 移除 / 換機 / 異動</span>
+      <span>放本工具產出的 .xlsx，自動判斷種類：「分析 Log」維護報表 → 設備總表標註新增 / 移除 / 換機 / 異動；「介面健康檢查」報表 → 兩季計數器相減，找出仍在增加的錯誤。皆以 Serial Number 配對</span>
       <span class="spacer"></span>
       <button class="btn link" type="button" id="swap">上下對調</button>
       <button class="btn link" type="button" id="clear-compare">清除</button>
@@ -390,15 +392,15 @@
       </div>
     </div>
     <p class="hint-left">支援 Cisco IOS / IOS-XE / C9800 / NX-OS、Aruba AOS-CX、Cisco C1300、FortiGate、AireOS WLC；
-      判斷規則依各家官方文件，報表「判斷規則」「平台與指令」分頁附來源連結。</p>
+      檢查介面計數器與光模組（光功率依模組自帶門檻）；判斷規則依各家官方文件，報表「判斷規則」「平台與指令」分頁附來源連結。</p>
     <details class="hint-left cmds">
       <summary>各平台要收的指令</summary>
       <ul>
-        <li>Cisco IOS / IOS-XE / C9800：<code>show interfaces</code>、<code>show interfaces status</code>、<code>show interfaces counters errors</code></li>
-        <li>Cisco NX-OS：<code>show interface</code>、<code>show interface status</code></li>
-        <li>Aruba AOS-CX：<code>show interface</code>（show tech 只有 brief 時無計數器）</li>
-        <li>Cisco C1300：<code>show interfaces status</code>、<code>show interfaces counters detailed</code>（或逐 port）、<code>show errdisable interfaces</code></li>
-        <li>FortiGate：<code>get system interface physical</code>、每個 port 各一次 <code>diagnose hardware deviceinfo nic &lt;port&gt;</code></li>
+        <li>Cisco IOS / IOS-XE / C9800：<code>show interfaces</code>、<code>show interfaces status</code>、<code>show interfaces counters errors</code>、<code>show interfaces transceiver detail</code></li>
+        <li>Cisco NX-OS：<code>show interface</code>、<code>show interface status</code>、<code>show interface transceiver details</code></li>
+        <li>Aruba AOS-CX：<code>show interface</code>（show tech 只有 brief 時無計數器）、<code>show interface transceiver detail</code></li>
+        <li>Cisco C1300：<code>show interfaces status</code>、<code>show interfaces counters detailed</code>（或逐 port）、<code>show errdisable interfaces</code>、<code>show fiber-ports optical-transceiver</code></li>
+        <li>FortiGate：<code>get system interface physical</code>、每個 port 各一次 <code>diagnose hardware deviceinfo nic &lt;port&gt;</code>、<code>get system interface transceiver</code></li>
         <li>AireOS：<code>show port summary</code>、每個 port 各一次 <code>show stats port summary &lt;port&gt;</code> 與 <code>show stats port detailed &lt;port&gt;</code></li>
       </ul>
     </details>
@@ -408,13 +410,14 @@
     <div class="result-head">
       <h2 style="margin:0"><span class="step">3</span>檢查結果</h2>
       <span class="spacer"></span>
+      <button class="btn" type="button" id="health-to-compare" title="把這次的報表當本季，到「維護設備比對」放上季的介面健康檢查報表">與上季比對</button>
       <a class="btn primary" id="download-health" href="#" download>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M12 3v12m0 0-5-5m5 5 5-5M5 21h14"/></svg>
         下載介面健康檢查報表
       </a>
     </div>
     <div class="chips" id="chips-health"></div>
-    <p class="hint-left">點設備可展開問題介面；計數器是「上次清除以來」的累計值，確認時請 <code>clear counters</code> 後觀察是否持續增加。</p>
+    <p class="hint-left">點設備可展開問題介面；計數器是「上次清除以來」的累計值，看是否仍在增加：按「與上季比對」放上季的介面健康檢查報表，兩季相減。</p>
     <div class="devices" id="health-devices"></div>
   </section>
   </div>
@@ -599,7 +602,7 @@
       $(`slot-${side}`).classList.toggle("filled", Boolean(f));
     }
     if (ready && !running) {
-      setStatusCompare(reports.old && reports.new ? "請按「開始比對」" : "請選擇上季與本季的維護報表");
+      setStatusCompare(reports.old && reports.new ? "請按「開始比對」" : "請選擇上季與本季的報表");
     }
     updateRunButton();
   }
@@ -607,7 +610,7 @@
     const list = [...files];
     const good = list.filter(isReport);
     if (!good.length) {
-      if (list.length) setStatusCompare("請選擇本工具產出的 .xlsx 維護報表");
+      if (list.length) setStatusCompare("請選擇本工具產出的 .xlsx（維護報表或介面健康檢查報表）");
       return;
     }
     reports[side] = good[0];
@@ -627,6 +630,17 @@
     }
     slot.addEventListener("drop", (e) => { e.preventDefault(); setReport(side, e.dataTransfer.files); });
   }
+  // 介面健康檢查結果 →「與上季比對」：本次報表放本季，切到比對分頁等使用者放上季報表
+  $("health-to-compare").addEventListener("click", () => {
+    if (!healthFile) return;
+    reports.new = healthFile;
+    if (reports.old && reports.old === healthFile) reports.old = null;
+    $("result-compare").classList.remove("show");
+    renderReports();
+    showTab("compare", true);
+    if (!reports.old) setStatusCompare("本季已放入這次的介面健康檢查報表，請放上季的介面健康檢查報表");
+    $("slot-old").scrollIntoView({ behavior: "smooth", block: "center" });
+  });
   $("swap").addEventListener("click", () => {
     [reports.old, reports.new] = [reports.new, reports.old];
     renderReports();
@@ -638,8 +652,11 @@
   });
 
   const CHIP_CLASS = { "新增設備": "add", "新增 AP": "add", "移除設備": "del", "移除 AP": "del",
-                       "換機與成員變更": "swap", "欄位異動": "", "需人工確認": "rev" };
-  const STATUS_CLASS = { "新增": "st-add", "移除": "st-del", "換機": "st-swap", "異動": "st-chg", "需確認": "st-rev" };
+                       "換機與成員變更": "swap", "欄位異動": "", "需人工確認": "rev",
+                       "持續增加": "swap", "新出現": "rev", "仍存在": "del", "已改善": "add", "計數器重設": "rev" };
+  const STATUS_CLASS = { "新增": "st-add", "移除": "st-del", "換機": "st-swap", "異動": "st-chg", "需確認": "st-rev",
+                         "持續增加": "st-swap", "新出現": "st-rev", "仍存在": "st-del", "未再增加": "st-chg",
+                         "已改善": "st-add", "新增設備": "st-add", "移除設備": "st-del" };
   const ITEM_LIMIT = 300;
   function showCompare(m) {
     if (compareUrl) URL.revokeObjectURL(compareUrl);
@@ -650,12 +667,12 @@
     link.href = compareUrl;
     link.download = m.fileName;
 
-    $("chips-compare").replaceChildren(...m.counts.map(([name, count]) => {
+    $("chips-compare").replaceChildren(...m.counts.map(([name, count, unit]) => {
       const chip = document.createElement("span");
       chip.className = `chip ${count ? CHIP_CLASS[name] || "" : "rev"}`;
       chip.append(`${name} `);
       const b = document.createElement("b"); b.textContent = count;
-      chip.append(b, name.includes("AP") ? " 支" : name === "需人工確認" ? " 筆" : " 台");
+      chip.append(b, ` ${unit}`);
       return chip;
     }));
     const items = m.items.slice(0, ITEM_LIMIT);
@@ -674,7 +691,7 @@
       ? `只顯示前 ${ITEM_LIMIT} 筆，共 ${m.items.length} 筆；完整內容請下載比對報表` : "";
 
     $("bar-compare").style.width = "100%";
-    setStatusCompare(`比對完成：上季 ${m.old.devices} 台設備 / ${m.old.aps} 支 AP → 本季 ${m.new.devices} 台設備 / ${m.new.aps} 支 AP`);
+    setStatusCompare(m.summary);
     logLine(`比對報表完成：${m.fileName}`);
     $("result-compare").classList.add("show");
     $("result-compare").scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -911,7 +928,11 @@
     return box;
   }
 
+  let healthFile = null;                            // 這次的健康檢查報表（「與上季比對」當本季）
   function showHealth(m) {
+    healthFile = new File([m.xlsx], m.fileName, {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    });
     if (healthUrl) URL.revokeObjectURL(healthUrl);
     healthUrl = URL.createObjectURL(new Blob([m.xlsx], {
       type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

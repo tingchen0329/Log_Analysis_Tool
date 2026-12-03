@@ -212,10 +212,11 @@ async function main() {
     const t2 = Date.now();
     context.onmessage({ data: { type: "health", files: ifaceFiles } });
     const h = await waitFor((m) => m.type === "health-done", "介面健康檢查");
-    // 與 tests/test_health.py 的情境一致：6 個平台各一台；IOS / NX-OS / AOS-CX / C1300 有 err-disabled → 嚴重
-    if (h.stats["嚴重"] !== 4 || h.stats["警告"] !== 2) fail(`介面健康檢查結果不符：${JSON.stringify(h.stats)}`);
+    // 與 tests/test_health.py 的情境一致：6 個平台各一台；IOS / NX-OS / AOS-CX / C1300 有 err-disabled、
+    // FortiGate 光模組溫度高告警 → 嚴重
+    if (h.stats["嚴重"] !== 5 || h.stats["警告"] !== 1) fail(`介面健康檢查結果不符：${JSON.stringify(h.stats)}`);
     const problems = h.devices.reduce((n, d) => n + d.problems, 0);
-    if (problems !== 27) fail(`問題介面數不符：${problems}`);
+    if (problems !== 31) fail(`問題介面數不符：${problems}`);
     const types = h.devices.map((d) => d.type).sort().join(",");
     if (types !== "AireOS,Aruba,C1300,FortiGate,NX-OS,Switch") fail(`平台不符：${types}`);
     const hx = Buffer.from(h.xlsx);
@@ -225,6 +226,17 @@ async function main() {
       fs.writeFileSync(healthOutFile, hx);
       console.log(`✓ 介面健康檢查報表已存到 ${healthOutFile}（${hx.length} bytes）`);
     }
+
+    // 介面健康比對：同一份報表當上季與本季 → 自動判斷為 health，所有計數器增量為 0
+    const copy = () => hx.buffer.slice(hx.byteOffset, hx.byteOffset + hx.byteLength);
+    context.onmessage({ data: { type: "compare", old: { name: "上季.xlsx", data: copy() },
+                                new: { name: "本季.xlsx", data: copy() } } });
+    const hc = await waitFor((m) => m.type === "compared" && m.kind === "health", "介面健康比對");
+    const hcCounts = Object.fromEntries(hc.counts);
+    if (hcCounts["持續增加"] !== 0 || hcCounts["新出現"] !== 0 || hcCounts["已改善"] !== 0 || !hcCounts["仍存在"]) {
+      fail(`介面健康比對結果不符：${JSON.stringify(hcCounts)}`);
+    }
+    console.log(`✓ 介面健康比對：${hc.counts.map(([n, c]) => `${n} ${c}`).join("、")}`);
   }
   clearTimeout(timer);
   console.log("✓ 網頁版煙霧測試通過");

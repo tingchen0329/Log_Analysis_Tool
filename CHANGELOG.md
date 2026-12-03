@@ -2,6 +2,17 @@
 
 > 註：V19 起重新整理版號。2026/05 舊版 README 內的「V20～V24」是舊編號，與下列版本內容不同。
 
+## V25
+
+新功能：介面健康檢查優化（光模組檢查、與上季比對）
+
+- 光模組檢查（DOM）：IOS-XE `show interfaces transceiver detail`、NX-OS `show interface transceiver details`、AOS-CX `show interface transceiver detail`、C1300 `show fiber-ports optical-transceiver`、FortiGate `get system interface transceiver`；依模組自帶的 Alarm（嚴重）/ Warning（警告）門檻與旗標判定，光功率只判已連線的 port；介面明細加上 Rx / Tx 光功率與模組溫度
+- 介面健康比對：上季 / 本季兩份健康檢查報表相減，以 Serial Number 配對設備，偵測計數器重設（重開機 / clear counters），分出持續增加 / 新出現 / 仍存在 / 未再增加 / 已改善；「維護設備比對」入口與 CLI `--compare` 依報表內容自動判斷種類；網頁版健康檢查結果可一鍵「與上季比對」
+- 健康檢查報表：摘要加 Serial Number，介面明細加 Output 封包 / Output bytes / Stomped CRC；沒有計數器的介面留空白（不寫 0）
+- 網頁版健康檢查設備清單的標題列改為與「開始檢查」按鈕同色（深淺色模式各自對應）
+- 「維護設備比對」分頁 / GUI 比對模式說明改為可放維護報表或介面健康檢查報表；比對結果的狀態列與標籤依報表種類顯示
+- 新增光模組 fixture（5 個平台）與 12 個測試（79 → 91 個測試）；網頁版煙霧測試涵蓋介面健康比對；維護報表輸出與 V24 逐格相同
+
 ## V24
 
 新功能：介面健康檢查（依各家官方文件判斷每個實體介面）
