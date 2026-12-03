@@ -1,0 +1,191 @@
+FGT-IF # get system status
+Version: FortiGate-100F v7.2.8,build1639,240313 (GA.M)
+Firmware Signature: certified
+Virus-DB: 92.03345(2024-05-01 14:04)
+Serial-Number: FG100FTK19000001
+BIOS version: 05000016
+Log hard disk: Not available
+Hostname: FGT-IF
+Operation Mode: NAT
+Current virtual domain: root
+Virtual domain configuration: disable
+Current HA mode: a-p, primary
+Branch point: 1639
+System time: Wed May  1 15:00:00 2024
+Last reboot reason: warm reboot
+
+FGT-IF # get system performance status
+CPU states: 3% user 1% system 0% nice 96% idle 0% iowait 0% irq 0% softirq
+CPU0 states: 3% user 1% system 0% nice 96% idle 0% iowait 0% irq 0% softirq
+Memory: 3958308k total, 1234567k used (31.2%), 2500000k free (63.2%), 223741k freeable (5.6%)
+Average network usage: 99 / 9 kbps in 1 minute, 99 / 4 kbps in 10 minutes, 102 / 21 kbps in 30 minutes
+Average sessions: 1520 sessions in 1 minute, 1490 sessions in 10 minutes, 1500 sessions in 30 minutes
+Uptime: 35 days, 4 hours, 12 minutes
+
+FGT-IF # get system ha status
+HA Health Status: OK
+Model: FortiGate-100F
+Mode: HA A-P
+Group Name: FGT-HA
+Group ID: 0
+Debug: 0
+Cluster Uptime: 35 days 4:10:02
+Configuration Status:
+    FG100FTK19000001(updated 3 seconds ago): in-sync
+    FG100FTK19000002(updated 1 seconds ago): in-sync
+System Usage stats:
+    FG100FTK19000001(updated 3 seconds ago):
+        sessions=1520, npu-sessions=0, average-cpu-user/nice/system/idle=3%/0%/1%/96%, memory=31%
+Primary     : FGT-IF        , FG100FTK19000001, HA cluster index = 0
+Secondary   : FGT-IF        , FG100FTK19000002, HA cluster index = 1
+number of vcluster: 1
+vcluster 1: work 169.254.0.1
+Primary: FG100FTK19000001, HA operating index = 0
+Secondary: FG100FTK19000002, HA operating index = 1
+
+FGT-IF # execute sensor list
+  1 +3.3V            alarm=0  value=3.3496  threshold_status=0
+ 13 PS1 VIN          alarm=0  value=231     threshold_status=0
+ 14 PS2 VIN          alarm=1  value=0       threshold_status=0x7
+ 20 FAN1             alarm=0  value=6600    threshold_status=0
+ 21 FAN2             alarm=0  value=6500    threshold_status=0
+
+FGT-IF # show system interface
+config system interface
+    edit "mgmt"
+        set vdom "root"
+        set ip 10.1.1.1 255.255.255.0
+        set allowaccess ping https ssh
+        set type physical
+    next
+    edit "wan1"
+        set vdom "root"
+        set ip 203.0.113.2 255.255.255.252
+        set allowaccess ping
+        set type physical
+    next
+end
+
+FGT-IF # execute log display
+3 logs found.
+3 logs returned.
+1: date=2024-05-01 time=14:59:00 eventtime=1714546740 tz="+0800" logid="0100022802" type="event" subtype="system" level="warning" vd="root" logdesc="Power supply failure" msg="Power supply 2 failure"
+2: date=2024-05-01 time=10:00:00 eventtime=1714528800 tz="+0800" logid="0100032001" type="event" subtype="system" level="information" vd="root" logdesc="Admin login successful" msg="Administrator admin logged in successfully"
+3: date=2024-04-30 time=08:00:00 eventtime=1714435200 tz="+0800" logid="0100022802" type="event" subtype="system" level="warning" vd="root" logdesc="Power supply failure" msg="Power supply 2 failure"
+
+FGT-IF # get system interface physical
+== [onboard]
+        ==[port1]
+                mode: static
+                ip: 0.0.0.0 0.0.0.0
+                ipv6: ::/0
+                status: up
+                speed: 1000Mbps (Duplex: full)
+                FEC: none
+        ==[port2]
+                mode: static
+                ip: 0.0.0.0 0.0.0.0
+                ipv6: ::/0
+                status: up
+                speed: 1000Mbps (Duplex: full)
+                FEC: none
+        ==[port3]
+                mode: static
+                ip: 0.0.0.0 0.0.0.0
+                ipv6: ::/0
+                status: up
+                speed: 100Mbps (Duplex: half)
+                FEC: none
+        ==[port4]
+                mode: static
+                ip: 0.0.0.0 0.0.0.0
+                ipv6: ::/0
+                status: down
+                speed: n/a
+                FEC: none
+        ==[wan1]
+                mode: static
+                ip: 0.0.0.0 0.0.0.0
+                ipv6: ::/0
+                status: up
+                speed: 1000Mbps (Duplex: full)
+                FEC: none
+
+FGT-IF # diagnose hardware deviceinfo nic port2
+Description     :FortiASIC NP6XLITE Adapter
+Driver Name     :FortiASIC NP6XLITE Driver
+Board           :FGT100F
+Current_HWaddr   aa:bb:cc:00:30:02
+Permanent_HWaddr aa:bb:cc:00:30:02
+========== Link Status ==========
+Admin           :up
+netdev status   :up
+autonego_setting:1
+link_setting    :1
+speed_setting   :1000
+duplex_setting  :0
+Speed           :1000
+Duplex          :Full
+link_status     :Up
+============ Counters ===========
+Rx_Packets      :1000000
+Tx_Packets      :2000000
+Rx_Bytes        :900000000
+Tx_Bytes        :1800000000
+Rx_Errors       :3000
+Tx_Errors       :0
+Rx_Dropped      :0
+Tx_Dropped      :0
+Collisions      :0
+Rx_CRC_Errors   :3000
+Rx_Frame_Too_Longs:0
+Tx_Window_Errors:0
+
+FGT-IF # diag hard dev nic port3
+Permanent_HWaddr aa:bb:cc:00:30:03
+State up
+Link up
+Speed 100
+Duplex half
+Rx_Packets=400000
+Tx_Packets=300000
+Rx_Bytes=36000000
+Tx_Bytes=27000000
+Rx_Errors=0
+Tx_Errors=0
+Rx_Dropped=0
+Tx_Dropped=0
+Collisions=40
+Rx_CRC_Errors=0
+
+FGT-IF # diagnose hardware deviceinfo nic wan1
+Description     :FortiASIC NP6XLITE Adapter
+Driver Name     :FortiASIC NP6XLITE Driver
+Board           :FGT100F
+Current_HWaddr   aa:bb:cc:00:30:05
+Permanent_HWaddr aa:bb:cc:00:30:05
+========== Link Status ==========
+Admin           :up
+netdev status   :up
+autonego_setting:1
+link_setting    :1
+speed_setting   :1000
+duplex_setting  :0
+Speed           :1000
+Duplex          :Full
+link_status     :Up
+============ Counters ===========
+Rx_Packets      :5000000
+Tx_Packets      :4000000
+Rx_Bytes        :4500000000
+Tx_Bytes        :3600000000
+Rx_Errors       :0
+Tx_Errors       :0
+Rx_Dropped      :500
+Tx_Dropped      :0
+Collisions      :0
+Rx_CRC_Errors   :0
+Rx_Frame_Too_Longs:0
+Tx_Window_Errors:0
+
+FGT-IF # exit

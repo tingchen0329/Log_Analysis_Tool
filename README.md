@@ -1,6 +1,6 @@
 # 🌐 Network Log Analysis Tool
 
-> 自動解析 Cisco / Aruba / FortiGate 設備 Log，一鍵產生 Excel 維護報告；比對上季與本季的報告，找出新增、移除、換機與異動的設備；並依 Cisco 官方文件檢查每個介面的健康狀態
+> 自動解析 Cisco / Aruba / FortiGate 設備 Log，一鍵產生 Excel 維護報告；比對上季與本季的報告，找出新增、移除、換機與異動的設備；並依各家官方文件檢查每個介面的健康狀態
 
 ![Python](https://img.shields.io/badge/Python-3.8%2B-blue?logo=python)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Web-lightgrey)
@@ -208,7 +208,7 @@ python -m http.server -d _site 8000            # 開啟 http://localhost:8000/
 
 ## 介面健康檢查
 
-依 Cisco 官方文件判斷每個**實體介面**是否有問題（Vlan、Port-channel、Loopback 等邏輯介面不列入）。
+依各家官方文件判斷每個**實體介面**是否有問題（Vlan、Port-channel / LAG、Loopback 等邏輯介面不列入）。
 
 | 使用方式 | 操作 |
 |---|---|
@@ -216,29 +216,42 @@ python -m http.server -d _site 8000            # 開啟 http://localhost:8000/
 | 網頁版 | 「介面健康檢查」標籤頁（與「分析 Log」共用選好的 Log）→「開始檢查」→ 點設備展開問題介面 →「下載介面健康檢查報表」 |
 | Python CLI | `python Cisco_Log_Analysis.py <Log資料夾> --health -o 介面健康檢查.xlsx` |
 
-**支援平台**：Cisco IOS / IOS-XE Switch（含 Stack）、C9800、NX-OS。AireOS、C1300、Aruba、FortiGate 會在報表中標示「此平台未支援」；Log 沒有收介面指令的設備標示「無介面資料」。
+**支援平台與需要的指令**（完整指令見下方「Log 收集指令」；報表「平台與指令」分頁有欄位對應）
 
-**需要的指令**（見下方「Log 收集指令」）：`show interfaces`、`show interfaces status`；建議加收 `show interfaces counters errors`（補 FCS / Align / Late-Col）。err-disabled 原因取自 `show interfaces status err-disabled`、`show errdisable recovery` 或 `show logging` 的 `%PM-4-ERR_DISABLE`。
+| 平台 | 指令 | 依據的官方輸出格式 |
+|---|---|---|
+| Cisco IOS / IOS-XE / C9800 | `show interfaces`、`show interfaces status`、`show interfaces counters errors`（err-disabled 原因：`show interfaces status err-disabled` / `show errdisable recovery` / Log） | [12027](https://www.cisco.com/c/en/us/support/docs/switches/catalyst-6500-series-switches/12027-53.html) |
+| Cisco NX-OS | `show interface`、`show interface status` | [216239](https://www.cisco.com/c/en/us/support/docs/switches/nexus-9000-series-switches/216239-nexus-9000-cloud-scale-asic-crc-identifi.html) |
+| Aruba AOS-CX | `show interface`（Statistics 表格；10.0x 舊版 Rx / Tx 格式也支援）、`show interface brief` | [AOS-CX show interface](https://arubanetworking.hpe.com/techdocs/AOS-CX/10.14/HTML/fundamentals_6300-6400/Content/Chp_IfaceCfg/Iface_cmds/sho-int-10.htm) |
+| Cisco C1300 | `show interfaces status`、`show interfaces counters detailed`（或逐 port `show interfaces counters gi1/0/1`）、`show errdisable interfaces` | [C1300 CLI Guide](https://www.cisco.com/c/en/us/td/docs/switches/campus-lan-switches-access/Catalyst-1200-and-1300-Switches/cli/C1300-cli/ethernet-configuration-commands.html) |
+| FortiGate | `get system interface physical`、每個 port 各一次 `diagnose hardware deviceinfo nic <port>` | [Fortinet 306050](https://docs.fortinet.com/document/fortigate/7.4.3/administration-guide/306050) |
+| AireOS WLC | `show port summary`、每個 port 各一次 `show stats port summary <port>` 與 `show stats port detailed <port>` | [WLC Command Reference](https://www3-realm.cisco.com/en/US/docs/wireless/controller/7.5/command/reference/cr75_chapter_011.html) |
 
-**判斷規則**
+- Log 沒有收介面指令的設備標示「無介面資料」；只有狀態（例：AOS-CX show tech 只有 `show interface brief`、AireOS show tech-support 只有 `Show port summary`）會判斷 err-disabled / 半雙工，並註明「只有介面狀態、沒有計數器」與要補收的指令。
+- AOS-CX、C1300 的 show tech 之外，另外在提示符下執行的指令（例：`6300# show interface`）也會讀到。
+- FortiGate `diagnose hardware deviceinfo nic` 的欄位名稱依網卡驅動不同（Fortinet 文件註明），已支援 `Rx_CRC_Errors   :0` 與 `Rx_Packets=123` 兩種格式；遇到沒對應到的欄位請提供 Log 樣本。
+
+**判斷規則**（所有平台先轉成相同的計數器名稱，再套同一組規則）
 
 | 等級 | 規則 | 依據 |
 |---|---|---|
-| 嚴重 | 介面 err-disabled（附原因） | [Recover Errdisable Port State](https://www.cisco.com/c/en/us/support/docs/lan-switching/spanning-tree-protocol/69980-errdisable-recovery.html)：port 已被關閉，不收送任何流量 |
+| 嚴重 | 介面 err-disabled（附原因）；AOS-CX 為 Admin up 但 State information「Disabled by …」 | [Recover Errdisable Port State](https://www.cisco.com/c/en/us/support/docs/lan-switching/spanning-tree-protocol/69980-errdisable-recovery.html)：port 已被關閉，不收送任何流量 |
+| 注意 | Log 內曾 err-disabled、目前已恢復（例：link-flap 後自動恢復） | 同上：link-flap 預設為 10 秒內 5 次，代表實體層曾不穩 |
 | 警告 | 已連線且為半雙工 | [Troubleshoot Switch Port and Interface Problems](https://www.cisco.com/c/en/us/support/docs/switches/catalyst-6500-series-switches/12027-53.html)：雙工不符造成極慢、斷續、斷線 |
-| 警告 | 全雙工卻有 collisions / late collision | 同上：collisions 只應出現在半雙工 |
-| 注意 / 警告 | 全雙工下 CRC / FCS / Runts / Align（≥ 0.01% 為警告） | 同上：實體層或雙工不符 |
-| 警告 | 半雙工錯誤 ≥ 1% | 同上：半雙工錯誤 1% 以內通常可接受 |
+| 警告 | 全雙工卻有 collisions / late / excessive collision | 同上；[Fortinet 306050](https://docs.fortinet.com/document/fortigate/7.4.3/administration-guide/306050)：Collisions 只在半雙工有效 |
+| 注意 / 警告 | 全雙工下 CRC / FCS / Runts / Align / Symbol（≥ 0.01% 為警告） | 12027；[Fortinet CRC](https://community.fortinet.com/t5/FortiGate/Technical-Tip-CRC-Errors-troubleshooting/ta-p/265309)、[Aruba Central CRC Alert](https://arubanetworking.hpe.com/techdocs/new-central/content/alerts/switch-alerts/interface-crc-error.htm)：實體層（線材）或雙工不符 |
+| 警告 | 半雙工錯誤 ≥ 1% | 12027：半雙工錯誤 1% 以內通常可接受 |
 | 注意 | NX-OS Stomped CRC | [Nexus 9000 CRC](https://www.cisco.com/c/en/us/support/docs/switches/nexus-9000-series-switches/216239-nexus-9000-cloud-scale-asic-crc-identifi.html)：錯誤來自上游 cut-through 設備，不是本鏈路 |
-| 注意 | Giants、overrun / ignored / no buffer、Output errors | 12027 / [C9000 Port Flaps](https://www.cisco.com/c/en/us/support/docs/switches/catalyst-9500-series-switches/218397-troubleshoot-port-flaps-on-catalyst-9000.html) |
+| 注意 | Giants / Oversize、overrun / ignored / no buffer（FortiGate Rx_Dropped）、Output errors | 12027；Fortinet：Rx_Dropped = 緩衝區不足 |
 | 注意 / 警告 | Output drops ≥ 0.1% / ≥ 1%（Catalyst 9000 以 bytes 計） | [C9000 Output Drops](https://www.cisco.com/c/en/us/support/docs/switches/catalyst-9600-series-switches/220491-understand-output-drops-on-high-speed-in.html) |
-| 注意 / 警告 | Log 內 Link down ≥ 3 次 / ≥ 10 次 | C9000 Port Flaps：多為實體層 |
+| 僅供參考 | Link down 次數（Cisco Log）/ Link transitions（AOS-CX） | 不列入判定，見下方說明 |
 | 不判定 | notconnect、管理性關閉 | 12027：多數交換器本來就有 notconnect 的 port |
 
-- 比例門檻（全雙工 CRC 0.01%、Output drops 0.1% / 1%、Link down 3 / 10 次）Cisco 沒有給固定數字，是本工具的預設值，集中在程式常數 `CRC_RATIO_WARN`、`DROP_RATIO_*`、`FLAP_*`，可依現場調整。
-- **計數器是「上次清除以來」的累計值**，單次 Log 看不出是否還在增加：報表列出「計數器清除」時間並以比例分級；確認問題時依 Cisco 建議先 `clear counters`，過一段時間再收一次 Log 比對。
+- **為什麼 Link down 次數不判定**：Log 涵蓋的期間不一定（buffer 滿了就覆蓋），而且電腦關機、AP / 終端省電、每天重開機都會 down，次數只會一直累加。[C9000 Port Flaps](https://www.cisco.com/c/en/us/support/docs/switches/catalyst-9500-series-switches/218397-troubleshoot-port-flaps-on-catalyst-9000.html) 的判斷方式是「同一介面短時間內反覆 up/down」並先確認是不是預期中的 down；設備本身的 link-flap 偵測（`show errdisable flap-values`，預設 10 秒 5 次）就是這個判斷，超過會 err-disable，已由「err-disabled / 曾 err-disabled」兩條規則涵蓋。次數仍列在「介面明細」供排查時參考。
+- 比例門檻（全雙工 CRC 0.01%、Output drops 0.1% / 1%）官方沒有給固定數字，是本工具的預設值，集中在程式常數 `CRC_RATIO_WARN`、`DROP_RATIO_*`，可依現場調整。
+- **計數器是「上次清除以來」的累計值**，單次 Log 看不出是否還在增加：報表列出「計數器清除」時間並以比例分級；確認問題時依官方建議先 `clear counters`，過一段時間再收一次 Log 比對。
 
-**報表分頁**：摘要（每台一列，Hostname 可點擊跳到明細）、問題介面（依嚴重度排序）、介面明細（全部介面，每台設備一個可收合的區塊，左側 + / −）、判斷規則（附 Cisco 文件連結）。
+**報表分頁**：摘要（每台一列，Hostname 可點擊跳到明細）、問題介面（依嚴重度排序）、介面明細（全部介面，每台設備一個可收合的區塊，左側 + / −）、判斷規則、平台與指令（皆附官方文件連結）。
 
 ---
 
@@ -283,6 +296,12 @@ show inventory
 show logging
 show ap join stats summary all
 show ap inventory all
+! 介面健康檢查（V24）：port 編號以 show port summary 的 Pr 欄為準，每個 port 各執行一次
+show port summary
+show stats port summary 1
+show stats port detailed 1
+show stats port summary 2
+show stats port detailed 2
 ```
 
 ### Cisco NX-OS
@@ -307,9 +326,23 @@ show interface counters errors
 
 `show tech-support`（已包含 show system / version / inventory / stack / cpu utilization / ip interface / logging）。
 
+介面健康檢查（V24）：若 show tech-support 沒有下列區段，請在同一個 Log 另外執行：
+
+```
+show interfaces status
+show interfaces counters detailed
+show errdisable interfaces
+```
+
 ### Aruba AOS-CX
 
 `show tech`（已包含所需的 show system / version / images / vsf / module / environment / interface brief / boot-history / ntp status / core-dump / events）。
+
+介面健康檢查（V24）：show tech 只有 `show interface brief`（沒有計數器），請在同一個 Log 另外執行：
+
+```
+show interface
+```
 
 ### FortiGate
 
@@ -322,6 +355,11 @@ get system ha status
 execute sensor list
 execute log display
 show system interface
+# 介面健康檢查（V24）：nic 指令每個實體 port 各執行一次
+get system interface physical
+diagnose hardware deviceinfo nic port1
+diagnose hardware deviceinfo nic port2
+diagnose hardware deviceinfo nic wan1
 ```
 
 ---

@@ -1,0 +1,141 @@
+(WLC-IF) >config paging disable
+
+(WLC-IF) >show sysinfo
+
+Manufacturer's Name.............................. Cisco Systems Inc.
+Product Name..................................... Cisco Controller
+Product Version.................................. 8.10.190.0
+RTOS Version..................................... 8.10.190.0
+Bootloader Version............................... 8.5.103.0
+Emergency Image Version.......................... 8.5.103.0
+OUI File Last Update Time........................ Tue Jan 01 00:00:00 CST 2025
+Build Type....................................... DATA + WPS
+System Name...................................... WLC-IF
+System Location..................................
+System Contact...................................
+System ObjectID.................................. 1.3.6.1.4.1.9.1.2170
+Redundancy Mode.................................. Disabled
+IP Address....................................... 192.0.2.51
+IPv6 Address..................................... ::
+System Up Time................................... 63 days 5 hrs 53 mins 12 secs
+System Timezone Location......................... (GMT +8:00) Taipei
+System Stats Realtime Interval................... 5
+System Stats Normal Interval..................... 180
+Configured Country............................... TW  - Taiwan
+Operating Environment............................ Commercial (10 to 35 C)
+Internal Temp Alarm Limits....................... 10 to 38 C
+Internal Temperature............................. +24 C
+Fan Status....................................... OK
+RAID Volume Status
+Drive 0.......................................... Good
+Drive 1.......................................... Good
+State of 802.11b Network......................... Enabled
+State of 802.11a Network......................... Enabled
+Number of WLANs.................................. 4
+Number of Active Clients......................... 321
+OUI Classification Failure Count................. 0
+Burned-in MAC Address............................ AA:BB:CC:00:50:00
+Power Supply 1................................... Present, OK
+Power Supply 2................................... Present, Not OK
+Maximum number of APs supported.................. 1500
+System Nas-Id....................................
+WLC MIC Certificate Types........................ SHA1/SHA2
+Licensing Type................................... RTU
+
+(WLC-IF) >show cpu
+
+Current CPU(s) load: 3%
+
+Individual CPU load: 2%/1%, 3%/0%, 1%/0%, 4%/1%
+
+(WLC-IF) >show memory statistics
+
+System Memory Statistics:
+Total System Memory............: 4022194176 bytes
+Used System Memory.............: 2361995264 bytes
+Free System Memory.............: 1660198912 bytes
+Bytes allocated from RTOS......: 1086382408 bytes
+Chunks Free....................: 13 bytes
+
+(WLC-IF) >show inventory
+
+Burned-in MAC Address............................ AA:BB:CC:00:50:00
+Maximum number of APs supported.................. 1500
+NAME: "Chassis"    , DESCR: "Cisco 5520 Wireless Controller"
+PID: AIR-CT5520-K9, VID: V01, SN: FCH0000TST5
+
+(WLC-IF) >show ap join stats summary all
+
+Number of APs.............................................. 3
+
+Base Mac             AP EthernetMac         AP Name         IP Address         Status
+aa:bb:cc:00:a1:00     aa:bb:cc:00:a1:01     AP-LOBBY-01     192.0.2.101       Joined
+aa:bb:cc:00:a2:00     aa:bb:cc:00:a2:01     AP-OFFICE-02    192.0.2.102       Joined
+aa:bb:cc:00:a3:00     aa:bb:cc:00:a3:01     AP-OLD-03       192.0.2.103       Not joined
+
+(WLC-IF) >show ap inventory all
+
+Inventory for AP-LOBBY-01
+
+NAME: "AP2800"    , DESCR: "Cisco Aironet 2800 Series (IEEE 802.11ac) Access Point"
+PID: AIR-AP2802I-H-K9  ,  VID: 02,  SN: FGL0000AP01
+
+Inventory for AP-OFFICE-02
+
+NAME: "AP3800"    , DESCR: "Cisco Aironet 3800 Series (IEEE 802.11ac) Access Point"
+PID: AIR-AP3802I-H-K9  ,  VID: 02,  SN: FGL0000AP02
+
+(WLC-IF) >show logging
+
+Logging to buffer :
+- Logging of system messages to buffer :
+ - Logging filter level.......................... errors
+ - Number of system messages logged.............. 1234
+ - Number of system messages dropped............. 0
+*apfMsConnTask_0: Oct 22 10:15:01.100: %APF-3-AUTHENTICATE_FAIL: apf_foreignap.c:1194 Authentication failed for client aa:bb:cc:dd:ee:01
+*spamApTask4: Oct 22 09:00:00.000: %LWAPP-3-DISC_OTAP_ERR: spam_lrad.c:5554 Ignoring OTAP discovery request from AP aa:bb:cc:00:a3:01, OTAP is disabled
+*apfMsConnTask_0: Oct 21 08:00:00.000: %APF-3-AUTHENTICATE_FAIL: apf_foreignap.c:1194 Authentication failed for client aa:bb:cc:dd:ee:01
+
+(WLC-IF) >show port summary
+
+           STP  Admin   Physical   Physical   Link   Link
+Pr Type    Stat Mode    Mode       Status     Status Trap    POE     SFPType
+-- ------- ---- ------- ---------- ---------- ------ ------- ------- ----------
+1  Normal  Forw Enable  Auto       10000 Full Up     Enable  N/A     10GBase-SR
+2  Normal  Forw Enable  Auto       10000 Full Up     Enable  N/A     10GBase-SR
+3  Normal  Disa Enable  Auto       Auto       Down   Enable  N/A     NotPresent
+4  Normal  Forw Enable  100 Half   100 Half   Up     Enable  N/A     NotPresent
+
+(WLC-IF) >show stats port summary 1
+
+Packets Received Without Error................. 3000000
+Packets Received With Error.................... 0
+Broadcast Packets Received..................... 5000
+Packets Transmitted Without Error.............. 4000000
+Transmit Packets Errors........................ 0
+Collisions Frames.............................. 0
+Time Since Counters Last Cleared............... 2 day 11 hr 16 min 23 sec
+
+(WLC-IF) >show stats port summary 2
+
+Packets Received Without Error................. 1000000
+Packets Received With Error.................... 905
+Broadcast Packets Received..................... 5000
+Packets Transmitted Without Error.............. 2000000
+Transmit Packets Errors........................ 0
+Collisions Frames.............................. 0
+Time Since Counters Last Cleared............... 2 day 11 hr 16 min 23 sec
+
+(WLC-IF) >show stats port detailed 2
+
+ PACKETS RECEIVED WITH MAC ERRORS
+     Jabbers   :0               Undersize :5               Alignment :0
+     FCS Errors:900             Overruns  :0
+
+ TRANSMIT ERRORS
+     Underrun Error........................... 0
+
+ Single Coll Frames  :0              Multiple Coll Frames:0
+ Excessive Coll Frame:0              Port Membership     :0
+
+(WLC-IF) >logout
