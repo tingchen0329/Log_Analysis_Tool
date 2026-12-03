@@ -4,7 +4,8 @@
 #
 # 功能：讀取 Cisco / Aruba / FortiGate 設備 Log 檔案，解析設備資訊並彙整輸出成 Excel 報表；
 #       並可比對上季 / 本季兩份維護報表，列出新增、移除、換機與欄位異動（維護設備比對）；
-#       以及依各家官方文件判斷每個實體介面是否有問題（介面健康檢查）。
+#       以及依各家官方文件判斷每個實體介面與光模組是否有問題（介面健康檢查），兩季健康檢查報表可相減找出
+#       仍在增加的錯誤（介面健康比對）。
 #
 # 支援設備：
 #   - Cisco C9800 WLC / EWC（IOS-XE，含 HA SSO 雙機判定）
@@ -21,6 +22,7 @@
 #   GUI：python Cisco_Log_Analysis.py             （或 pythonw 無黑視窗）
 #   CLI：python Cisco_Log_Analysis.py <Log資料夾> [-o 報表.xlsx] [--compare-with 上季.xlsx]
 #   比對：python Cisco_Log_Analysis.py --compare 上季.xlsx 本季.xlsx [-o 比對.xlsx]
+#         （維護報表 → 維護設備比對；介面健康檢查報表 → 計數器增量比對，依報表內容自動判斷）
 #   介面：python Cisco_Log_Analysis.py <Log資料夾> --health [-o 介面健康檢查.xlsx]
 #
 # 程式架構（依檔案順序，各區塊以「# N. 標題」分隔）：
@@ -34,16 +36,18 @@
 #   13. analyze_folder      分析引擎：Stack / HA 合併、排序、「○」標記（GUI / CLI / 網頁版共用）
 #   14. Excel 輸出          build_sheets / write_workbook / write_excel
 #   15. 維護設備比對        compare_reports / write_compare_excel（設備總表顏色標註）
-#   15-1. 介面健康檢查      analyze_health / write_health_excel（各平台介面計數器 → 統一規則 → 問題介面）
+#   15-1. 介面健康檢查      analyze_health / write_health_excel（各平台介面計數器、光模組 → 統一規則 → 問題介面）
+#   15-2. 介面健康比對      compare_health_reports（兩季計數器相減）；compare_any 自動判斷報表種類
 #   16. GUI（Tkinter）      分析 Log / 維護設備比對 / 介面健康檢查三種模式；背景執行緒解析，Tk 只在主執行緒
 #   17. 程式進入點          無參數開 GUI；帶參數為 CLI
 #
 # 版本：見 APP_VERSION；V19 起的完整版本紀錄見 CHANGELOG.md
-# V24 重點：
-#   - 新增介面健康檢查（Cisco IOS / IOS-XE / C9800 / NX-OS、Aruba AOS-CX、C1300、FortiGate、AireOS）：
-#     err-disabled、雙工不符、CRC、Stomped CRC、Giants、緩衝不足、Output errors / drops，依官方文件分級；
-#     Link down 次數只列參考（真正的 flap 看 link-flap err-disable）
-#   - 報表：摘要（Hostname 超連結）、問題介面、介面明細（每台可收合）、判斷規則、平台與指令（附官方文件連結）
+# V25 重點：
+#   - 介面健康檢查加入光模組 DOM（IOS-XE / NX-OS / AOS-CX / C1300 / FortiGate），依模組自帶的 Alarm / Warning
+#     門檻判定，光功率只判已連線的 port
+#   - 介面健康比對：上季 / 本季健康檢查報表相減，分出持續增加 / 新出現 / 仍存在 / 未再增加 / 已改善；
+#     比對入口（GUI / 網頁版 / CLI --compare）依報表內容自動判斷是維護報表還是健康檢查報表
+# V24 重點：介面健康檢查（6 個平台、依官方文件分級；Link down 次數只列參考）
 # =============================================================================
 
 
@@ -79,7 +83,7 @@ except ImportError:                                   # pragma: no cover
 # 1. 全域常數
 # ==============================================================================
 
-APP_VERSION = "V24"
+APP_VERSION = "V25"
 MARK = "○"                       # Stack / HA 非首列「與首列共用」標記
 
 # ── Syslog：擷取等級 0~4（保留時間戳記），並排除雜訊 ─────────────────────────
@@ -2559,11 +2563,13 @@ def default_compare_name(old_path: str, new_path: str) -> str:
 #
 # 各平台資料來源（缺少的指令只會讓對應欄位空白，不會中斷；報表「平台與指令」分頁同步列出）：
 #   Cisco IOS / IOS-XE / C9800 / NX-OS  show interfaces、show interfaces status、show interfaces counters errors、
-#                                       show interfaces status err-disabled、show errdisable recovery、show logging
-#   Aruba AOS-CX                        show interface、show interface brief
+#                                       show interfaces status err-disabled、show errdisable recovery、show logging、
+#                                       show interfaces transceiver detail（NX-OS：show interface transceiver details）
+#   Aruba AOS-CX                        show interface、show interface brief、show interface transceiver detail
 #   Cisco C1300                         show interfaces status、show interfaces counters detailed（或逐 port）、
-#                                       show errdisable interfaces
-#   FortiGate                           get system interface physical、diagnose hardware deviceinfo nic <port>
+#                                       show errdisable interfaces、show fiber-ports optical-transceiver
+#   FortiGate                           get system interface physical、diagnose hardware deviceinfo nic <port>、
+#                                       get system interface transceiver
 #   AireOS WLC                          show port summary、show stats port detailed / summary <port>
 # 各平台先轉成同一組計數器名稱（in_pkts / crc / collisions …），再用同一套規則判斷（evaluate_interface）。
 #
@@ -2603,6 +2609,13 @@ DOC_FGT_NIC = "https://docs.fortinet.com/document/fortigate/7.4.3/administration
 DOC_FGT_CRC = "https://community.fortinet.com/t5/FortiGate/Technical-Tip-CRC-Errors-troubleshooting/ta-p/265309"
 DOC_FGT_PHY = "https://docs.fortinet.com/document/fortigate/8.0.0/administration-guide/969232"
 DOC_WLC = "https://www3-realm.cisco.com/en/US/docs/wireless/controller/7.5/command/reference/cr75_chapter_011.html"
+DOC_DOM = "https://www.cisco.com/c/en/us/support/docs/ios-nx-os-software/ios-xe-17/226619-troubleshoot-transceivers-in-cisco-ios.html"
+DOC_DOM_LEVEL = "https://documentation.meraki.com/Switching/MS_-_Switches/Operate_and_Maintain/How-Tos/Digital_Optical_Monitoring"
+DOC_DOM_CX = ("https://arubanetworking.hpe.com/techdocs/AOS-CX/10.14/HTML/fundamentals_6200/Content/Chp_IfaceCfg/"
+              "Iface_cmds/sho-int-tra-10.htm")
+DOC_DOM_C1300 = ("https://www.cisco.com/c/en/us/td/docs/switches/campus-lan-switches-access/Catalyst-1200-and-1300-Switches/"
+                 "cli/C1300-cli/phy-diagnostics-commands.html")
+DOC_DOM_FGT = "https://docs.fortinet.com/document/fortigate/7.6.1/administration-guide/620045"
 
 # (等級, 規則, 條件, 說明, 官方文件)：報表「判斷規則」分頁
 HEALTH_RULES = [
@@ -2628,6 +2641,10 @@ HEALTH_RULES = [
     ("注意", "Output errors", "output errors > 0", "輸出佇列不足或介面超額使用", DOC_FLAP),
     ("注意 / 警告", "Output drops", f"drops ÷ 輸出量 ≥ {DROP_RATIO_NOTE:.1%} 注意、≥ {DROP_RATIO_WARN:.0%} 警告；C9000 以 bytes 計",
      "多為超額訂閱 / micro-burst；門檻比例為工具預設值", DOC_DROPS),
+    ("嚴重 / 警告", "光模組 DOM（光功率、Tx bias、溫度、電壓）",
+     "超過模組自己回報的告警（Alarm）門檻為嚴重、警告（Warning）門檻為警告；Tx / Rx 光功率與 Tx bias 只在已連線時判定",
+     "門檻由光模組提供，不另訂數字；分級依 Cisco Meraki DOM（Alarm = Critical、Warning = Warning）。"
+     "處理：比對對端光功率，換已知正常的光模組 / 跳線 / port 測試（Cisco 226619）", DOC_DOM_LEVEL),
     ("僅供參考", "Link down / Link transitions", "Cisco：Log 內 down 次數；AOS-CX：Link transitions",
      "不列入判定：Log 涵蓋期間不一定、終端關機 / 省電也會 down；真正的 flap 由 link-flap err-disable 規則判斷",
      DOC_FLAP),
@@ -2637,22 +2654,28 @@ HEALTH_RULES = [
 # (平台, 收集指令, 欄位對應, 官方文件)：報表「平台與指令」分頁
 HEALTH_PLATFORMS = [
     ("Cisco IOS / IOS-XE / C9800", "show interfaces\nshow interfaces status\nshow interfaces counters errors\n"
-     "show interfaces status err-disabled\nshow errdisable recovery\nshow logging",
+     "show interfaces status err-disabled\nshow errdisable recovery\nshow logging\n"
+     "show interfaces transceiver detail",
      "CRC、runts、giants、collisions、late collision、overrun、ignored、no buffer、output errors、"
-     "Total output drops（C9000 以 bytes 計）；FCS-Err / Align-Err / Single-Col… 由 counters errors 補", DOC_PORT),
-    ("Cisco NX-OS", "show interface\nshow interface status\nshow logging",
-     "CRC、Stomped CRC、output discard、collision、late collision", DOC_STOMP),
-    ("Aruba AOS-CX", "show interface\nshow interface brief",
+     "Total output drops（C9000 以 bytes 計）；FCS-Err / Align-Err / Single-Col… 由 counters errors 補；"
+     "光模組：值後旗標 ++ / + / - / --，與 High Alarm / High Warn / Low Warn / Low Alarm 門檻", DOC_PORT),
+    ("Cisco NX-OS", "show interface\nshow interface status\nshow logging\nshow interface transceiver details",
+     "CRC、Stomped CRC、output discard、collision、late collision；"
+     "光模組：Current Measurement + 旗標，門檻順序 Alarm High / Alarm Low / Warning High / Warning Low", DOC_STOMP),
+    ("Aruba AOS-CX", "show interface\nshow interface brief\nshow interface transceiver detail",
      "Statistic 表 RX / TX：Packets、Errors、CRC/FCS、Collision、Runts、Giants、Dropped(TX→Output drops)；"
-     "Full-/Half-duplex、Speed；Link transitions（僅參考）；State information「Disabled by …」→ err-disabled",
-     DOC_CX_INT),
+     "Full-/Half-duplex、Speed；Link transitions（僅參考）；State information「Disabled by …」→ err-disabled；"
+     "光模組：Status 區塊的值 + Recent Alarms（例：Rx power low alarm）", DOC_CX_INT),
     ("Cisco C1300", "show interfaces status\nshow interfaces counters detailed（或 show interfaces counters gi1/0/1…）\n"
-     "show errdisable interfaces",
+     "show errdisable interfaces\nshow fiber-ports optical-transceiver",
      "FCS Errors → CRC；Single / Multiple / Excessive Collision Frames → collisions；Late Collisions；"
-     "Oversize Packets → giants；Symbol Errors → 實體層錯誤；show errdisable interfaces → err-disabled", DOC_C1300),
-    ("FortiGate", "get system interface physical\ndiagnose hardware deviceinfo nic <port>（每個 port 各一次）",
+     "Oversize Packets → giants；Symbol Errors → 實體層錯誤；show errdisable interfaces → err-disabled；"
+     "光模組：功率 mW 轉 dBm，旗標 W = Warning、E = Error", DOC_C1300),
+    ("FortiGate", "get system interface physical\ndiagnose hardware deviceinfo nic <port>（每個 port 各一次）\n"
+     "get system interface transceiver",
      "Rx_CRC_Errors → CRC；Collisions / Tx_Aborted_Errors → collisions；Tx_Window_Errors → late collision；"
-     "Rx_Dropped / Rx_Over_Errors → 緩衝不足；Speed / Duplex / link_status", DOC_FGT_NIC),
+     "Rx_Dropped / Rx_Over_Errors → 緩衝不足；Speed / Duplex / link_status；"
+     "光模組：旗標同 Cisco，「?」= suspect 不判定", DOC_FGT_NIC),
     ("AireOS WLC", "show port summary\nshow stats port detailed <port>（或 summary <port>）",
      "Physical Status（1000 Full）、Link Status；FCS Errors → CRC；Alignment；Undersize → runts；"
      "Single / Multiple / Excessive Coll → collisions；Packets Received With Error / Transmit Errors", DOC_WLC),
@@ -2779,11 +2802,16 @@ class IfaceRow:
     errdis_reason: str = ""
     past_errdis: str = ""            # Log 內曾 err-disable 的原因（目前已非 err-disabled）
     drop_pct: Optional[float] = None
+    dom: Dict[str, "DomReading"] = field(default_factory=dict)   # 光模組：temp / volt / bias / tx / rx
     findings: List[Finding] = field(default_factory=list)
 
     @property
     def level(self) -> int:
         return max((f.level for f in self.findings), default=LV_OK)
+
+    def dom_value(self, param: str) -> Optional[float]:
+        r = self.dom.get(param)
+        return r.value if r else None
 
     def c(self, key: str) -> int:
         return self.counters.get(key, 0)
@@ -2799,6 +2827,7 @@ class HealthDevice:
     supported: bool
     rows: List[IfaceRow] = field(default_factory=list)
     note: str = ""                   # 無資料 / 未支援 / 只有狀態的說明
+    serials: List[str] = field(default_factory=list)     # 比對上季報表時配對設備用（同維護設備比對）
 
     @property
     def has_data(self) -> bool:
@@ -2827,6 +2856,240 @@ class HealthDevice:
     def last_clear(self) -> str:
         values = Counter(r.last_clear for r in self.rows if r.last_clear)
         return values.most_common(1)[0][0] if values else ""
+
+
+# ── 光模組 DOM（Digital Optical Monitoring）────────────────────────────────
+# 門檻由光模組自己回報（High Alarm / High Warn / Low Warn / Low Alarm），本工具不另訂數字：
+#   Cisco IOS-XE  show interfaces transceiver detail：值後旗標「++ high alarm、+ high warning、- low warning、
+#                 -- low alarm」，每列後接 4 個門檻（High Alarm / High Warn / Low Warn / Low Alarm）；括號內為 A2D 讀值
+#   Cisco NX-OS   show interface transceiver details：值 + 旗標，門檻順序為 Alarm High / Alarm Low / Warning High / Low
+#   Aruba AOS-CX  show interface transceiver detail：Status 區塊的值 + 「Recent Alarms」清單（例：Rx power low alarm）
+#   Cisco C1300   show fiber-ports optical-transceiver：功率單位 mW（轉 dBm 顯示），旗標 W = Warning、E = Error
+#   FortiGate     get system interface transceiver：表格或「Measurement Unit Value High Alarm …」格式，旗標同 Cisco，
+#                 「?」= suspect（數值不可信，不判定）
+# 分級依 Cisco Meraki DOM 文件：Alarm（含 C1300 Error）= Critical → 嚴重、Warning → 警告。
+# 有門檻時同時用「值 vs 門檻」與設備旗標判斷，取較嚴重者；門檻全部相同（例：全 0、-inf）視為模組未提供。
+# Tx / Rx 光功率與 Tx bias 只在已連線時判定（未接光纖、shutdown 時本來就是低告警）；溫度、電壓不論狀態都判定。
+DOM_LABEL = {"rx": ("Rx 光功率", "dBm"), "tx": ("Tx 光功率", "dBm"), "bias": ("Tx bias", "mA"),
+             "temp": ("模組溫度", "°C"), "volt": ("電壓", "V")}
+DOM_LINK_PARAMS = ("rx", "tx", "bias")
+DOM_FLAGS = {"++": "high alarm", "+": "high warning", "-": "low warning", "--": "low alarm"}
+DOM_STATE_TEXT = {"high alarm": ("高於告警上限", 0), "high warning": ("高於警告上限", 1),
+                  "low warning": ("低於警告下限", 2), "low alarm": ("低於告警下限", 3),
+                  "warning": ("模組回報 Warning", None), "error": ("模組回報 Error", None)}
+DOM_ADVICE = {
+    "rx": "比對對端 Tx 光功率與光纖路徑（跳線、配線架、衰減器）；換已知正常的光模組 / 跳線 / port 測試（Cisco 226619）",
+    "tx": "發射端光模組可能故障；換已知正常的光模組 / port 測試，確認模組相容（Cisco 226619）",
+    "bias": "雷射驅動電流異常，多為光模組本身；換已知正常的光模組測試（Cisco 226619）",
+    "temp": "檢查機房溫度、風扇與通風，並確認光模組相容；持續異常換模組",
+    "volt": "供電異常，換已知正常的光模組 / port 測試（Cisco 226619）",
+}
+DOM_NAME = {"temperature": "temp", "voltage": "volt", "current": "bias", "tx bias": "bias", "tx power": "tx",
+            "rx power": "rx", "transmit power": "tx", "receive power": "rx"}
+NUM_TOKEN_RE = re.compile(r"[-+]?\d+(?:\.\d+)?")
+
+
+def _dom_rank(state: str) -> int:
+    return 2 if "alarm" in state or state == "error" else 1 if "warning" in state else 0
+
+
+def _num(token: str) -> Optional[float]:
+    return float(token) if NUM_TOKEN_RE.fullmatch(token) else None
+
+
+@dataclass
+class DomReading:
+    value: Optional[float] = None
+    flag: str = ""                   # high alarm / high warning / low warning / low alarm / warning / error
+    limits: Optional[Tuple[float, float, float, float]] = None     # High Alarm, High Warn, Low Warn, Low Alarm
+
+    @property
+    def state(self) -> str:
+        """依門檻與設備旗標判斷，取較嚴重者（門檻全部相同 = 模組未提供）。"""
+        by_limit = ""
+        if self.value is not None and self.limits and len(set(self.limits)) > 1:
+            ha, hw, lw, la = self.limits
+            v = self.value
+            by_limit = ("high alarm" if v > ha else "low alarm" if v < la else
+                        "high warning" if v > hw else "low warning" if v < lw else "")
+        return max((by_limit, self.flag), key=_dom_rank)
+
+
+def _dom_values(tokens: List[str]) -> DomReading:
+    """「值 [旗標] 門檻×4」（門檻可省略）→ DomReading；門檻順序為 High Alarm / High Warn / Low Warn / Low Alarm。"""
+    flag = next((DOM_FLAGS[t] for t in tokens if t in DOM_FLAGS), "")
+    if "?" in tokens:                                    # FortiGate suspect：數值不可信
+        return DomReading()
+    nums = [t for t in tokens if t not in DOM_FLAGS]
+    if len(nums) >= 5:
+        limits = tuple(_num(x) for x in nums[-4:])
+        return DomReading(_num(nums[-5]), flag, limits if None not in limits else None)
+    return DomReading(_num(nums[0]) if nums else None, flag)
+
+
+def _dom_merge(dst: Dict[str, DomReading], param: str, reading: DomReading):
+    """多通道（QSFP lane）取最嚴重的一個；同等級保留先出現且有值的。"""
+    if reading.value is None and not reading.flag:
+        return
+    old = dst.get(param)
+    info = lambda r: (r.value is not None, r.limits is not None)          # 同等級時保留資訊較完整的（有值、有門檻）
+    if old is None or _dom_rank(reading.state) > _dom_rank(old.state) or \
+            (_dom_rank(reading.state) == _dom_rank(old.state) and info(reading) > info(old)):
+        dst[param] = reading
+
+
+def parse_ios_transceiver(text: str) -> Dict[str, Dict[str, DomReading]]:
+    """Cisco IOS / IOS-XE show interfaces transceiver detail → {介面名: {參數: DomReading}}。"""
+    out: Dict[str, Dict[str, DomReading]] = {}
+    param, last = "", ""
+    for raw in text.splitlines():
+        line = re.sub(r"\([^)]*\)", " ", raw)            # 去掉括號內的 A2D 讀值與單位
+        tokens = line.split()
+        if not tokens:
+            continue
+        if is_physical(tokens[0]):
+            last, tokens = tokens[0], tokens[1:]
+        elif not (last and raw[:1].isspace() and tokens[0].isdigit() and len(tokens) >= 5):
+            for word, p in (("Temperature", "temp"), ("Voltage", "volt"), ("Current", "bias"),
+                            ("Transmit Power", "tx"), ("Receive Power", "rx")):
+                if word in raw:
+                    param = p
+            continue                                     # 標題列；數字開頭的縮排列 = 同一介面的其他 lane
+        if param and last:
+            _dom_merge(out.setdefault(last, {}), param, _dom_values(tokens))
+    return out
+
+
+def parse_nxos_transceiver(text: str) -> Dict[str, Dict[str, DomReading]]:
+    """NX-OS show interface transceiver details：門檻順序為 Alarm High / Alarm Low / Warning High / Warning Low。"""
+    out: Dict[str, Dict[str, DomReading]] = {}
+    heads = list(re.finditer(r"^(Ethernet\d\S*)\s*$", text, re.M))
+    for i, m in enumerate(heads):
+        block = text[m.end():heads[i + 1].start() if i + 1 < len(heads) else len(text)]
+        for row in re.finditer(r"^[ \t]*(Temperature|Voltage|Current|Tx Power|Rx Power)[ \t]+(.+)$", block, re.M):
+            tokens = [t for t in row.group(2).split() if t in DOM_FLAGS or t == "?" or _num(t) is not None
+                      or t.upper() == "N/A"]
+            nums = [t for t in tokens if t not in DOM_FLAGS]
+            if not nums:
+                continue                                 # 「Current Alarms Warnings」標題列
+            if len(nums) >= 5:                           # 值, Alarm High, Alarm Low, Warning High, Warning Low
+                v, ah, al, wh, wl = nums[:5]
+                flags = [t for t in tokens if t in DOM_FLAGS]
+                tokens = [v] + flags + [ah, wh, wl, al]
+            _dom_merge(out.setdefault(m.group(1), {}), DOM_NAME[row.group(1).lower()], _dom_values(tokens))
+    return out
+
+
+def parse_aoscx_transceiver(text: str) -> Dict[str, Dict[str, DomReading]]:
+    """AOS-CX show interface transceiver detail（值 + Recent Alarms）與 threshold-violations 表格。"""
+    out: Dict[str, Dict[str, DomReading]] = {}
+    alarm_re = re.compile(r"(Rx power|Tx power|Tx bias|Temperature|Voltage)\s+(high|low)\s+(alarm|warning)", re.I)
+    heads = list(re.finditer(r"^Transceiver in (\S+)\s*$", text, re.M))
+    for i, m in enumerate(heads):
+        block = text[m.end():heads[i + 1].start() if i + 1 < len(heads) else len(text)]
+        dom = out.setdefault(m.group(1), {})
+        for label, pat in (("temp", r"Temperature\s*:\s*(-?[\d.]+)\s*C"), ("volt", r"Voltage\s*:\s*([\d.]+)\s*V"),
+                           ("bias", r"Tx Bias\s*:\s*([\d.]+)\s*mA"),
+                           ("rx", r"Rx Power\s*:.*?(-?[\d.]+)\s*dBm"), ("tx", r"Tx Power\s*:.*?(-?[\d.]+)\s*dBm")):
+            v = rsearch(rf"^[ \t]*{pat}", block, default="")
+            if v:
+                dom[label] = DomReading(float(v))
+        alarms = re.search(r"Recent Alarms\s*:(.*?)(?:Recent Errors|\Z)", block, re.S | re.I)
+        for a in alarm_re.finditer(alarms.group(1) if alarms else ""):
+            param = DOM_NAME[a.group(1).lower()]
+            reading = dom.get(param) or DomReading()
+            _dom_merge(dom, param, DomReading(reading.value, f"{a.group(2).lower()} {a.group(3).lower()}"))
+    port = ""
+    for line in text.splitlines():                       # threshold-violations（沒有 detail 時也能用）
+        head = re.match(r"^(\d+/\d+/\d+)\s", line)
+        port = head.group(1) if head else (port if line[:1].isspace() else "")
+        a = alarm_re.search(line)
+        if port and a and not heads:
+            param = DOM_NAME[a.group(1).lower()]
+            _dom_merge(out.setdefault(port, {}), param, DomReading(None, f"{a.group(2).lower()} {a.group(3).lower()}"))
+    return {k: v for k, v in out.items() if v}
+
+
+def parse_c1300_transceiver(text: str) -> Dict[str, Dict[str, DomReading]]:
+    """C1300 show fiber-ports optical-transceiver：Temp / Voltage / Current / Output / Input Power(mW) / LOS。"""
+    out: Dict[str, Dict[str, DomReading]] = {}
+    for line in text.splitlines():
+        tokens = line.replace("|", " ").split()
+        if len(tokens) < 3 or not is_physical(tokens[0]) or tokens[1].lower() == "copper":
+            continue
+        values: List[List[str]] = []
+        for tok in tokens[1:]:
+            if tok in ("W", "E") and values:
+                values[-1][1] = tok
+                continue
+            m = re.fullmatch(r"(-?[\d.]+|N/A|N/S)([WE])?", tok)
+            if m:
+                values.append([m.group(1), m.group(2) or ""])
+        dom: Dict[str, DomReading] = {}
+        for param, (val, flag) in zip(("temp", "volt", "bias", "tx", "rx"), values):
+            v = _num(val)
+            if param in ("tx", "rx") and v is not None:
+                v = round(10 * math.log10(v), 2) if v > 0 else None       # mW → dBm
+            _dom_merge(dom, param, DomReading(v, {"W": "warning", "E": "error"}.get(flag, "")))
+        if dom:
+            out[tokens[0]] = dom
+    return out
+
+
+def parse_fgt_transceiver(text: str) -> Dict[str, Dict[str, DomReading]]:
+    """FortiGate get system interface transceiver：彙總表格（每 port 一列）或單 port 的 Measurement 表。"""
+    out: Dict[str, Dict[str, DomReading]] = {}
+    current, in_table = "", False
+    for line in text.splitlines():
+        head = re.match(r"^\s*Interface (\S+?)\s*[:\-]\s", line)
+        if head:
+            current = head.group(1)
+            continue
+        if "Tx Power" in line and "Rx Power" in line and "Temperature" in line:
+            in_table = True                              # 彙總表格標題
+            continue
+        if line.strip().startswith("++"):
+            in_table = False                             # 旗標說明列 = 表格結束
+            continue
+        row = re.match(r"^\s*(?:Ch\d+\s+)?(Temperature|Voltage|Tx Bias|Tx Power|Rx Power)\s+\([^)]*\)\s+(.*)$", line)
+        if row and current:
+            _dom_merge(out.setdefault(current, {}), DOM_NAME[row.group(1).lower()], _dom_values(row.group(2).split()))
+            continue
+        tokens = line.split()
+        if in_table and len(tokens) >= 6 and re.fullmatch(r"[A-Za-z][\w.\-]*\d", tokens[0]):
+            values: List[List[str]] = []
+            for tok in tokens[1:]:
+                if (tok in DOM_FLAGS or tok == "?") and values:
+                    values[-1].append(tok)
+                else:
+                    values.append([tok])
+            dom = out.setdefault(tokens[0], {})
+            for param, toks in zip(("temp", "volt", "bias", "tx", "rx"), values):
+                _dom_merge(dom, param, _dom_values(toks))
+    return {k: v for k, v in out.items() if v}
+
+
+def attach_dom(rows: Dict, dom: Dict[str, Dict[str, DomReading]], key_fn: Callable[[str], object],
+               name_fn: Callable[[str], str] = lambda n: n):
+    """把光模組讀值掛到介面；介面清單沒有的 port（只有 DOM）也建立一列。"""
+    for name, readings in dom.items():
+        key = key_fn(name)
+        row = rows.get(key)
+        if row is None:
+            row = rows[key] = IfaceRow(name_fn(name))
+        row.dom.update(readings)
+
+
+def _dom_finding(param: str, r: DomReading) -> Optional[Finding]:
+    state = r.state
+    rank = _dom_rank(state)
+    if not rank:
+        return None
+    label, unit = DOM_LABEL[param]
+    text, idx = DOM_STATE_TEXT.get(state, (state, None))
+    limit = f" {r.limits[idx]:g} {unit}" if idx is not None and r.limits and len(set(r.limits)) > 1 else ""
+    value = f" {r.value:.2f} {unit}" if r.value is not None else ""
+    return Finding(LV_CRIT if rank == 2 else LV_WARN, f"光模組 {label}{value}（{text}{limit}）", DOM_ADVICE[param])
 
 
 # ── 判斷（所有平台共用）──────────────────────────────────────────────────────
@@ -2888,6 +3151,13 @@ def evaluate_interface(row: IfaceRow, drops_in_bytes: bool = False):
             f.append(Finding(LV_WARN if row.drop_pct >= DROP_RATIO_WARN else LV_NOTE,
                              f"Output drops {drops:,}（{fmt_ratio(row.drop_pct)}）",
                              "多為超額訂閱或 micro-burst（多對一、10G→1G），檢查流量與佇列 buffer"))
+    for param in DOM_LABEL:                              # 光模組：模組自帶門檻
+        reading = row.dom.get(param)
+        if reading is None or (param in DOM_LINK_PARAMS and not connected):
+            continue
+        finding = _dom_finding(param, reading)
+        if finding:
+            f.append(finding)
 
 
 # ── Cisco IOS / IOS-XE / C9800 / NX-OS ─────────────────────────────────────
@@ -3058,6 +3328,11 @@ def _collect_cisco(parser: "BaseParser", dev_type: str, model: str) -> Tuple[Lis
         if row.status != "err-disabled":
             row.past_errdis = history.get(key, "")
         row.flaps = flaps.get(key, 0)
+    if dev_type == "NX-OS":
+        dom = parse_nxos_transceiver(parser.cmd("show interface transceiver details"))
+    else:
+        dom = parse_ios_transceiver(parser.cmd("show interfaces transceiver detail"))
+    attach_dom(rows, dom, iface_key, iface_short)
     in_bytes = dev_type == "Switch" and model.upper().startswith("C9")   # C9000 output drops 以 bytes 計
     return list(rows.values()), in_bytes
 
@@ -3159,6 +3434,11 @@ def _collect_aoscx(parser: "BaseParser", dev_type: str, model: str) -> Tuple[Lis
         row.desc = row.desc or ("" if b.get("Description") == "--" else b.get("Description", ""))
         if not row.speed and b.get("Speed", "--").isdigit():
             row.speed = b["Speed"]
+    dom = parse_aoscx_transceiver(health_cmd(parser, "show interface transceiver detail"))
+    for name, readings in parse_aoscx_transceiver(health_cmd(parser, "show interface transceiver threshold-violations")).items():
+        for param, reading in readings.items():
+            _dom_merge(dom.setdefault(name, {}), param, reading)
+    attach_dom(rows, dom, lambda n: n)
     return list(rows.values()), False
 
 
@@ -3221,17 +3501,18 @@ def _collect_c1300(parser: "BaseParser", dev_type: str, model: str) -> Tuple[Lis
     errdis = {iface_key(t[0]): t[1] for t in (line.split() for line in
                                                health_cmd(parser, "show errdisable interfaces").splitlines())
               if len(t) >= 2 and is_physical(t[0])}
-    rows = []
+    rows: Dict[Tuple[str, str], IfaceRow] = {}
     for key in set(status) | set(counters) | set(errdis):
         st = status.get(key, {})
-        row = IfaceRow(iface_short(st.get("port", f"{key[0]}{key[1]}")))
+        row = rows[key] = IfaceRow(iface_short(st.get("port", f"{key[0]}{key[1]}")))
         row.ptype, row.duplex, row.speed = st.get("type", ""), st.get("duplex", ""), st.get("speed", "")
         row.status = st.get("status", "")
         if key in errdis:
             row.status, row.errdis_reason = "err-disabled", errdis[key]
         row.counters = counters.get(key, {})
-        rows.append(row)
-    return rows, False
+    attach_dom(rows, parse_c1300_transceiver(health_cmd(parser, "show fiber-ports optical-transceiver")),
+               iface_key, iface_short)
+    return list(rows.values()), False
 
 
 # ── FortiGate ──────────────────────────────────────────────────────────────
@@ -3303,10 +3584,10 @@ def _collect_fortigate(parser: "BaseParser", dev_type: str, model: str) -> Tuple
         for args, out in health_cmd_all(parser, prefix):
             if len(args) == 1:
                 nics.setdefault(args[0].lower(), parse_fgt_nic(out))
-    rows = []
+    rows: Dict[str, IfaceRow] = {}
     for key in set(phys) | set(nics):
         p, n = phys.get(key, {}), nics.get(key, {})
-        row = IfaceRow(p.get("name", key))
+        row = rows[key] = IfaceRow(p.get("name", key))
         link = n.get("link") or p.get("status", "").lower()
         row.status = ("disabled" if n.get("admin") == "down"
                       else "connected" if link == "up" else "notconnect" if link else "")
@@ -3315,8 +3596,15 @@ def _collect_fortigate(parser: "BaseParser", dev_type: str, model: str) -> Tuple
         if link == "down":                                   # 斷線時網卡回報的速度 / 雙工無意義（例：Speed 0、Half）
             row.speed, row.duplex = "", ""
         row.counters = dict(n.get("counters", {}))
-        rows.append(row)
-    return rows, False
+    dom: Dict[str, Dict[str, DomReading]] = {}
+    texts = [parser.cmd("get system interface transceiver")] + \
+        [out for _, out in health_cmd_all(parser, "get system interface transceiver")]   # 也接受單 port 指令
+    for text in texts:
+        for name, readings in parse_fgt_transceiver(text).items():
+            for param, reading in readings.items():
+                _dom_merge(dom.setdefault(name, {}), param, reading)
+    attach_dom(rows, dom, str.lower)
+    return list(rows.values()), False
 
 
 # ── AireOS WLC ─────────────────────────────────────────────────────────────
@@ -3446,7 +3734,8 @@ def device_health(parser: "BaseParser", dev_type: str) -> HealthDevice:
 
 def collect_interfaces(parser: "BaseParser", dev_type: str, model: str = "Unknown") -> HealthDevice:
     """由已完成 run_all() 的解析器取出介面資料（各平台 collector）並判斷。"""
-    dev = HealthDevice(parser.info.hostname, parser.info.oob_ip, model, dev_type, parser.source, True)
+    dev = HealthDevice(parser.info.hostname, parser.info.oob_ip, model, dev_type, parser.source, True,
+                       serials=[u.serial for u in parser.units if _norm_serial(u.serial)])
     rows, in_bytes = HEALTH_COLLECTORS[dev_type](parser, dev_type, model)
     if not rows:
         dev.note = f"Log 未收介面指令（{HEALTH_NEED_CMDS[dev_type]}）"
@@ -3531,13 +3820,20 @@ def health_items(hr: HealthResult) -> List[Dict]:
 
 
 HEALTH_SHEETS = ("摘要", "問題介面", "介面明細", "判斷規則", "平台與指令")
-HEALTH_SUMMARY_COLS = ["Hostname", "OOB IP", "Model", "類型", "結果", "嚴重", "警告", "注意", "實體介面",
-                       "已連線", "計數器清除", "最主要問題", "Source File"]
+HEALTH_SUMMARY_COLS = ["Hostname", "OOB IP", "Model", "Serial Number", "類型", "結果", "嚴重", "警告", "注意",
+                       "實體介面", "已連線", "計數器清除", "最主要問題", "Source File"]
 HEALTH_PROBLEM_COLS = ["等級", "Hostname", "介面", "Description", "狀態", "雙工", "速度", "問題", "建議",
                        "Source File"]
+# 計數器欄位也是「與上季比對」的資料來源（HEALTH_COUNTER_COLS）；欄名改了要一起改
 HEALTH_DETAIL_COLS = ["Hostname", "介面", "Description", "狀態", "VLAN", "雙工", "速度", "類型", "Input 封包",
-                      "CRC/FCS", "Input errors", "Collisions", "Late col", "Output errors", "Output drops",
-                      "Drops %", "Link 變化（參考）", "計數器清除", "判定", "問題 / 建議"]
+                      "Output 封包", "Output bytes", "CRC/FCS", "Stomped CRC", "Input errors", "Collisions",
+                      "Late col", "Output errors", "Output drops", "Drops %", "Rx 光功率 (dBm)", "Tx 光功率 (dBm)",
+                      "模組溫度 (°C)", "Link 變化（參考）", "計數器清除", "判定", "問題 / 建議"]
+HEALTH_COUNTER_COLS = {"in_pkts": "Input 封包", "out_pkts": "Output 封包", "out_bytes": "Output bytes",
+                       "crc": "CRC/FCS", "stomped": "Stomped CRC", "in_errors": "Input errors",
+                       "collisions": "Collisions", "late_col": "Late col", "out_errors": "Output errors",
+                       "out_drops": "Output drops"}
+HEALTH_DOM_COLS = {"rx": "Rx 光功率 (dBm)", "tx": "Tx 光功率 (dBm)", "temp": "模組溫度 (°C)"}
 HEALTH_RULE_COLS = ["等級", "規則", "條件", "說明", "官方文件"]
 HEALTH_PLATFORM_COLS = ["平台", "收集指令", "欄位對應 / 判斷方式", "官方文件"]
 
@@ -3550,21 +3846,20 @@ def _health_detail_rows(hr: HealthResult) -> Tuple[List[List], Dict[str, int]]:
             continue
         anchor[d.host] = len(rows) + 2
         problems = sum(1 for r in d.rows if r.level)
-        rows.append([d.host, f"▼ {len(d.rows)} 個實體介面", d.ip, d.result] + [""] * 13 +
+        rows.append([d.host, f"▼ {len(d.rows)} 個實體介面", d.ip, d.result] + [""] * (len(HEALTH_DETAIL_COLS) - 7) +
                     [d.last_clear(), "", f"問題介面 {problems}｜{d.model}｜{d.source}"])
         for r in d.rows:
-            c = r.c
-            rows.append([d.host, r.name, r.desc, r.status, r.vlan, r.duplex, r.speed, r.ptype,
-                         c("in_pkts"), max(c("crc"), 0), c("in_errors"), c("collisions"), c("late_col"),
-                         c("out_errors"), c("out_drops"),
-                         fmt_ratio(r.drop_pct) if r.drop_pct is not None else "", r.flaps or "", r.last_clear,
+            counters = [r.c(k) if r.counters else "" for k in HEALTH_COUNTER_COLS]   # 沒有計數器 → 空白（不是 0）
+            dom = [round(r.dom_value(p), 2) if r.dom_value(p) is not None else "" for p in HEALTH_DOM_COLS]
+            rows.append([d.host, r.name, r.desc, r.status, r.vlan, r.duplex, r.speed, r.ptype, *counters,
+                         fmt_ratio(r.drop_pct) if r.drop_pct is not None else "", *dom, r.flaps or "", r.last_clear,
                          LEVEL_NAME[r.level] if r.level else "",
                          "\n".join(f"{x.title} → {x.advice}" for x in r.findings)])
     return rows, anchor
 
 
 def build_health_sheets(hr: HealthResult) -> Dict[str, Sheet]:
-    summary = [[d.host, d.ip, d.model, d.dev_type, d.result,
+    summary = [[d.host, d.ip, d.model, ", ".join(d.serials), d.dev_type, d.result,
                 *([d.count(LV_CRIT), d.count(LV_WARN), d.count(LV_NOTE), len(d.rows),
                    sum(1 for r in d.rows if r.status == "connected")] if d.has_data else [""] * 5),
                 d.last_clear(), d.top_issue(), d.source]
@@ -3590,6 +3885,9 @@ def _decorate_health(hr: HealthResult):
     name_fill.update({"無介面資料": FILL_NODATA, "此平台未支援": FILL_NODATA})
     wrap = Alignment(wrap_text=True, vertical="top")
     _, anchor = _health_detail_rows(hr)
+    dom_state = {(d.host, r.name, p): _dom_rank(rd.state) for d in hr.devices for r in d.rows
+                 for p, rd in r.dom.items() if p in HEALTH_DOM_COLS and
+                 (p not in DOM_LINK_PARAMS or r.status == "connected")}
 
     def decorate(name: str, ws):
         header = [c.value for c in ws[1]]
@@ -3635,6 +3933,11 @@ def _decorate_health(hr: HealthResult):
                     ws.cell(r, col["介面"]).fill = fill(name_fill[lv])
                 if ws.cell(r, col["狀態"]).value == "err-disabled":
                     ws.cell(r, col["狀態"]).fill = fill(LEVEL_FILL[LV_CRIT])
+                key = (ws.cell(r, col["Hostname"]).value, ws.cell(r, col["介面"]).value)
+                for p, h in HEALTH_DOM_COLS.items():                     # 光模組讀值超過門檻的格子上色
+                    rank = dom_state.get((*key, p), 0)
+                    if rank:
+                        ws.cell(r, col[h]).fill = fill(LEVEL_FILL[LV_CRIT if rank == 2 else LV_WARN])
                 ws.cell(r, col["問題 / 建議"]).alignment = wrap
             ws.column_dimensions[get_column_letter(col["問題 / 建議"])].width = 80
         elif reference:
@@ -3655,6 +3958,537 @@ def write_health_excel(path: str, hr: HealthResult):
 
 def default_health_name() -> str:
     return f"介面健康檢查_{datetime.now():%m%d_%H%M}.xlsx"
+
+
+# ==============================================================================
+# 15-2. 介面健康檢查比對（V24）：上季 / 本季兩份介面健康檢查報表 → 計數器增量
+# ==============================================================================
+#
+# 計數器是「上次清除以來」的累計值，單看一份報表分不出是舊錯誤還是仍在增加，兩季相減才知道：
+#   1. 設備配對：Serial Number（同維護設備比對）→ Hostname → OOB IP
+#   2. 介面配對：同一台設備的介面名稱
+#   3. 計數器重設（重開機 / clear counters）：Input / Output 封包等計數器變少、「計數器清除」比上季短、
+#      或上季有清除時間而本季變回 never（重開機）→ 本期增量改用本季累計值，並標示「計數器已重設」
+#   4. 本期增量套用與單次檢查相同的規則（evaluate_interface）：CRC、collisions、Output drops / errors
+#   5. 每個介面歸類：持續增加 / 新出現 / 仍存在 / 未再增加 / 已改善
+# 「維護設備比對」分頁、GUI 比對模式、CLI --compare 都先用 report_kind() 判斷報表種類，自動走對應的比對。
+
+HC_ORDER = ("持續增加", "新出現", "仍存在", "未再增加", "已改善")
+HC_FILL = {"持續增加": FILL_REMOVED, "新出現": FILL_REVIEW, "仍存在": FILL_CHANGED, "未再增加": "F2F2F2",
+           "已改善": FILL_ADD, "新增設備": FILL_ADD, "移除設備": FILL_REMOVED, "新增介面": FILL_ADD,
+           "移除介面": FILL_REMOVED}
+HC_DELTA_KEYS = ("in_pkts", "out_pkts", "out_bytes", "crc", "stomped", "in_errors", "collisions", "late_col",
+                 "out_errors", "out_drops")
+HC_RESET_KEYS = ("in_pkts", "out_pkts", "out_bytes", "crc", "in_errors", "collisions", "out_errors", "out_drops")
+AGE_UNIT = {"y": 31536000, "year": 31536000, "w": 604800, "week": 604800, "d": 86400, "day": 86400,
+            "h": 3600, "hr": 3600, "hour": 3600, "m": 60, "min": 60, "s": 1, "sec": 1}
+
+
+def parse_age(text: str) -> Optional[float]:
+    """「計數器清除」→ 距今秒數：never → 無限大；1y2w / 3d04h / 00:01:02 / 2 day 11 hr 16 min（AireOS）。"""
+    t = str(text or "").strip().lower()
+    if not t:
+        return None
+    if t == "never":
+        return float("inf")
+    hms = re.fullmatch(r"(\d+):(\d{2}):(\d{2})", t)
+    if hms:
+        return int(hms.group(1)) * 3600 + int(hms.group(2)) * 60 + int(hms.group(3))
+    parts = re.findall(r"(\d+)\s*(years?|weeks?|days?|hours?|hrs?|mins?|secs?|[ywdhms])", t)
+    if not parts:
+        return None
+    unit = lambda u: u[:-1] if len(u) > 1 and u.endswith("s") else u
+    return sum(int(n) * AGE_UNIT[unit(u)] for n, u in parts)
+
+
+def _as_int(value) -> Optional[int]:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return int(value)
+    text = str(value or "").replace(",", "").strip()
+    return int(text) if text.isdigit() else None
+
+
+def _as_float(value) -> Optional[float]:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    try:
+        return float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+@dataclass
+class HealthReportDevice:
+    host: str
+    ip: str
+    model: str
+    dev_type: str
+    result: str
+    serials: List[str]
+    source: str
+    rows: Dict[str, Dict[str, object]] = field(default_factory=dict)     # 介面名稱 → 介面明細列
+
+
+@dataclass
+class HealthReport:
+    name: str
+    devices: List[HealthReportDevice]
+
+    def interfaces(self) -> int:
+        return sum(len(d.rows) for d in self.devices)
+
+
+def report_kind(path: str) -> str:
+    """maintenance（分析 Log 報表）/ health（介面健康檢查報表）/ compare（比對報表）/ unknown。"""
+    from openpyxl import load_workbook
+    try:
+        wb = load_workbook(path, read_only=True)
+    except Exception as e:
+        raise CompareError(f"{os.path.basename(path)} 無法開啟（{e}）") from e
+    try:
+        names = set(wb.sheetnames)
+    finally:
+        wb.close()
+    if {"Switch Info", "AP Info"} <= names:
+        return "maintenance"
+    if {"摘要", "介面明細"} <= names:
+        return "health"
+    if "設備總表" in names or "比對摘要" in names:
+        return "compare"
+    return "unknown"
+
+
+def load_health_report(path: str) -> HealthReport:
+    """讀取介面健康檢查報表（摘要 + 介面明細）；不是本工具產出的報表時丟出 CompareError。"""
+    from openpyxl import load_workbook
+    name = os.path.basename(path)
+    try:
+        wb = load_workbook(path, read_only=True, data_only=True)
+    except Exception as e:
+        raise CompareError(f"{name} 無法開啟（{e}）") from e
+    try:
+        if "摘要" not in wb.sheetnames or "介面明細" not in wb.sheetnames:
+            raise CompareError(f"{name} 不是本工具產出的介面健康檢查報表（找不到 摘要 / 介面明細 分頁）")
+
+        def rows_of(sheet: str) -> List[Dict[str, object]]:
+            it = wb[sheet].iter_rows(values_only=True)
+            header = [_cell_text(h) for h in next(it, ())]
+            return [dict(zip(header, row)) for row in it if any(c not in (None, "") for c in row)]
+
+        detail = rows_of("介面明細")
+        if detail and not {"Hostname", "介面", "CRC/FCS", "Input 封包"} <= set(detail[0]):
+            raise CompareError(f"{name} 的 介面明細 分頁缺少 Hostname / 介面 / CRC/FCS / Input 封包 欄位")
+        devices: Dict[str, HealthReportDevice] = {}
+        for r in rows_of("摘要"):
+            host = _cell_text(r.get("Hostname"))
+            if not host or host == "無":
+                continue
+            serials = [_norm_serial(x) for x in _cell_text(r.get("Serial Number")).split(",")]
+            devices[host] = HealthReportDevice(host, _cell_text(r.get("OOB IP")), _cell_text(r.get("Model")),
+                                               _cell_text(r.get("類型")), _cell_text(r.get("結果")),
+                                               [s for s in serials if s], _cell_text(r.get("Source File")))
+        for r in detail:
+            host, iface = _cell_text(r.get("Hostname")), _cell_text(r.get("介面"))
+            if not host or not iface or iface.startswith("▼") or host == "無":
+                continue
+            dev = devices.setdefault(host, HealthReportDevice(host, "", "", "", "", [], ""))
+            dev.rows[iface] = r
+        return HealthReport(name, list(devices.values()))
+    finally:
+        wb.close()
+
+
+@dataclass
+class IfaceDelta:
+    host: str
+    iface: str
+    category: str                    # HC_ORDER 之一；空白 = 無變化；新增介面 / 移除介面
+    level: int
+    prev: Dict[str, object]          # 上季介面明細列（新增介面為空）
+    cur: Dict[str, object]           # 本季介面明細列（移除介面為空）
+    delta: Dict[str, Optional[int]] = field(default_factory=dict)
+    reset: str = ""                  # 計數器重設原因
+    findings: List[Finding] = field(default_factory=list)
+
+    def get(self, key: str) -> str:
+        return _cell_text((self.cur or self.prev).get(key))
+
+    def issue(self) -> str:
+        """一行說明：持續增加 → 增量判定；新出現 / 仍存在 → 狀態類問題；未再增加 → 本季問題；已改善 → 上季問題。"""
+        if self.findings:
+            return "；".join(f.title for f in self.findings)
+        if self.category == "已改善":
+            return "上季：" + "；".join(_titles(self.prev))
+        titles = _titles(self.cur)
+        state = [t for t in titles if t.startswith(STATE_TITLES)]
+        return "；".join(state if self.category in ("新出現", "仍存在") and state else titles)
+
+
+@dataclass
+class DeviceDelta:
+    host: str
+    ip: str
+    model: str
+    match: str                       # Serial Number / Hostname / OOB IP / 新增設備 / 移除設備
+    prev: Optional[HealthReportDevice]
+    cur: Optional[HealthReportDevice]
+    ifaces: List[IfaceDelta] = field(default_factory=list)
+
+    def count(self, category: str) -> int:
+        return sum(1 for i in self.ifaces if i.category == category)
+
+    def resets(self) -> int:
+        return sum(1 for i in self.ifaces if i.reset)
+
+    def top(self) -> str:
+        for cat in HC_ORDER[:3]:
+            hits = sorted((i for i in self.ifaces if i.category == cat), key=lambda i: -i.level)
+            if hits:
+                return f"{cat}：{hits[0].iface} {hits[0].issue()}"
+        return ""
+
+
+@dataclass
+class HealthCompareResult:
+    old: HealthReport
+    new: HealthReport
+    devices: List[DeviceDelta]
+
+    def ifaces(self) -> List[IfaceDelta]:
+        return [i for d in self.devices for i in d.ifaces]
+
+    def counts(self) -> List[Tuple[str, int, str]]:
+        cats = Counter(i.category for i in self.ifaces())
+        out = [(c, cats.get(c, 0), "個介面") for c in HC_ORDER]
+        out.append(("計數器重設", sum(d.resets() for d in self.devices), "個介面"))
+        out += [(m, sum(1 for d in self.devices if d.match == m), "台") for m in ("新增設備", "移除設備")]
+        return out
+
+
+def _match_devices(old: HealthReport, new: HealthReport) -> List[DeviceDelta]:
+    by_sn = {s: d for d in old.devices for s in d.serials}
+    by_host = {d.host.lower(): d for d in old.devices}
+    by_ip = {d.ip: d for d in old.devices if d.ip not in ("", "N/A")}
+    used, out = set(), []
+    for cur in new.devices:
+        prev, how = None, ""
+        for sn in cur.serials:
+            if sn in by_sn and id(by_sn[sn]) not in used:
+                prev, how = by_sn[sn], "Serial Number"
+                break
+        if prev is None and cur.host.lower() in by_host and id(by_host[cur.host.lower()]) not in used:
+            prev, how = by_host[cur.host.lower()], "Hostname"
+        if prev is None and cur.ip in by_ip and id(by_ip[cur.ip]) not in used:
+            prev, how = by_ip[cur.ip], "OOB IP"
+        if prev is not None:
+            used.add(id(prev))
+            if prev.host != cur.host:
+                how += f"（上季 Hostname：{prev.host}）"
+        out.append(DeviceDelta(cur.host, cur.ip, cur.model, how or "新增設備", prev, cur))
+    out += [DeviceDelta(d.host, d.ip, d.model, "移除設備", d, None) for d in old.devices if id(d) not in used]
+    return out
+
+
+# 狀態類問題（不是計數器累計，兩季相減沒有意義）的判定標題開頭
+STATE_TITLES = ("err-disabled", "半雙工連線", "光模組", "Log 內曾 err-disabled")
+
+
+def _titles(row: Dict[str, object]) -> List[str]:
+    """介面明細「問題 / 建議」欄（每行「標題 → 建議」）→ 標題清單。"""
+    return [line.split(" → ")[0].strip() for line in _cell_text(row.get("問題 / 建議")).split("\n") if line.strip()]
+
+
+def _state_issue(row: Dict[str, object]) -> bool:
+    return any(t.startswith(STATE_TITLES) for t in _titles(row))
+
+
+def _reset_reason(prev: Dict[str, object], cur: Dict[str, object]) -> str:
+    p_age, c_age = parse_age(prev.get("計數器清除")), parse_age(cur.get("計數器清除"))
+    if p_age is not None and c_age is not None:
+        if p_age != float("inf") and c_age == float("inf"):
+            return "計數器清除時間變回 never（重開機）"
+        if c_age < p_age:
+            return f"計數器清除時間比上季短（上季 {_cell_text(prev.get('計數器清除'))}、本季 {_cell_text(cur.get('計數器清除'))}）"
+    for key in HC_RESET_KEYS:
+        col = HEALTH_COUNTER_COLS[key]
+        p, c = _as_int(prev.get(col)), _as_int(cur.get(col))
+        if p is not None and c is not None and c < p:
+            return f"{col} 比上季少（{p:,} → {c:,}）"
+    return ""
+
+
+def _compare_iface(host: str, iface: str, prev: Dict[str, object], cur: Dict[str, object],
+                   drops_in_bytes: bool) -> IfaceDelta:
+    item = IfaceDelta(host, iface, "", LV_OK, prev, cur)
+    item.reset = _reset_reason(prev, cur)
+    counters: Dict[str, int] = {}
+    for key in HC_DELTA_KEYS:
+        col = HEALTH_COUNTER_COLS[key]
+        p, c = _as_int(prev.get(col)), _as_int(cur.get(col))
+        if c is None or (p is None and not item.reset):         # 任一季沒有這個計數器 → 無法算增量
+            continue
+        d = c if item.reset else c - p
+        item.delta[key] = d
+        counters[key] = max(d, 0)
+    if counters:                                             # 本期增量套用相同規則（不含狀態類規則）
+        probe = IfaceRow(iface, duplex=_cell_text(cur.get("雙工")), counters=counters)
+        evaluate_interface(probe, drops_in_bytes=drops_in_bytes)
+        item.findings = [Finding(f.level, f"本期 {f.title}", f.advice) for f in probe.findings]
+        drops, base = counters.get("out_drops", 0), counters.get("out_bytes" if drops_in_bytes else "out_pkts", 0)
+        if drops and not base:
+            item.findings.append(Finding(LV_NOTE, f"本期 Output drops {drops:,}（報表沒有輸出量，無法算比例）",
+                                         "多為超額訂閱或 micro-burst，檢查流量與佇列 buffer"))
+    cur_level = next((k for k, v in LEVEL_NAME.items() if v == _cell_text(cur.get("判定"))), LV_OK)
+    if item.findings:
+        item.category, item.level = "持續增加", max(f.level for f in item.findings)
+    elif _state_issue(cur):
+        item.category, item.level = ("仍存在" if _state_issue(prev) else "新出現"), cur_level
+    elif cur_level:
+        item.category = "未再增加"
+    elif _cell_text(prev.get("判定")):
+        item.category = "已改善"
+    return item
+
+
+def compare_health_reports(old_path: str, new_path: str) -> HealthCompareResult:
+    """上季 / 本季介面健康檢查報表比對；不是本工具產出的報表或無法讀取時丟出 CompareError。"""
+    old, new = load_health_report(old_path), load_health_report(new_path)
+    devices = _match_devices(old, new)
+    for d in devices:
+        if d.prev is None or d.cur is None:
+            continue
+        in_bytes = d.cur.dev_type == "Switch" and d.cur.model.upper().startswith("C9")
+        for iface in sorted(set(d.prev.rows) | set(d.cur.rows), key=natural_key):
+            p, c = d.prev.rows.get(iface), d.cur.rows.get(iface)
+            if p is None or c is None:
+                d.ifaces.append(IfaceDelta(d.host, iface, "新增介面" if p is None else "移除介面", LV_OK,
+                                           p or {}, c or {}))
+            else:
+                d.ifaces.append(_compare_iface(d.host, iface, p, c, in_bytes))
+    rank = {m: i for i, m in enumerate(("新增設備", "移除設備"))}
+    # 有「持續增加」的設備排最前面（最需要處理），其次「新出現」，再依等級、IP；新增 / 移除設備放最後
+    devices.sort(key=lambda d: (d.match in rank, rank.get(d.match, 0), -min(d.count("持續增加"), 1),
+                                -min(d.count("新出現"), 1),
+                                -max((i.level for i in d.ifaces if i.category in HC_ORDER[:3]), default=-1),
+                                ip_sort_key(d.ip), d.host))
+    return HealthCompareResult(old, new, devices)
+
+
+def health_compare_items(result: HealthCompareResult) -> List[Tuple[str, str, str]]:
+    """（類別, 名稱, 說明）：持續增加 → 新出現 → 仍存在 → 已改善 → 未再增加，再列新增 / 移除設備。"""
+    rows = sorted((i for i in result.ifaces() if i.category in HC_ORDER),
+                  key=lambda i: (HC_ORDER.index(i.category) if i.category != "未再增加" else 9, -i.level))
+    items = [(i.category, f"{i.host} {i.iface}", i.issue() + (f"（計數器已重設：{i.reset}）" if i.reset else ""))
+             for i in rows]
+    items += [(d.match, d.host, f"{d.model}｜{d.ip}") for d in result.devices if d.match in ("新增設備", "移除設備")]
+    return items
+
+
+def health_compare_log_lines(result: HealthCompareResult) -> List[str]:
+    side = lambda r: f"{r.name}（{len(r.devices)} 台設備、{r.interfaces()} 個介面）"
+    lines = [f"[比對] 上季：{side(result.old)}", f"[比對] 本季：{side(result.new)}"]
+    lines += [f"[{cat}] {name}｜{desc}" for cat, name, desc in health_compare_items(result)]
+    lines.append("｜".join(f"{n} {c} {u.replace('個介面', '')}".strip() for n, c, u in result.counts()))
+    return lines
+
+
+HC_SUMMARY_COLS = ["Hostname", "OOB IP", "Model", "配對方式", "上季結果", "本季結果", "持續增加", "新出現", "仍存在",
+                   "未再增加", "已改善", "計數器重設", "最主要變化", "上季 Source File", "本季 Source File"]
+HC_GROW_COLS = ["等級", "Hostname", "介面", "Description", "狀態", "雙工", "本期 Input 封包", "本期 CRC/FCS",
+                "CRC 上季 → 本季", "本期 Collisions", "本期 Output drops", "本期 Output errors", "計數器重設",
+                "說明", "建議"]
+HC_STATE_COLS = ["變化", "等級", "Hostname", "介面", "Description", "上季狀態", "本季狀態", "上季判定", "本季判定",
+                 "上季問題", "本季問題"]
+HC_DETAIL_COLS = ["Hostname", "介面", "變化", "本季狀態", "上季狀態", "Input 封包 上季", "Input 封包 本季",
+                  "Input 封包 本期", "CRC 上季", "CRC 本季", "CRC 本期", "Collisions 本期", "Output drops 本期",
+                  "Output errors 本期", "Rx 上季 (dBm)", "Rx 本季 (dBm)", "Rx 變化 (dB)", "計數器重設"]
+HC_NOTES = [
+    ["比對來源", ""],
+    ["上季報表", ""],
+    ["本季報表", ""],
+    ["設備配對", "依序以 Serial Number、Hostname、OOB IP 配對（同維護設備比對）；配不到的為新增 / 移除設備"],
+    ["本期增量", "本季累計值 − 上季累計值；套用與介面健康檢查相同的判斷規則（CRC、collisions、Output drops / errors）"],
+    ["計數器重設", "Input / Output 封包等計數器比上季少、「計數器清除」時間比上季短、或從有清除時間變回 never（重開機）"
+                  " → 本期增量改用本季累計值"],
+    ["持續增加", "本期增量符合判斷規則 → 錯誤仍在發生，優先處理"],
+    ["新出現", "狀態類問題（err-disabled、已連線半雙工、光模組、曾 err-disabled）上季沒有、本季有"],
+    ["仍存在", "狀態類問題兩季都有"],
+    ["未再增加", "本季累計值有錯誤，但本期沒有增加（舊錯誤）→ 可 clear counters 後下季再看"],
+    ["已改善", "上季有判定、本季沒有"],
+    ["光模組 Rx 變化", "只列兩季差值供參考，不判定；判定以模組自帶門檻為準（見介面健康檢查報表）"],
+    ["版本", f"Network Analysis Tool {APP_VERSION}"],
+]
+
+
+def build_health_compare_sheets(result: HealthCompareResult) -> Dict[str, Sheet]:
+    cell = lambda row, col: _cell_text(row.get(col)) if row else ""
+    summary = []
+    for d in result.devices:
+        summary.append([d.host, d.ip, d.model, d.match, d.prev.result if d.prev else "", d.cur.result if d.cur else "",
+                        *[d.count(c) if d.prev and d.cur else "" for c in HC_ORDER],
+                        d.resets() if d.prev and d.cur else "", d.top(),
+                        d.prev.source if d.prev else "", d.cur.source if d.cur else ""])
+    grow = []
+    for i in sorted((i for i in result.ifaces() if i.category == "持續增加"), key=lambda i: (-i.level, i.host)):
+        dv = lambda k: i.delta.get(k)
+        crc = f"{cell(i.prev, 'CRC/FCS') or 0} → {cell(i.cur, 'CRC/FCS') or 0}"
+        grow.append([LEVEL_NAME[i.level], i.host, i.iface, i.get("Description"), i.get("狀態"), i.get("雙工"),
+                     dv("in_pkts"), dv("crc"), crc, dv("collisions"), dv("out_drops"), dv("out_errors"), i.reset,
+                     "\n".join(f.title for f in i.findings), "\n".join(dict.fromkeys(f.advice for f in i.findings))])
+    order = {c: n for n, c in enumerate(("新出現", "仍存在", "已改善", "未再增加"))}
+    state = [[i.category, LEVEL_NAME[i.level] if i.level else "", i.host, i.iface, i.get("Description"),
+              cell(i.prev, "狀態"), cell(i.cur, "狀態"), cell(i.prev, "判定"), cell(i.cur, "判定"),
+              cell(i.prev, "問題 / 建議").split(" → ")[0], cell(i.cur, "問題 / 建議").split(" → ")[0]]
+             for i in sorted((i for i in result.ifaces() if i.category in order),
+                             key=lambda i: (order[i.category], -i.level, i.host))]
+    detail = []
+    for i in result.ifaces():
+        rx_p, rx_c = _as_float(i.prev.get(HEALTH_DOM_COLS["rx"])), _as_float(i.cur.get(HEALTH_DOM_COLS["rx"]))
+        detail.append([i.host, i.iface, i.category, cell(i.cur, "狀態"), cell(i.prev, "狀態"),
+                       _as_int(i.prev.get("Input 封包")), _as_int(i.cur.get("Input 封包")), i.delta.get("in_pkts"),
+                       _as_int(i.prev.get("CRC/FCS")), _as_int(i.cur.get("CRC/FCS")), i.delta.get("crc"),
+                       i.delta.get("collisions"), i.delta.get("out_drops"), i.delta.get("out_errors"),
+                       rx_p, rx_c, round(rx_c - rx_p, 2) if rx_p is not None and rx_c is not None else None, i.reset])
+    notes = [list(r) for r in HC_NOTES]
+    side = lambda r: f"{r.name}（{len(r.devices)} 台設備、{r.interfaces()} 個介面）"
+    notes[1][1], notes[2][1] = side(result.old), side(result.new)
+    notes[0][1] = f"比對時間 {datetime.now():%Y-%m-%d %H:%M}"
+    none = lambda cols: [["無"] + [""] * (len(cols) - 1)]
+    fix = lambda rows: [[("" if v is None else v) for v in r] for r in rows]
+    return {
+        "比對摘要": (HC_SUMMARY_COLS, fix(summary) or none(HC_SUMMARY_COLS)),
+        "持續增加": (HC_GROW_COLS, fix(grow) or none(HC_GROW_COLS)),
+        "狀態變化": (HC_STATE_COLS, fix(state) or none(HC_STATE_COLS)),
+        "介面比對明細": (HC_DETAIL_COLS, fix(detail) or none(HC_DETAIL_COLS)),
+        "比對說明": (["項目", "說明"], notes),
+    }
+
+
+def _decorate_health_compare(result: HealthCompareResult):
+    fill = lambda hex_: PatternFill("solid", fgColor=hex_)
+    name_fill = {v: LEVEL_FILL[k] for k, v in LEVEL_NAME.items() if k}
+    name_fill.update({"無介面資料": FILL_NODATA, "此平台未支援": FILL_NODATA})
+    wrap = Alignment(wrap_text=True, vertical="top")
+
+    def decorate(name: str, ws):
+        header = [c.value for c in ws[1]]
+        col = {h: i + 1 for i, h in enumerate(header)}
+        ws.freeze_panes = "A2" if name == "比對說明" else "C2"
+        if name != "比對說明" and ws.max_row > 1:
+            ws.auto_filter.ref = f"A1:{get_column_letter(len(header))}{ws.max_row}"
+        for r in range(2, ws.max_row + 1):
+            if name == "比對摘要":
+                match = ws.cell(r, col["配對方式"]).value
+                if match in HC_FILL:                                  # 新增 / 移除設備：整列上色
+                    for c in ws[r]:
+                        c.fill = fill(HC_FILL[match])
+                    continue
+                for h in ("上季結果", "本季結果"):
+                    if ws.cell(r, col[h]).value in name_fill:
+                        ws.cell(r, col[h]).fill = fill(name_fill[ws.cell(r, col[h]).value])
+                for h in HC_ORDER + ("計數器重設",):
+                    c = ws.cell(r, col[h])
+                    if isinstance(c.value, int) and c.value and h in HC_FILL:
+                        c.fill = fill(HC_FILL[h])
+            elif name == "持續增加":
+                lv = ws.cell(r, col["等級"])
+                if lv.value in name_fill:
+                    lv.fill = fill(name_fill[lv.value])
+                for h in ("說明", "建議"):
+                    ws.cell(r, col[h]).alignment = wrap
+            elif name == "狀態變化":
+                c = ws.cell(r, col["變化"])
+                if c.value in HC_FILL:
+                    c.fill = fill(HC_FILL[c.value])
+                for h in ("上季判定", "本季判定"):
+                    if ws.cell(r, col[h]).value in name_fill:
+                        ws.cell(r, col[h]).fill = fill(name_fill[ws.cell(r, col[h]).value])
+                for h in ("上季問題", "本季問題"):
+                    ws.cell(r, col[h]).alignment = wrap
+            elif name == "介面比對明細":
+                c = ws.cell(r, col["變化"])
+                if c.value in HC_FILL:
+                    c.fill = fill(HC_FILL[c.value])
+                for h in ("CRC 本期", "Collisions 本期", "Output drops 本期", "Output errors 本期"):
+                    v = ws.cell(r, col[h])
+                    if isinstance(v.value, int) and v.value > 0:
+                        v.fill = fill(FILL_CHANGED)
+                if ws.cell(r, col["計數器重設"]).value:
+                    ws.cell(r, col["計數器重設"]).fill = fill(FILL_REVIEW)
+            elif name == "比對說明":
+                ws.cell(r, 2).alignment = wrap
+        if name == "比對說明":
+            ws.column_dimensions["B"].width = 100
+        elif name in ("持續增加", "狀態變化"):
+            for h in ("說明", "建議", "上季問題", "本季問題"):
+                if h in col:
+                    ws.column_dimensions[get_column_letter(col[h])].width = 55
+    return decorate
+
+
+def write_health_compare_excel(path: str, result: HealthCompareResult):
+    write_workbook(path, build_health_compare_sheets(result), decorate=_decorate_health_compare(result))
+
+
+def default_health_compare_name(old_path: str, new_path: str) -> str:
+    stem = lambda p: os.path.splitext(os.path.basename(p))[0]
+    return f"介面健康比對_{stem(old_path)}_vs_{stem(new_path)}.xlsx"
+
+
+# ── 比對入口：自動判斷報表種類（維護報表 / 介面健康檢查報表）───────────────────
+
+@dataclass
+class AnyCompare:
+    """GUI / CLI / 網頁版共用的比對結果包裝：kind = maintenance / health。"""
+    kind: str
+    result: object
+    old_path: str
+    new_path: str
+
+    def write(self, path: str):
+        (write_compare_excel if self.kind == "maintenance" else write_health_compare_excel)(path, self.result)
+
+    def default_name(self) -> str:
+        fn = default_compare_name if self.kind == "maintenance" else default_health_compare_name
+        return fn(self.old_path, self.new_path)
+
+    def log_lines(self) -> List[str]:
+        return (compare_log_lines if self.kind == "maintenance" else health_compare_log_lines)(self.result)
+
+    def items(self) -> List[Tuple[str, str, str]]:
+        return (compare_items if self.kind == "maintenance" else health_compare_items)(self.result)
+
+    def counts(self) -> List[Tuple[str, int, str]]:
+        if self.kind == "health":
+            return self.result.counts()
+        unit = lambda n: "支" if "AP" in n else "筆" if n == "需人工確認" else "台"
+        return [(n, c, unit(n)) for n, c in self.result.counts().items()]
+
+    def summary(self) -> str:
+        r = self.result
+        if self.kind == "health":
+            return (f"介面健康比對完成：上季 {len(r.old.devices)} 台 / {r.old.interfaces()} 個介面 → "
+                    f"本季 {len(r.new.devices)} 台 / {r.new.interfaces()} 個介面")
+        return (f"比對完成：上季 {len(r.old.devices)} 台設備 / {len(r.old.aps)} 支 AP → "
+                f"本季 {len(r.new.devices)} 台設備 / {len(r.new.aps)} 支 AP")
+
+
+REPORT_KIND_NAME = {"maintenance": "維護報表（分析 Log）", "health": "介面健康檢查報表", "compare": "比對報表",
+                    "unknown": "非本工具報表"}
+
+
+def compare_any(old_path: str, new_path: str) -> AnyCompare:
+    """依報表種類自動比對：兩份都是維護報表 → 維護設備比對；兩份都是介面健康檢查報表 → 介面健康比對。"""
+    kinds = [report_kind(p) for p in (old_path, new_path)]
+    for path, kind in zip((old_path, new_path), kinds):
+        if kind in ("compare", "unknown"):
+            raise CompareError(f"{os.path.basename(path)} 是{REPORT_KIND_NAME[kind]}，請放「分析 Log」或"
+                               "「介面健康檢查」產出的報表")
+    if kinds[0] != kinds[1]:
+        raise CompareError(f"兩份報表種類不同：上季是{REPORT_KIND_NAME[kinds[0]]}、本季是{REPORT_KIND_NAME[kinds[1]]}")
+    if kinds[0] == "health":
+        return AnyCompare("health", compare_health_reports(old_path, new_path), old_path, new_path)
+    return AnyCompare("maintenance", compare_reports(old_path, new_path), old_path, new_path)
 
 
 # ==============================================================================
@@ -3787,12 +4621,13 @@ class CiscoParserApp:
         self.btn_folder.pack()
 
         # 維護設備比對：上季 / 本季報表（切換到比對模式時取代資料夾列）
+        # 維護報表或介面健康檢查報表皆可，依報表內容自動判斷比對方式（compare_any）
         self.compare_frame = tk.Frame(self.root, pady=4)
         self.compare_rows = [
             self._make_path_row(self.compare_frame, "上季報表", self.old_report,
-                                lambda: self.select_report(self.old_report, "選擇上季維護報表")),
+                                lambda: self.select_report(self.old_report, "選擇上季報表（維護報表或介面健康檢查報表）")),
             self._make_path_row(self.compare_frame, "本季報表", self.new_report,
-                                lambda: self.select_report(self.new_report, "選擇本季維護報表")),
+                                lambda: self.select_report(self.new_report, "選擇本季報表（維護報表或介面健康檢查報表）")),
         ]
 
         # 佈局順序：先把固定高度元件鎖在底部，Log 文字框最後 pack 取剩餘空間
@@ -4092,7 +4927,7 @@ class CiscoParserApp:
     def start_compare(self):
         old, new = self.old_report.get(), self.new_report.get()
         if not old or not new:
-            messagebox.showwarning("警告", "請選擇上季與本季的維護報表")
+            messagebox.showwarning("警告", "請選擇上季與本季的報表（維護報表或介面健康檢查報表）")
             return
         if os.path.abspath(old) == os.path.abspath(new):
             messagebox.showwarning("警告", "上季與本季選到同一份報表")
@@ -4105,9 +4940,9 @@ class CiscoParserApp:
         """背景執行緒：讀取兩份報表並比對（不碰任何 Tk 物件）。"""
         t0 = time.perf_counter()
         try:
-            self.compare_result = compare_reports(old, new)
+            self.compare_result = compare_any(old, new)
             self._ui_queue.put(("progress", 100))
-            for line in compare_log_lines(self.compare_result):
+            for line in self.compare_result.log_lines():
                 self.log(line)
             self.log(f"比對完成，耗時 {time.perf_counter() - t0:.2f} 秒")
             self._ui_queue.put(("compared", None))
@@ -4122,8 +4957,8 @@ class CiscoParserApp:
             messagebox.showerror("錯誤", f"比對失敗：{error}")
             self._set_run_btn_state(True)
             return
-        old, new = self.old_report.get(), self.new_report.get()
-        path = filedialog.asksaveasfilename(initialfile=default_compare_name(old, new),
+        new = self.new_report.get()
+        path = filedialog.asksaveasfilename(initialfile=self.compare_result.default_name(),
                                             initialdir=os.path.dirname(new), defaultextension=".xlsx",
                                             filetypes=[("Excel", "*.xlsx")])
         if not path:
@@ -4133,7 +4968,7 @@ class CiscoParserApp:
 
         def _save():
             try:
-                write_compare_excel(path, result)
+                result.write(path)
                 self.log(f"已儲存：{path}")
                 self._ui_queue.put(("saved", None))
             except Exception as e:
@@ -4154,15 +4989,14 @@ class CiscoParserApp:
 # ==============================================================================
 
 def run_compare_cli(old_path: str, new_path: str, out: Optional[str] = None) -> str:
-    """CLI 維護設備比對：印出摘要並輸出比對報表，回傳輸出路徑。"""
+    """CLI 比對（維護報表 / 介面健康檢查報表自動判斷）：印出摘要並輸出比對報表，回傳輸出路徑。"""
     try:
-        result = compare_reports(old_path, new_path)
+        result = compare_any(old_path, new_path)
     except CompareError as e:
         sys.exit(f"[ERR] {e}")
-    out = out or os.path.join(os.path.dirname(os.path.abspath(new_path)),
-                              default_compare_name(old_path, new_path))
-    write_compare_excel(out, result)
-    print("\n".join(compare_log_lines(result)))
+    out = out or os.path.join(os.path.dirname(os.path.abspath(new_path)), result.default_name())
+    result.write(out)
+    print("\n".join(result.log_lines()))
     print(f"已輸出：{out}")
     return out
 
@@ -4176,7 +5010,7 @@ def main(argv: Optional[List[str]] = None):
     ap.add_argument("folder", nargs="?", help="Log 資料夾（省略則開啟 GUI）")
     ap.add_argument("-o", "--output", help="輸出 Excel 路徑（預設存在 Log 資料夾內）")
     ap.add_argument("--compare", nargs=2, metavar=("上季.xlsx", "本季.xlsx"),
-                    help="維護設備比對：比較兩份本工具產出的維護報表")
+                    help="比對兩份本工具產出的報表：維護報表 → 維護設備比對；介面健康檢查報表 → 計數器增量比對")
     ap.add_argument("--compare-with", metavar="上季.xlsx",
                     help="分析 Log 資料夾後，再與這份上季報表比對")
     ap.add_argument("--health", action="store_true",

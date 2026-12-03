@@ -381,6 +381,43 @@ Port           Native  Mode   Type           Enabled Status  Reason             
 1/1/8          10      access 1GbT           yes     down    Waiting for link        --      --
 
 *********************************
+Command : show interface transceiver detail
+*********************************
+Transceiver in 1/1/1
+   Interface Name     : 1/1/1
+   Type               : SFP+SR
+   Connector Type     : LC
+   Wavelength         : 850nm
+   Diagnostic Support : DOM
+   Status
+      Temperature     : 41.20C
+      Voltage         : 3.31V
+      Tx Bias         : 7.90mA
+      Rx Power        : 0.09mW, -10.46dBm
+      Tx Power        : 0.56mW, -2.49dBm
+
+      Recent Alarms   :
+          Rx power low warning
+
+      Recent Errors   :
+
+Transceiver in 1/1/2
+   Interface Name     : 1/1/2
+   Type               : SFP+SR
+   Status
+      Temperature     : 39.00C
+      Voltage         : 3.30V
+      Tx Bias         : 7.80mA
+      Rx Power        : 0.00mW, -inf
+      Tx Power        : 0.56mW, -2.51dBm
+
+      Recent Alarms   :
+          Rx power low alarm
+
+      Recent Errors   :
+          Rx loss of signal
+
+*********************************
 Command : show running-config
 *********************************
 hostname CX-ACC-IF

@@ -578,6 +578,7 @@ Gi1/0/6      TO-IPCAM-B1        connected    20         a-full a-1000 10/100/100
 Gi1/0/7                         notconnect   1            auto   auto 10/100/1000BaseTX
 Gi1/0/8      UNUSED             disabled     1            auto   auto 10/100/1000BaseTX
 Te1/1/1      UPLINK-CORE        connected    trunk        full    10G SFP-10GBase-SR
+Gi1/1/4                         notconnect   1            auto   auto SFP-10GBase-SR
 Gi2/0/1      TO-SERVER-9        connected    30         a-full a-1000 10/100/1000BaseTX
 Gi2/0/2      TO-POS-01          connected    40         a-full a-1000 10/100/1000BaseTX
 Gi2/0/3      TO-STORAGE         connected    30         a-full a-1000 10/100/1000BaseTX
@@ -599,5 +600,34 @@ ACC-STK-IF#show interfaces status err-disabled
 
 Port         Name               Status       Reason               Err-disabled Vlans
 Gi1/0/4      MEETING-ROOM       err-disabled bpduguard
+
+ACC-STK-IF#show interfaces transceiver detail
+mA: milliamperes, dBm: decibels (milliwatts), NA or N/A: not applicable.
+++ : high alarm, +  : high warning, -  : low warning, -- : low alarm.
+A2D readouts (if they differ), are reported in parentheses.
+The threshold values are calibrated.
+
+                              High Alarm  High Warn  Low Warn   Low Alarm
+           Temperature        Threshold   Threshold  Threshold  Threshold
+Port       (Celsius)          (Celsius)   (Celsius)  (Celsius)  (Celsius)
+---------  -----------------  ----------  ---------  ---------  ---------
+Te1/1/1      33.4               75.0        70.0        0.0       -5.0
+Gi1/1/4      31.0               75.0        70.0        0.0       -5.0
+
+                              High Alarm  High Warn  Low Warn   Low Alarm
+           Optical            Threshold   Threshold  Threshold  Threshold
+           Transmit Power     Threshold   Threshold  Threshold  Threshold
+Port       (dBm)              (dBm)       (dBm)      (dBm)      (dBm)
+---------  -----------------  ----------  ---------  ---------  ---------
+Te1/1/1      -2.4                2.0        -1.0      -7.3      -11.3
+Gi1/1/4      -2.6                2.0        -1.0      -7.3      -11.3
+
+                              High Alarm  High Warn  Low Warn   Low Alarm
+           Optical            Threshold   Threshold  Threshold  Threshold
+           Receive Power      Threshold   Threshold  Threshold  Threshold
+Port       (dBm)              (dBm)       (dBm)      (dBm)      (dBm)
+---------  -----------------  ----------  ---------  ---------  ---------
+Te1/1/1     -10.9 -              2.0        -1.0      -9.9      -13.9
+Gi1/1/4     -40.0 --             2.0        -1.0      -9.9      -13.9
 
 ACC-STK-IF#exit

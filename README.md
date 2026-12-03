@@ -4,7 +4,7 @@
 
 ![Python](https://img.shields.io/badge/Python-3.8%2B-blue?logo=python)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Web-lightgrey)
-![Version](https://img.shields.io/badge/Version-V24-green)
+![Version](https://img.shields.io/badge/Version-V25-green)
 
 ---
 
@@ -100,7 +100,7 @@ python Cisco_Log_Analysis.py <Log資料夾> --health -o 介面健康檢查.xlsx
 
 👉 **https://tingchen0329.github.io/Log_Analysis_Tool/**
 
-1. 開啟網頁，等右上角顯示「就緒（V24）」。
+1. 開啟網頁，等右上角顯示「就緒（V25）」。
 2. 把 Log 資料夾或檔案拖曳到網頁（或按「選擇資料夾」「選擇檔案」，會一併讀取子資料夾）。
 3. 按「開始分析」→「下載 Excel 報表」。
 
@@ -220,11 +220,11 @@ python -m http.server -d _site 8000            # 開啟 http://localhost:8000/
 
 | 平台 | 指令 | 依據的官方輸出格式 |
 |---|---|---|
-| Cisco IOS / IOS-XE / C9800 | `show interfaces`、`show interfaces status`、`show interfaces counters errors`（err-disabled 原因：`show interfaces status err-disabled` / `show errdisable recovery` / Log） | [12027](https://www.cisco.com/c/en/us/support/docs/switches/catalyst-6500-series-switches/12027-53.html) |
-| Cisco NX-OS | `show interface`、`show interface status` | [216239](https://www.cisco.com/c/en/us/support/docs/switches/nexus-9000-series-switches/216239-nexus-9000-cloud-scale-asic-crc-identifi.html) |
-| Aruba AOS-CX | `show interface`（Statistics 表格；10.0x 舊版 Rx / Tx 格式也支援）、`show interface brief` | [AOS-CX show interface](https://arubanetworking.hpe.com/techdocs/AOS-CX/10.14/HTML/fundamentals_6300-6400/Content/Chp_IfaceCfg/Iface_cmds/sho-int-10.htm) |
-| Cisco C1300 | `show interfaces status`、`show interfaces counters detailed`（或逐 port `show interfaces counters gi1/0/1`）、`show errdisable interfaces` | [C1300 CLI Guide](https://www.cisco.com/c/en/us/td/docs/switches/campus-lan-switches-access/Catalyst-1200-and-1300-Switches/cli/C1300-cli/ethernet-configuration-commands.html) |
-| FortiGate | `get system interface physical`、每個 port 各一次 `diagnose hardware deviceinfo nic <port>` | [Fortinet 306050](https://docs.fortinet.com/document/fortigate/7.4.3/administration-guide/306050) |
+| Cisco IOS / IOS-XE / C9800 | `show interfaces`、`show interfaces status`、`show interfaces counters errors`（err-disabled 原因：`show interfaces status err-disabled` / `show errdisable recovery` / Log）；光模組 `show interfaces transceiver detail` | [12027](https://www.cisco.com/c/en/us/support/docs/switches/catalyst-6500-series-switches/12027-53.html)、[226619](https://www.cisco.com/c/en/us/support/docs/ios-nx-os-software/ios-xe-17/226619-troubleshoot-transceivers-in-cisco-ios.html) |
+| Cisco NX-OS | `show interface`、`show interface status`；光模組 `show interface transceiver details` | [216239](https://www.cisco.com/c/en/us/support/docs/switches/nexus-9000-series-switches/216239-nexus-9000-cloud-scale-asic-crc-identifi.html) |
+| Aruba AOS-CX | `show interface`（Statistics 表格；10.0x 舊版 Rx / Tx 格式也支援）、`show interface brief`；光模組 `show interface transceiver detail` | [AOS-CX show interface](https://arubanetworking.hpe.com/techdocs/AOS-CX/10.14/HTML/fundamentals_6300-6400/Content/Chp_IfaceCfg/Iface_cmds/sho-int-10.htm)、[show interface transceiver](https://arubanetworking.hpe.com/techdocs/AOS-CX/10.14/HTML/fundamentals_6200/Content/Chp_IfaceCfg/Iface_cmds/sho-int-tra-10.htm) |
+| Cisco C1300 | `show interfaces status`、`show interfaces counters detailed`（或逐 port `show interfaces counters gi1/0/1`）、`show errdisable interfaces`；光模組 `show fiber-ports optical-transceiver` | [C1300 CLI Guide](https://www.cisco.com/c/en/us/td/docs/switches/campus-lan-switches-access/Catalyst-1200-and-1300-Switches/cli/C1300-cli/ethernet-configuration-commands.html)、[PHY Diagnostics](https://www.cisco.com/c/en/us/td/docs/switches/campus-lan-switches-access/Catalyst-1200-and-1300-Switches/cli/C1300-cli/phy-diagnostics-commands.html) |
+| FortiGate | `get system interface physical`、每個 port 各一次 `diagnose hardware deviceinfo nic <port>`；光模組 `get system interface transceiver` | [Fortinet 306050](https://docs.fortinet.com/document/fortigate/7.4.3/administration-guide/306050)、[Physical interface](https://docs.fortinet.com/document/fortigate/7.6.1/administration-guide/620045) |
 | AireOS WLC | `show port summary`、每個 port 各一次 `show stats port summary <port>` 與 `show stats port detailed <port>` | [WLC Command Reference](https://www3-realm.cisco.com/en/US/docs/wireless/controller/7.5/command/reference/cr75_chapter_011.html) |
 
 - Log 沒有收介面指令的設備標示「無介面資料」；只有狀態（例：AOS-CX show tech 只有 `show interface brief`、AireOS show tech-support 只有 `Show port summary`）會判斷 err-disabled / 半雙工，並註明「只有介面狀態、沒有計數器」與要補收的指令。
@@ -244,14 +244,38 @@ python -m http.server -d _site 8000            # 開啟 http://localhost:8000/
 | 注意 | NX-OS Stomped CRC | [Nexus 9000 CRC](https://www.cisco.com/c/en/us/support/docs/switches/nexus-9000-series-switches/216239-nexus-9000-cloud-scale-asic-crc-identifi.html)：錯誤來自上游 cut-through 設備，不是本鏈路 |
 | 注意 | Giants / Oversize、overrun / ignored / no buffer（FortiGate Rx_Dropped）、Output errors | 12027；Fortinet：Rx_Dropped = 緩衝區不足 |
 | 注意 / 警告 | Output drops ≥ 0.1% / ≥ 1%（Catalyst 9000 以 bytes 計） | [C9000 Output Drops](https://www.cisco.com/c/en/us/support/docs/switches/catalyst-9600-series-switches/220491-understand-output-drops-on-high-speed-in.html) |
+| 嚴重 / 警告 | 光模組 Rx / Tx 光功率、Tx bias、溫度、電壓超過**模組自己回報**的 Alarm（嚴重）/ Warning（警告）門檻；光功率與 Tx bias 只在已連線時判定 | [Meraki DOM](https://documentation.meraki.com/Switching/MS_-_Switches/Operate_and_Maintain/How-Tos/Digital_Optical_Monitoring)：Alarm = Critical、Warning = Warning；處理依 [226619](https://www.cisco.com/c/en/us/support/docs/ios-nx-os-software/ios-xe-17/226619-troubleshoot-transceivers-in-cisco-ios.html)：比對對端、換已知正常的模組 / 跳線 / port |
 | 僅供參考 | Link down 次數（Cisco Log）/ Link transitions（AOS-CX） | 不列入判定，見下方說明 |
 | 不判定 | notconnect、管理性關閉 | 12027：多數交換器本來就有 notconnect 的 port |
 
 - **為什麼 Link down 次數不判定**：Log 涵蓋的期間不一定（buffer 滿了就覆蓋），而且電腦關機、AP / 終端省電、每天重開機都會 down，次數只會一直累加。[C9000 Port Flaps](https://www.cisco.com/c/en/us/support/docs/switches/catalyst-9500-series-switches/218397-troubleshoot-port-flaps-on-catalyst-9000.html) 的判斷方式是「同一介面短時間內反覆 up/down」並先確認是不是預期中的 down；設備本身的 link-flap 偵測（`show errdisable flap-values`，預設 10 秒 5 次）就是這個判斷，超過會 err-disable，已由「err-disabled / 曾 err-disabled」兩條規則涵蓋。次數仍列在「介面明細」供排查時參考。
+- **光模組門檻不自訂**：IOS-XE / NX-OS / FortiGate 用輸出裡的 High Alarm / High Warn / Low Warn / Low Alarm 門檻與旗標（`++` `+` `-` `--`），兩者取較嚴重；AOS-CX 用 `Recent Alarms`（官方文件未定義保留期間）；C1300 用旗標 W（Warning）/ E（Error），功率由 mW 換算成 dBm；FortiGate `?`（suspect）不判定。未接光纖、shutdown 的 port 本來就是 Rx 低告警，所以光功率只判已連線的 port，溫度 / 電壓不論狀態都判。
 - 比例門檻（全雙工 CRC 0.01%、Output drops 0.1% / 1%）官方沒有給固定數字，是本工具的預設值，集中在程式常數 `CRC_RATIO_WARN`、`DROP_RATIO_*`，可依現場調整。
-- **計數器是「上次清除以來」的累計值**，單次 Log 看不出是否還在增加：報表列出「計數器清除」時間並以比例分級；確認問題時依官方建議先 `clear counters`，過一段時間再收一次 Log 比對。
+- **計數器是「上次清除以來」的累計值**，單次 Log 看不出是否還在增加 → 用下方「與上季比對」兩季相減。
 
-**報表分頁**：摘要（每台一列，Hostname 可點擊跳到明細）、問題介面（依嚴重度排序）、介面明細（全部介面，每台設備一個可收合的區塊，左側 + / −）、判斷規則、平台與指令（皆附官方文件連結）。
+**報表分頁**：摘要（每台一列，含 Serial Number；Hostname 可點擊跳到明細）、問題介面（依嚴重度排序）、介面明細（全部介面與計數器、光模組讀值，每台設備一個可收合的區塊，左側 + / −）、判斷規則、平台與指令（皆附官方文件連結）。
+
+### 與上季比對（計數器增量）
+
+拿**上季**與**本季**兩份「介面健康檢查」報表相減，找出**仍在增加**的錯誤。操作與維護設備比對相同（同一個入口，自動判斷報表種類）：
+
+| 使用方式 | 操作 |
+|---|---|
+| exe / Python GUI | 切到「維護設備比對」→ 上季 / 本季各選一份介面健康檢查報表 →「產生比對報表」 |
+| 網頁版 | 健康檢查結果按「與上季比對」（本季自動放入）→ 放上季報表 →「開始比對」；或直接在「維護設備比對」放兩份 |
+| Python CLI | `python Cisco_Log_Analysis.py --compare 上季健康檢查.xlsx 本季健康檢查.xlsx -o 介面健康比對.xlsx` |
+
+| 步驟 / 結果 | 說明 |
+|---|---|
+| 設備配對 | Serial Number → Hostname → OOB IP（同維護設備比對；改名也配得到） |
+| 本期增量 | 本季累計 − 上季累計，套用與健康檢查相同的規則（CRC 比例、全雙工 collisions、Output drops / errors） |
+| 計數器重設 | 封包數比上季少、「計數器清除」時間比上季短、或從有清除時間變回 never（重開機）→ 增量改用本季累計值並標示 |
+| **持續增加** | 本期增量符合判斷規則 → 錯誤仍在發生，優先處理 |
+| 新出現 / 仍存在 | 狀態類問題（err-disabled、已連線半雙工、光模組、曾 err-disabled）本季才有 / 兩季都有 |
+| 未再增加 | 本季有累計錯誤但本期沒增加（舊錯誤）→ 可 `clear counters`，下季再看 |
+| 已改善 | 上季有判定、本季沒有 |
+
+比對報表分頁：比對摘要（每台一列，新增設備整列淡綠、移除淡紅）、持續增加、狀態變化、介面比對明細（含兩季 Rx 光功率差，僅供參考）、比對說明。V24 產出的健康檢查報表（沒有 Serial Number / Output 封包欄）也能比對，改用 Hostname 配對，缺少的計數器不算增量。
 
 ---
 
@@ -272,11 +296,12 @@ show processes memory platform sorted
 show processes memory sorted
 show running-config
 show logging
-! 介面健康檢查（V24）
+! 介面健康檢查（V24；光模組 transceiver 指令 V25）
 show interfaces
 show interfaces status
 show interfaces counters errors
 show interfaces status err-disabled
+show interfaces transceiver detail
 ! C9800 另需
 show chassis
 show redundancy
@@ -316,10 +341,11 @@ show vpc role
 show interface mgmt0
 show running-config
 show logging
-! 介面健康檢查（V24）
+! 介面健康檢查（V24；光模組 transceiver 指令 V25）
 show interface
 show interface status
 show interface counters errors
+show interface transceiver details
 ```
 
 ### Cisco Catalyst 1300
@@ -332,6 +358,7 @@ show interface counters errors
 show interfaces status
 show interfaces counters detailed
 show errdisable interfaces
+show fiber-ports optical-transceiver
 ```
 
 ### Aruba AOS-CX
@@ -342,6 +369,7 @@ show errdisable interfaces
 
 ```
 show interface
+show interface transceiver detail
 ```
 
 ### FortiGate
@@ -355,8 +383,9 @@ get system ha status
 execute sensor list
 execute log display
 show system interface
-# 介面健康檢查（V24）：nic 指令每個實體 port 各執行一次
+# 介面健康檢查（V24；transceiver 指令 V25）：nic 指令每個實體 port 各執行一次
 get system interface physical
+get system interface transceiver
 diagnose hardware deviceinfo nic port1
 diagnose hardware deviceinfo nic port2
 diagnose hardware deviceinfo nic wan1

@@ -35,7 +35,7 @@ class TestHealthScenario(unittest.TestCase):
         return cla.LEVEL_NAME[row.level]
 
     def test_physical_only(self):
-        self.assertEqual(len(self.ios), 12)                       # Vlan1 / Po1 不列入
+        self.assertEqual(len(self.ios), 13)                       # Vlan1 / Po1 不列入（Gi1/1/4 只在 status）
         self.assertNotIn("Po1", self.ios)
         self.assertEqual(sorted(self.nx), ["Eth1/1", "Eth1/2", "Eth1/3", "Eth1/4", "Eth1/5", "mgmt0"])
 
@@ -95,7 +95,7 @@ class TestHealthScenario(unittest.TestCase):
 
     def test_c1300(self):
         sb = self.sb
-        self.assertEqual(sorted(sb), ["Gi1/0/1", "Gi1/0/2", "Gi1/0/3", "Gi1/0/4", "Gi1/0/5", "Te1/0/1"])
+        self.assertEqual(sorted(sb), ["Gi1/0/1", "Gi1/0/2", "Gi1/0/3", "Gi1/0/4", "Gi1/0/5", "Te1/0/1", "Te1/0/2"])
         self.assertEqual(sb["Gi1/0/1"].c("in_pkts"), 501200)                                   # In 表格加總
         self.assertEqual(sb["Gi1/0/2"].c("collisions"), 300)
         self.assertEqual([f.title for f in sb["Gi1/0/2"].findings], ["半雙工連線（half）"])      # 半雙工 collisions 正常
@@ -105,7 +105,7 @@ class TestHealthScenario(unittest.TestCase):
 
     def test_fortigate(self):
         f = self.fgt
-        self.assertEqual(sorted(f), ["port1", "port2", "port3", "port4", "wan1"])
+        self.assertEqual(sorted(f), ["port1", "port2", "port3", "port4", "wan1", "x1", "x2"])
         self.assertEqual((f["port2"].c("crc"), self.level(f["port2"])), (3000, "警告"))     # 「:」格式
         self.assertEqual((f["port3"].duplex, f["port3"].c("collisions")), ("half", 40))     # 「=」格式
         self.assertEqual([x.title for x in f["port3"].findings], ["半雙工連線（half）"])
@@ -121,10 +121,42 @@ class TestHealthScenario(unittest.TestCase):
         self.assertEqual(w["Port 3"].status, "notconnect")
         self.assertEqual(self.level(w["Port 4"]), "警告")                                    # 100 Half
 
+    def test_dom_cisco(self):
+        te = self.ios["Te1/1/1"]                    # 已連線，Rx 低於模組的 Low Warn 門檻 -9.9
+        self.assertEqual((te.dom["rx"].value, te.dom["rx"].limits), (-10.9, (2.0, -1.0, -9.9, -13.9)))
+        self.assertIn("光模組 Rx 光功率 -10.90 dBm（低於警告下限 -9.9 dBm）", [f.title for f in te.findings])
+        self.assertEqual(self.ios["Gi1/1/4"].level, cla.LV_OK)           # 未連線的 Rx 低告警不判定
+        eth5 = self.nx["Eth1/5"]                    # NX-OS 門檻順序 Alarm High / Low / Warning High / Low
+        self.assertEqual(eth5.dom["rx"].limits, (1.99, -1.0, -9.91, -13.97))
+        self.assertEqual(self.level(eth5), "嚴重")
+        self.assertEqual(self.nx["Eth1/4"].level, cla.LV_OK)
+
+    def test_dom_other_platforms(self):
+        self.assertEqual(self.level(self.cx["1/1/1"]), "警告")             # AOS-CX Recent Alarms
+        self.assertEqual(self.cx["1/1/2"].level, cla.LV_OK)                # 未連線
+        te2 = self.sb["Te1/0/2"]                                            # C1300：0.02 mW → -16.99 dBm，W
+        self.assertEqual((te2.dom["rx"].value, te2.dom["rx"].flag, self.level(te2)), (-16.99, "warning", "警告"))
+        self.assertEqual(self.sb["Te1/0/1"].level, cla.LV_OK)
+        self.assertEqual(self.level(self.fgt["x1"]), "警告")
+        x2 = self.fgt["x2"]                         # 未連線，但溫度高告警不論連線狀態都判定
+        self.assertEqual([f.title for f in x2.findings], ["光模組 模組溫度 78.20 °C（高於告警上限 75 °C）"])
+
+    def test_dom_parsers_from_docs(self):
+        r = cla.parse_ios_transceiver("Port Lane (dBm)\n  Optical Receive Power\nHu1/0/49  1  -2.1  2.0 -1.0 -9.9 -13.9\n"
+                                      "            2  -14.5  2.0 -1.0 -9.9 -13.9\n")
+        self.assertEqual(r["Hu1/0/49"]["rx"].state, "low alarm")          # 多 lane 取最嚴重
+        self.assertEqual(cla.DomReading(-3.0, "", (0.0, 0.0, 0.0, 0.0)).state, "")   # 門檻全 0 = 模組未提供
+        fgt = cla.parse_fgt_transceiver("Interface x9 - SFP/SFP+\n  Rx Power     (dBm)   -inf ?   -inf -inf -inf -inf\n")
+        self.assertEqual(fgt, {})                                            # ? = suspect 不判定
+        tv = cla.parse_aoscx_transceiver("1/2/1    QSFP+SR4  1        Tx power low alarm\n"
+                                         "                            -17.00 dBm < -0.50 dBm\n"
+                                         "                   2        Tx bias low warning\n")
+        self.assertEqual((tv["1/2/1"]["tx"].flag, tv["1/2/1"]["bias"].flag), ("low alarm", "low warning"))
+
     def test_stats_and_items(self):
-        self.assertEqual(self.hr.stats()["嚴重"], 4)
+        self.assertEqual(self.hr.stats()["嚴重"], 5)
         items = cla.health_items(self.hr)
-        self.assertEqual(items[0]["problems"], 5)                                           # CX-ACC-IF（IP 排序）
+        self.assertEqual((items[0]["host"], items[0]["problems"]), ("FGT-IF", 5))         # 嚴重中 IP 最小
         self.assertTrue(all(r["level"] > 0 for it in items for r in it["rows"]))
 
     def test_excel(self):
@@ -134,15 +166,20 @@ class TestHealthScenario(unittest.TestCase):
             wb = load_workbook(out)
             self.assertEqual(wb.sheetnames, list(cla.HEALTH_SHEETS))
             s = wb["摘要"]
-            self.assertEqual(s["A2"].value, "CX-ACC-IF")
+            self.assertEqual(s["A2"].value, "FGT-IF")
+            self.assertEqual(s["D2"].value, "FG100FTK19000001, FG100FTK19000002")        # Serial Number
             self.assertTrue(s["A2"].hyperlink.location.startswith("'介面明細'!A"))
             detail = wb["介面明細"]
             row = int(s["A2"].hyperlink.location.split("!A")[1])
-            self.assertEqual(detail.cell(row, 1).value, "CX-ACC-IF")
-            self.assertTrue(detail.cell(row, 2).value.startswith("▼ 9"))
+            self.assertEqual(detail.cell(row, 1).value, "FGT-IF")
+            self.assertTrue(detail.cell(row, 2).value.startswith("▼ 7"))
+            head = [c.value for c in detail[1]]
+            x2 = next(r for r in detail.iter_rows(min_row=2, values_only=True) if r[0] == "FGT-IF" and r[1] == "x2")
+            self.assertEqual(x2[head.index("模組溫度 (°C)")], 78.2)
+            self.assertEqual(x2[head.index("Input 封包")], None)                  # 沒有計數器 → 空白
             self.assertEqual(detail.row_dimensions[row + 1].outlineLevel, 1)
             self.assertEqual(wb["問題介面"]["A2"].value, "嚴重")
-            self.assertEqual(wb["問題介面"].max_row, 28)              # 27 個問題介面
+            self.assertEqual(wb["問題介面"].max_row, 32)              # 31 個問題介面
             self.assertEqual(wb["判斷規則"].max_row, len(cla.HEALTH_RULES) + 1)
             self.assertEqual(wb["平台與指令"].max_row, len(cla.HEALTH_PLATFORMS) + 1)
             self.assertTrue(wb["判斷規則"]["E2"].hyperlink.target.startswith("https://"))

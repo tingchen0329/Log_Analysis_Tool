@@ -86,6 +86,7 @@ gi1/0/3  1G-Copper  Full   1000  Enabled  Off   Up     Disabled On
 gi1/0/4  1G-Copper  --     --     --      --    Down   --       --
 gi1/0/5  1G-Copper  Full   1000  Enabled  Off   Up     Disabled On
 te1/0/1  10G-Fiber  --     --     --      --    Down   --       --
+te1/0/2  10G-Fiber  Full   10000 Disabled Off   Up     Disabled Off
 
                                        Flow     Link
 PO     Type      Duplex Speed  Neg     control  State
@@ -179,6 +180,18 @@ Transmitted Pause Frames: 0
 Interface                  Reason                        Time to recovery (sec)
 ------------          ------------------                 -------------
 gi1/0/4                    port-security                        250
+
+------------------ show fiber-ports optical-transceiver ------------------
+
+   Port      Temp  Voltage Current Output  Input   LOS
+             [C]   [Volt]  [mA]    Power   Power
+                                   [mWatt] [mWatt]
+----------- ------ ------- ------- ------- ------- ---
+  gi1/0/1     Copper
+  te1/0/1      30    3.31    6.80    0.55    0.00 E  Yes
+  te1/0/2      29    3.33    6.50    0.53    0.02 W  No
+ Temp         - Internally measured transceiver temperature
+ N/A - Not Available, N/S - Not Supported, W - Warning, E - Error
 
 ------------------ show logging ------------------
 
