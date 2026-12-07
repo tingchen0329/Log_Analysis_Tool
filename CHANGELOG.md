@@ -13,6 +13,18 @@
 - 「維護設備比對」分頁 / GUI 比對模式說明改為可放維護報表或介面健康檢查報表；比對結果的狀態列與標籤依報表種類顯示
 - 新增光模組 fixture（5 個平台）與 12 個測試（79 → 91 個測試）；網頁版煙霧測試涵蓋介面健康比對；維護報表輸出與 V24 逐格相同
 
+FortiGate 修正（以真實 FG-201F HA 叢集的 `execute tac report` Log 與 `.conf` 驗證）：
+
+- 讀取 `execute tac report` 的「`### 指令`」區段（與提示符一起建索引）：`get system performance status` 只在 TAC 內時，CPU / Memory / Uptime / Sessions 原本是 N/A
+- HA 成員多讀 `diagnose sys ha status`（`序號: Primary, serialno_prio=…, usr_priority=…, hostname=…`；TAC 只收這個、沒有 `get system ha status`）：原本只列出本機，現在列出對端序號；HA Status 寫 priority，對端 hostname 與本機不同時一併寫出（FGCP 不同步 hostname）
+- 對端機箱的 Uptime / Last Reboot / Sessions 改為 N/A（原本沿用本機的值）
+- `.conf`：依 `config system ha` 的 `set mode` 顯示 HA (a-p)（原本一律 Standalone）；OOB IP 略過仍是出廠 IP 192.168.1.99、`set status down` 的介面，並優先非 WAN 角色、同時開放 https + ssh 的介面；型號用 `config system global` 的 alias（與首行代碼對得上才用，例：FG201F → FortiGate-201F）
+- 同一台的 `.conf`（沒有序號）與 CLI Log 一起放進資料夾時，以 Hostname 併入 CLI 那一列，不再重複列出
+- 環境：支援 `execute sensor detail` 的 `Alarm : Yes`；FortiGate 的 `command parse error` / `Command fail. Return code` 視為指令錯誤
+- 介面健康檢查：支援 igb 驅動沒有冒號的 `Rx_CRC_Errors       0` 格式（mgmt / ha port）；讀 TAC 內的 `get hardware nic <port>`；有 `get system interface physical` 時只列實體介面（不列 lan 硬體交換器、npu0_vlink）
+- 修正：介面健康檢查同 Hostname 只留第一份，`.conf` 排序在 Log 前面時會把有介面資料的 Log 蓋掉
+- 新增 FortiGate TAC 合成 Log / `.conf`（假資料）與 5 個測試（91 → 96 個測試）
+
 ## V24
 
 新功能：介面健康檢查（依各家官方文件判斷每個實體介面）

@@ -47,6 +47,9 @@
 #     門檻判定，光功率只判已連線的 port
 #   - 介面健康比對：上季 / 本季健康檢查報表相減，分出持續增加 / 新出現 / 仍存在 / 未再增加 / 已改善；
 #     比對入口（GUI / 網頁版 / CLI --compare）依報表內容自動判斷是維護報表還是健康檢查報表
+#   - FortiGate：讀 execute tac report 的「### 指令」區段；HA 成員改讀 diagnose sys ha status（列出對端序號、
+#     priority、未同步的 hostname）；.conf 判斷 HA 模式、略過出廠 IP 192.168.1.99、型號用 alias，
+#     並併入同 hostname 的 CLI Log 列
 # V24 重點：介面健康檢查（6 個平台、依官方文件分級；Link down 次數只列參考）
 # =============================================================================
 
@@ -147,12 +150,24 @@ ARUBA_SECTION_RE = re.compile(
 # 指令執行錯誤的輸出（視為空輸出，繼續找下一個同名指令）
 CLI_ERROR_RE = re.compile(
     r"\A\s*(?:\^\s*\n\s*)?(?:%\s*(?:Invalid input|Ambiguous command|Incomplete command|"
-    r"Unrecognized command)|Incorrect usage|This command cannot be executed)", re.I
+    r"Unrecognized command)|Incorrect usage|This command cannot be executed|"
+    r"command parse error|Command fail\. Return code)", re.I       # 後兩者為 FortiGate 的錯誤訊息
 )
 
 NXOS_BANNER = "Cisco Nexus Operating System (NX-OS) Software"
 # FortiGate 提示符：「FGT-HQ # get system status」或 VDOM 內「FGT-HQ (global) # …」
 FGT_PROMPT_RE = re.compile(r"^([A-Za-z0-9][\w.\-]{0,62})(?: \([\w\-]+\))? [#$] ", re.M)
+# FortiGate execute tac report：每個內建指令前一行「### get system performance status」
+FGT_TAC_RE = re.compile(r"^### (?=[A-Za-z])(?P<cmd>[^\n]*)", re.M)
+# get system ha status 成員列：「Primary     : FGT-A , FG100FTK19000001, HA cluster index = 0」
+FGT_HA_MEMBER_RE = re.compile(r"^(Primary|Secondary|Master|Slave)\s*:\s*([^,\n]+?)\s*,\s*([A-Z0-9]+)\s*,"
+                              r"\s*HA cluster index\s*=\s*(\d+)", re.M | re.I)
+# diagnose sys ha status 成員列（[Debug_Zone HA information]）：
+#   「FG100FTK19000001:      Primary, serialno_prio=1, usr_priority=128, hostname=FGT-A」
+#   三台以上叢集的角色為「Secondary-2」；[Kernel HA information] 的成員列沒有 hostname，不會對到
+FGT_DIAG_HA_RE = re.compile(r"^[ \t]*([A-Za-z0-9]{6,})[ \t]*:[ \t]*(Primary|Secondary|Master|Slave)(?:-\d+)?"
+                            r"[ \t]*,[ \t]*serialno_prio=\d+[ \t]*,[ \t]*usr_priority=(\d+)[ \t]*,"
+                            r"[ \t]*hostname=(\S+)", re.M | re.I)
 NO_MATCH_RE = re.compile(r"\A(?!)(?P<cmd>)")   # 沒有任何提示符時用的空索引
 DETECT_WINDOW = 2_000_000        # 類型 / 提示符偵測只看前 2 MB（提示符一定在開頭附近出現）
 IPV4 = r"\d{1,3}(?:\.\d{1,3}){3}"
@@ -1392,37 +1407,52 @@ class ArubaParser(BaseParser):
 
 class FortigateParser(BaseParser):
     """
-    FortiGate 支援兩種來源，可同時存在於同一份檔案：
+    FortiGate 支援三種來源，可同時存在於同一份檔案：
       A. 備份設定檔 .conf：首行「#config-version=FG100F-7.2.8-FW-build1639-…」，
-         config system global（hostname）、config system interface（管理 IP）
+         config system global（hostname / alias）、config system interface（管理 IP）、
+         config system ha（set mode a-p / a-a）
       B. CLI 輸出（提示符「FGT # 」或「FGT (global) # 」）：
          get system status            → Hostname / 型號 / 版本 / 序號 / 運作模式 / HA 模式 / 重開機原因
          get system performance status → CPU（100 − idle）/ Memory / Sessions / Uptime
          get system ha status         → HA 成員（Primary / Secondary + 序號）、健康與同步狀態
-         execute sensor list          → 風扇 / 電源（alarm≠0 即異常）
+         diagnose sys ha status       → HA 成員（序號 / 角色 / usr_priority / hostname）
+         execute sensor list / detail → 風扇 / 電源（LOST / FAIL、alarm≠0、Alarm : Yes 即異常）
          execute log display          → level 為 emergency ~ warning 的事件（對應 Syslog 0~4）
+      C. execute tac report：每個內建指令以「### <指令>」開頭（get system performance status、
+         diagnose sys ha status、get hardware nic <port>…），與提示符一起建索引。
     .conf 本身沒有 CPU / 風扇 / 電源資訊，這些欄位會顯示 N/A（而不是假設「正常」）。
+    HA 成員的 hostname 不會同步（Fortinet FGCP：「The FortiGate host name」不同步），
+    所以對端 hostname 與本機不同時寫在 HA Status。
     """
 
     DEVICE_TYPE = "FortiGate"
     TECH_FALLBACK = False
     LOG_LEVELS = ("emergency", "alert", "critical", "error", "warning")
     ROLE_NAMES = {"master": "Primary", "slave": "Secondary", "primary": "Primary", "secondary": "Secondary"}
+    # 出廠預設管理 IP（Fortinet：「configured to allow HTTPS access with the IP address 192.168.1.99」），
+    # 介面還留著這個 IP 通常代表沒在用（例：mgmt 未接線），不當作 OOB IP
+    FACTORY_IP = "192.168.1.99"
 
     def __init__(self, content: str, source: str = "", index: Optional[CommandIndex] = None):
         super().__init__(content, source, index)
         self.status = self.cmd("get system status")
         self.perf = self.cmd("get system performance status")
         self.ha = self.cmd("get system ha status")
+        self.diag_ha = self.cmd("diagnose system ha status")
         self.sensor = self.cmd("execute sensor list")
+        self.sensor_detail = self.cmd("execute sensor detail")
         self.model = "Unknown"
+        if not self.status and re.search(r"^#config-version=", content, re.M):
+            self.extra["_config_only"] = True    # 只有設定檔：finalize 時併入同 hostname 的 CLI Log 列
 
     def _build_index(self) -> CommandIndex:
+        """提示符指令 + execute tac report 的「### 指令」區段一起建索引（區段互為結尾）。"""
         hosts = Counter(FGT_PROMPT_RE.findall(self.content, 0, DETECT_WINDOW))
         if not hosts:
-            return CommandIndex(self.content, NO_MATCH_RE)
+            return CommandIndex(self.content, FGT_TAC_RE)
         host = hosts.most_common(1)[0][0]
-        header = re.compile(rf"^{re.escape(host)}(?: \([\w\-]+\))? [#$][ \t]*(?P<cmd>[^\n]*)", re.M)
+        header = re.compile(rf"^(?:{re.escape(host)}(?: \([\w\-]+\))? [#$][ \t]*|### (?=[A-Za-z]))"
+                            rf"(?P<cmd>[^\n]*)", re.M)
         return CommandIndex(self.content, header, prompt_host=host)
 
     def _cfg_block(self, name: str) -> str:
@@ -1436,18 +1466,30 @@ class FortigateParser(BaseParser):
                               or self.idx.prompt_host or "Unknown")
 
     def _parse_oob(self):
-        """檔名 IP（有設定在介面上）→ mgmt 介面 → 開放 https/ssh 管理的介面 → 第一個有 IP 的介面。"""
+        """
+        檔名 IP（有設定在介面上）優先；其餘略過「仍是出廠 IP 192.168.1.99」與 set status down 的介面後：
+          mgmt 介面 → 非 WAN 角色且同時開放 https + ssh → 非 WAN 且開放 https 或 ssh
+          → 任何開放 https / ssh → 第一個有 IP 的介面（都沒有時才退回出廠 IP 的介面）
+        """
         ifaces = []
         for name, body in re.findall(r'^\s*edit "([^"]+)"\s*\n(.*?)^\s*next\b',
                                      self._cfg_block("system interface"), re.M | re.S):
             ip = rsearch(rf"set ip ({IPV4})\s+{IPV4}", body)
             if ip and ip != "0.0.0.0":
-                ifaces.append((name, ip, rsearch(r"set allowaccess (.+)", body, default="")))
-        configured = {ip for _, ip, _ in ifaces}
+                acc = set(rsearch(r"set allowaccess (.+)", body, default="").split())
+                wan = rsearch(r"set role (\w+)", body, default="").lower() == "wan"
+                down = bool(re.search(r"^\s*set status down\b", body, re.M))
+                ifaces.append((name.lower(), ip, acc, wan, down))
+        configured = {i[1] for i in ifaces}
+        usable = [i for i in ifaces if i[1] != self.FACTORY_IP and not i[4]]
+        first = lambda cond, pool=usable: next((i[1] for i in pool if cond(i)), None)
         pick = (next((ip for ip in ips_in_text(self.source) if ip in configured), None)
-                or next((ip for name, ip, _ in ifaces if name.lower().startswith("mgmt")), None)
-                or next((ip for _, ip, acc in ifaces if re.search(r"\b(https|ssh)\b", acc)), None)
-                or next((ip for _, ip, _ in ifaces), None))
+                or first(lambda i: i[0].startswith("mgmt"))
+                or first(lambda i: not i[3] and {"https", "ssh"} <= i[2])
+                or first(lambda i: not i[3] and i[2] & {"https", "ssh"})
+                or first(lambda i: i[2] & {"https", "ssh"})
+                or first(lambda i: True)
+                or first(lambda i: True, ifaces))
         if pick:
             self.info.oob_ip = pick
 
@@ -1458,14 +1500,31 @@ class FortigateParser(BaseParser):
         else:
             m = re.search(r"^#config-version=([A-Z0-9]+)-([\d.]+)-FW-build(\d+)", self.content, re.M)
             if m:
-                self.model, self.info.firmware = m.group(1), f"v{m.group(2)} build{m.group(3)}"
-        mode = rsearch(r"^Current HA mode:\s*(.+?)\s*$", self.status)
+                self.model = self.conf_model(m.group(1), rsearch(r'^\s*set alias "([^"\n]+)"',
+                                                                 self._cfg_block("system global"), default=""))
+                self.info.firmware = f"v{m.group(2)} build{m.group(3)}"
+        # get system status 優先；只有設定檔時看 config system ha 的 set mode（預設 standalone 不會出現）
+        mode = (rsearch(r"^Current HA mode:\s*(.+?)\s*$", self.status)
+                or rsearch(r"^\s*set mode (\S+)", self._cfg_block("system ha")))
         self.info.ha_role = "Standalone" if not mode or mode.lower() == "standalone" else f"HA ({mode})"
         self.extra.update({
             "Operation Mode": rsearch(r"^Operation Mode:\s*(\S+)", self.status, default="N/A"),
             "Last Reboot":    rsearch(r"^Last reboot reason:\s*(.+?)\s*$", self.status, default="N/A"),
             "HA Status":      self.info.ha_role,
         })
+
+    @staticmethod
+    def conf_model(code: str, alias: str) -> str:
+        """
+        設定檔首行只有平台代碼（FG201F、FGT60E）。config system global 的 alias 預設就是型號
+        （「set alias "FortiGate-201F"」），與代碼對得上才採用；否則只轉換「FG/FGT + 數字 + 1 個字母」
+        這種一定對得上的代碼，其他（FGVMK6、FG3K2D…）保留原樣，不猜型號。
+        """
+        m = re.fullmatch(r"(FortiGate|FortiWiFi)-(\S+)", alias.strip())
+        if m and re.sub(r"^(FGT?|FWF)", "", code) == m.group(2).replace("-", ""):
+            return m.group(0)
+        m = re.fullmatch(r"FGT?(\d+[A-Z])", code)
+        return f"FortiGate-{m.group(1)}" if m else code
 
     def _parse_cpu(self):
         idle = rsearch(r"^CPU states:.*?(\d+)% idle", self.perf)
@@ -1477,19 +1536,29 @@ class FortigateParser(BaseParser):
             t, u, pct, f = m.groups()
             self.info.memory = self.format_mem(f"{t}K", f"{u}K", f"{f}K", pct)
         self.extra.update({
-            "Uptime":   rsearch(r"^Uptime:\s*(.+?)\s*$", self.perf, default="N/A"),
+            "Uptime":   re.sub(r"\s+", " ", rsearch(r"^Uptime:\s*(.+?)\s*$", self.perf, default="N/A")),
             "Sessions": (lambda s: f"{s}（1 分鐘平均）" if s else "N/A")(
                 rsearch(r"^Average sessions:\s*(\d+) sessions in 1 minute", self.perf)),
         })
 
     def _parse_inventory(self):
-        """單機一列；get system ha status 列出兩台以上成員時，每台一列（依序號跨檔去重）。"""
+        """
+        單機一列；HA 成員兩台以上時每台一列（依序號跨檔去重）。成員來源：
+          get system ha status  「Primary     : FGT-A , FG100FTK19000001, HA cluster index = 0」
+          diagnose sys ha status「FG100FTK19000001:  Primary, serialno_prio=1, usr_priority=128, hostname=FGT-A」
+          （execute tac report 只收 diagnose 版本；三台以上的叢集角色會是 Secondary-2）
+        叢集成員必須同型號、同版本（Fortinet FGCP），對端沿用本機的型號 / 版本。
+        """
         serial = rsearch(r"^Serial-Number:\s*(\S+)", self.status, default="Unknown")
         if self.model == "Unknown":
             self.model = rsearch(r"^Model name:\s*(\S+)", self.cmd("get hardware status"), default="Unknown")
 
-        members = re.findall(r"^(Primary|Secondary|Master|Slave)\s*:\s*([^,\n]+?)\s*,\s*([A-Z0-9]+)\s*,"
-                             r"\s*HA cluster index\s*=\s*(\d+)", self.ha, re.M | re.I)
+        diag = FGT_DIAG_HA_RE.findall(self.diag_ha)
+        prio = {sn: p for sn, _role, p, _host in diag}
+        members = [(role, name.strip(), sn, int(index)) for role, name, sn, index in FGT_HA_MEMBER_RE.findall(self.ha)]
+        from_get = len(members) >= 2
+        if not from_get:
+            members = [(role, host, sn, i) for i, (sn, role, _p, host) in enumerate(diag)]
         if len(members) < 2:
             self.units.append(Unit(1, self.model, serial))
             return
@@ -1500,25 +1569,43 @@ class FortigateParser(BaseParser):
         # 避免誤抓 System Usage stats 區段同樣格式、但冒號後換行的那幾行）
         sync = dict(re.findall(r"^[ \t]*([A-Z0-9]+)[ \t]*\(updated[^)\n]*\)[ \t]*:[ \t]*(in-sync|out-of-sync)\b",
                                self.ha, re.M | re.I))
-        for role, _name, sn, index in members:
+        for role, name, sn, index in members:
             local = sn == serial
-            extra = {"HA Status": f"{health}｜{sync.get(sn, 'N/A')}"}
-            if not local:                       # 對端的硬體感測只能從它自己的 Log 取得
-                extra.update({"Fan Status": "N/A", "Power Status": "N/A"})
-            self.units.append(Unit(member_id=int(index) + 1, model=self.model, serial=sn,
+            parts = [f"{health}｜{sync.get(sn, 'N/A')}"] if from_get else []
+            if sn in prio:
+                parts.append(f"Priority {prio[sn]}")
+            if name and name != self.info.hostname:     # hostname 不同步，對端可能仍是出廠名稱
+                parts.append(f"Hostname {name}")
+            extra = {"HA Status": "｜".join(parts) or "N/A"}
+            if not local:                       # 對端的硬體感測 / 運作時間只能從它自己的 Log 取得
+                extra.update({k: "N/A" for k in ("Fan Status", "Power Status", "Uptime", "Last Reboot", "Sessions")})
+            self.units.append(Unit(member_id=index + 1, model=self.model, serial=sn,
                                    ha_state=self.ROLE_NAMES.get(role.lower(), role.title()),
                                    is_local=local, extra=extra))
 
     def _parse_env(self):
-        """execute sensor list：alarm≠0 或 LOST / FAIL 視為異常；沒有感測資料時顯示 N/A。"""
-        if not self.sensor:
+        """
+        execute sensor list：舊格式「PS1 Fan 1 alarm=0 value=6528」看 alarm≠0；新格式
+        「PSU [2] ....... LOST」看 LOST / FAIL / FAULT（Fortinet 範例：PSU 未接上顯示 LOST）。
+        execute sensor detail：每個感測器下方「Alarm : Yes」即異常。沒有感測資料時顯示 N/A。
+        """
+        if not (self.sensor or self.sensor_detail):
             self.fan_status = self.pwr_status = "N/A"
             return
-        fan_bad = pwr_bad = False
+        bad = []
         for line in self.sensor.splitlines():
             alarm = rsearch(r"alarm=(\d+)", line)
-            if not ((alarm and alarm != "0") or re.search(r"\b(LOST|FAIL\w*|FAULT\w*)\b", line, re.I)):
-                continue
+            if (alarm and alarm != "0") or re.search(r"\b(LOST|FAIL\w*|FAULT\w*)\b", line, re.I):
+                bad.append(line)
+        name = ""
+        for line in self.sensor_detail.splitlines():
+            head = re.match(r"^[ \t]*\d+[ \t]+(\S.*?)[ \t]*\.{2,}", line)
+            if head:
+                name = head.group(1)
+            elif name and re.match(r"^[ \t]*Alarm[ \t]*:[ \t]*Yes\b", line, re.I):
+                bad.append(name)
+        fan_bad = pwr_bad = False
+        for line in bad:
             is_fan = bool(re.search(r"fan", line, re.I))
             is_pwr = bool(re.search(r"\bPS\d|PSU|VIN|VOUT|POWER|PWR", line, re.I))
             fan_bad |= is_fan or not is_pwr
@@ -1751,8 +1838,35 @@ def mark_member_row(row: Dict):
         row.update({"Hostname": f"{MARK} (HA)", "OOB IP": MARK})
 
 
+EMPTY_VALUES = ("", "N/A", "Unknown")
+
+
+def merge_config_rows(rows: List[Dict]) -> List[Dict]:
+    """
+    同一台 FortiGate 的備份設定檔（.conf 沒有序號，無法用序號去重）與 CLI Log 一起放進資料夾時，
+    以「類型 + Hostname」對到 CLI 那一列（HA 時為該 Log 的首列）：只補 CLI 沒有的欄位、
+    合併 Source File，不另列一台。對不到（例：HA 對端的 hostname 不同）就照常列出。
+    """
+    live: Dict[Tuple[str, str], Dict] = {}
+    for r in rows:
+        if not r.get("_config_only") and r["Hostname"] not in EMPTY_VALUES:
+            live.setdefault((r["_device_type"], r["Hostname"].lower()), r)
+    out = []
+    for r in rows:
+        target = live.get((r["_device_type"], r["Hostname"].lower())) if r.get("_config_only") else None
+        if target is None:
+            out.append(r)
+            continue
+        for k, v in r.items():
+            if not k.startswith("_") and target.get(k, "") in EMPTY_VALUES and v not in EMPTY_VALUES:
+                target[k] = v
+        target["Source File"] = f"{target['Source File']}｜{r['Source File']}"
+    return out
+
+
 def finalize_device_rows(rows: List[Dict]) -> List[Dict]:
     """
+    ⓪ 設定檔併入同 Hostname 的 CLI Log 列（merge_config_rows）
     ① HA 去重：同一機箱（MAC）只留一列，優先保留「來自該機箱自己 Log」的列
        （Active log 看得到 Standby 的型號 / 序號，但 CPU / Memory 要從 Standby log 取）
     ② 依群組（Stack / HA Pair）聚合，群組內依 _order 排序，群組間依首列 OOB IP 排序
@@ -1760,7 +1874,7 @@ def finalize_device_rows(rows: List[Dict]) -> List[Dict]:
     """
     kept: List[Dict] = []
     pos: Dict[str, int] = {}
-    for r in rows:
+    for r in merge_config_rows(rows):
         key = r["_ha_key"]
         if not key:
             kept.append(r)
@@ -3523,6 +3637,8 @@ def _collect_c1300(parser: "BaseParser", dev_type: str, model: str) -> Tuple[Lis
 FGT_PHYS_RE = re.compile(r"^[ \t]*==\[([^\]\n]+)\][ \t]*$", re.M)
 FGT_KV_RE = re.compile(r"^[ \t]*([A-Za-z][\w .\-/]*?)[ \t]*[:=][ \t]*(\S[^\n]*?)[ \t]*$", re.M)
 FGT_WORD_RE = re.compile(r"^[ \t]*(Speed|Duplex|Link|State)[ \t]+(\w+)[ \t]*$", re.M | re.I)
+# igb 等驅動（get hardware nic mgmt / ha）沒有冒號：「Rx_CRC_Errors       0」「Link                down」
+FGT_WS_RE = re.compile(r"^[ \t]*([A-Za-z][\w/\-]*)[ \t]+([^\s:=]\S*)[ \t]*$", re.M)
 FGT_COUNTER_KEYS = {
     "in_pkts": ("rx_packets", "rx_pkts", "sw_rx_pkts"),
     "out_pkts": ("tx_packets", "tx_pkts", "sw_tx_pkts"),
@@ -3562,6 +3678,8 @@ def parse_fgt_nic(text: str) -> Dict[str, object]:
         fields.setdefault(_fgt_key(m.group(1)), m.group(2).strip())
     for m in FGT_WORD_RE.finditer(text):
         fields.setdefault(_fgt_key(m.group(1)), m.group(2).strip())
+    for m in FGT_WS_RE.finditer(text):
+        fields.setdefault(_fgt_key(m.group(1)), m.group(2).strip())
     num = lambda k: int(fields[k]) if fields.get(k, "").isdigit() else None
     cnt: Dict[str, int] = {}
     for key, aliases in FGT_COUNTER_KEYS.items():
@@ -3585,7 +3703,9 @@ def _collect_fortigate(parser: "BaseParser", dev_type: str, model: str) -> Tuple
             if len(args) == 1:
                 nics.setdefault(args[0].lower(), parse_fgt_nic(out))
     rows: Dict[str, IfaceRow] = {}
-    for key in set(phys) | set(nics):
+    # 實體介面以 get system interface physical 為準；execute tac report 也會列出 lan（硬體交換器）、
+    # npu0_vlink0（NP 內部連結）等非實體介面的 get hardware nic，沒有實體清單時才全部列出
+    for key in set(phys) or set(nics):
         p, n = phys.get(key, {}), nics.get(key, {})
         row = rows[key] = IfaceRow(p.get("name", key))
         link = n.get("link") or p.get("status", "").lower()
@@ -3764,15 +3884,23 @@ class HealthResult:
 
 
 def build_health(results: List["FileResult"]) -> HealthResult:
-    """各檔結果 → 介面健康檢查結果；設備依嚴重度排序（同 Hostname 只留第一份，例：HA 兩份 Log）。"""
-    devices, seen = [], set()
+    """
+    各檔結果 → 介面健康檢查結果；設備依嚴重度排序。
+    同 Hostname 只留一份（例：HA 兩份 Log）：先出現的優先，但先出現的沒有介面資料、後面的有時改用後面的
+    （例：同資料夾的 .conf 備份檔排序在 CLI Log 前面）。
+    """
+    devices: List[HealthDevice] = []
+    pos: Dict[str, int] = {}
     for r in results:
         dev = r.health
         if dev is None:
             continue
-        if dev.host in seen and dev.host != "Unknown":
+        if dev.host in pos and dev.host != "Unknown":
+            i = pos[dev.host]
+            if dev.has_data and not devices[i].has_data:
+                devices[i] = dev
             continue
-        seen.add(dev.host)
+        pos[dev.host] = len(devices)
         devices.append(dev)
     order = {"此平台未支援": -2, "無介面資料": -1}
     devices.sort(key=lambda d: (-(d.level if d.has_data else order.get(d.result, -1)) if d.supported else 2,

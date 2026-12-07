@@ -1,0 +1,284 @@
+FGT-DC # get hardware status
+Model name: FortiGate-201F
+ASIC version: CP9
+Number of CPUs: 8
+
+FGT-DC # execute sensor list
+[HW monitor sensors]
+  1 PSU [1] .......................  OK  
+  2 PSU [2] .......................  LOST  
+  3 FAN 1  CPU FAN ................  6221 RPM             
+  4 FAN 2  SYS FAN ................  6338 RPM             
+ 16 TMP 1  CPUTIN .................  39.5 C               
+
+FGT-DC # execute sensor detail
+[HW monitor sensors]
+  3 FAN 1  CPU FAN ................  6221 RPM
+Type : Fan speed (4/0)
+Sensor status : Normal
+Alarm : No
+  4 FAN 2  SYS FAN ................  6338 RPM
+Type : Fan speed (4/0)
+Sensor status : Normal
+Alarm : Yes
+
+FGT-DC # execute tac report
+
+----------------------------------------------------------------
+  Serial Number: FG201FTK26000001   Diagnose output
+----------------------------------------------------------------
+### get system status
+
+
+Version: FortiGate-201F v7.4.13,build2933,260929 (GA.M)
+Serial-Number: FG201FTK26000001
+Hostname: FGT-DC
+Operation Mode: NAT
+Current HA mode: a-p, primary
+Cluster uptime: 482 days, 14 hours, 27 minutes, 6 seconds
+Last reboot reason: warm reboot
+
+### get system performance status
+
+
+CPU states: 1% user 2% system 0% nice 97% idle 0% iowait 0% irq 0% softirq
+CPU0 states: 1% user 0% system 0% nice 99% idle 0% iowait 0% irq 0% softirq
+Memory: 8170328k total, 4577296k used (56.0%), 2417848k free (29.6%), 1175184k freeable (14.4%)
+Average sessions: 4682 sessions in 1 minute, 4313 sessions in 10 minutes, 4205 sessions in 30 minutes
+Uptime: 38 days,  22 hours,  58 minutes
+
+### show system interface
+
+
+config system interface
+    edit "mgmt"
+        set vdom "root"
+        set ip 192.168.1.99 255.255.255.0
+        set allowaccess ping https ssh
+        set type physical
+        set role lan
+    next
+    edit "port1"
+        set vdom "root"
+        set ip 203.0.113.10 255.255.255.0
+        set allowaccess https ssh
+        set type physical
+        set alias "WAN1"
+        set role wan
+    next
+    edit "port16"
+        set vdom "root"
+        set ip 192.0.2.11 255.255.255.0
+        set allowaccess ping https ssh snmp
+        set type physical
+        set alias "LAN"
+        set role lan
+    next
+    edit "lan"
+        set vdom "root"
+        set type hard-switch
+    next
+end
+
+### show full-configuration system ha
+
+
+config system ha
+    set group-name "cluster"
+    set mode a-p
+    set hbdev "ha" 0 "port14" 0 
+    set override disable
+end
+
+### diagnose sys ha status
+
+
+HA information
+Statistics
+        traffic.local = s:0 p:668868384 b:168542551985
+        activity.ha_id_changes = 2
+
+Model=200, Mode=2 Group=0 Debug=0
+nvcluster=1, ses_pickup=0, delay=0
+
+[Debug_Zone HA information]
+HA group member information: is_manage_primary=1.
+FG201FTK26000001:      Primary, serialno_prio=1, usr_priority=128, hostname=FGT-DC
+FG201FTK26000002:    Secondary, serialno_prio=0, usr_priority=64, hostname=FortiGate-201F
+
+[Kernel HA information]
+vcluster 1, state=work, primary_ip=169.254.0.2, primary_id=0, silent=0
+FG201FTK26000001:      Primary, ha_prio/o_ha_prio=0/0
+FG201FTK26000002:    Secondary, ha_prio/o_ha_prio=1/1
+
+### get hardware nic lan
+
+
+Description         :FortiASIC NP6XLITE Adapter
+Driver Name         :FortiASIC NP6XLITE Driver
+Board               :201F
+Current_HWaddr       00:09:0f:09:00:0e
+Permanent_HWaddr     aa:bb:cc:00:10:0e
+========== Link Status ==========
+Admin               :up
+netdev status       :down
+Speed               :N/A
+Duplex              :N/A
+link_status         :Down
+============ Counters ===========
+Rx Pkts             :0
+Rx Bytes            :0
+Tx Pkts             :0
+Tx Bytes            :0
+Host Tx dropped     :0
+Member Ports        :
+                [00]: port13
+
+### get hardware nic npu0_vlink0
+
+
+Command fail. Return code -1
+
+### get hardware nic port16
+
+
+Description         :FortiASIC NP6XLITE Adapter
+Driver Name         :FortiASIC NP6XLITE Driver
+Board               :201F
+Current_HWaddr       00:09:0f:09:00:11
+Permanent_HWaddr     aa:bb:cc:00:10:11
+========== Link Status ==========
+Admin               :up
+netdev status       :up
+Speed               :1000
+Duplex              :Full
+link_status         :Up
+============ Counters ===========
+Rx Pkts             :6070962
+Rx Bytes            :3642577200
+Tx Pkts             :5579550
+Tx Bytes            :4692008483
+Host Tx dropped     :0
+
+### get hardware nic port1
+
+
+Description         :FortiASIC NP6XLITE Adapter
+Driver Name         :FortiASIC NP6XLITE Driver
+Board               :201F
+Current_HWaddr       00:09:0f:09:00:02
+Permanent_HWaddr     aa:bb:cc:00:10:02
+========== Link Status ==========
+Admin               :up
+netdev status       :up
+Speed               :1000
+Duplex              :Full
+link_status         :Up
+============ Counters ===========
+Rx Pkts             :1586572
+Rx Bytes            :951943200
+Tx Pkts             :1792688
+Tx Bytes            :1729625474
+Host Tx dropped     :0
+
+### get hardware nic ha
+
+
+Description         Intel(R) Gigabit Ethernet Linux Driver
+Driver_Name         igb
+System_Device_Name  ha
+Current_HWaddr      00:09:0f:09:00:01
+Permanent_HWaddr    aa:bb:cc:00:10:01
+
+Link                up
+Speed               1000
+Duplex              full
+FlowControl         current:3/requested:3
+Interrupt mode      MSI-X
+
+Rx_Packets          25966351
+Tx_Packets          29372623
+Rx_Bytes            10386540400
+Tx_Bytes            14686311500
+Rx_Errors           120
+Tx_Errors           0
+Rx_Dropped          0
+Collisions          0
+Rx_Over_Errors      0
+Rx_CRC_Errors       120
+Rx_Frame_Errors     0
+Tx_Aborted_Errors   0
+Tx_Window_Errors    0
+Rx_Frame_Too_Longs  0
+
+### get hardware nic mgmt
+
+
+Description         Intel(R) Gigabit Ethernet Linux Driver
+Driver_Name         igb
+System_Device_Name  mgmt
+Current_HWaddr      00:09:0f:09:00:00
+Permanent_HWaddr    aa:bb:cc:00:10:00
+
+Link                down
+Speed               N/A
+Duplex              N/A
+FlowControl         current:3/requested:3
+Interrupt mode      MSI-X
+
+Rx_Packets          0
+Tx_Packets          0
+Rx_Bytes            0
+Tx_Bytes            0
+Rx_Errors           0
+Tx_Errors           0
+Rx_Dropped          0
+Collisions          0
+Rx_Over_Errors      0
+Rx_CRC_Errors       0
+Rx_Frame_Errors     0
+Tx_Aborted_Errors   0
+Tx_Window_Errors    0
+Rx_Frame_Too_Longs  0
+
+### diagnose lldprx port details
+
+
+FGT-DC # get system status
+Version: FortiGate-201F v7.4.13,build2933,260929 (GA.M)
+Serial-Number: FG201FTK26000001
+Hostname: FGT-DC
+Current HA mode: a-p, primary
+
+FGT-DC # get system interface physical
+== [onboard]
+        ==[ha]
+                mode: static
+                ip: 0.0.0.0 0.0.0.0
+                ipv6: ::/0
+                status: up
+                speed: 1000Mbps (Duplex: full)
+                FEC: none
+        ==[mgmt]
+                mode: static
+                ip: 192.168.1.99 255.255.255.0
+                ipv6: ::/0
+                status: down
+                speed: n/a
+                FEC: none
+        ==[port1]
+                mode: static
+                ip: 203.0.113.10 255.255.255.0
+                ipv6: ::/0
+                status: up
+                speed: 1000Mbps (Duplex: full)
+                FEC: none
+        ==[port16]
+                mode: static
+                ip: 192.0.2.11 255.255.255.0
+                ipv6: ::/0
+                status: up
+                speed: 1000Mbps (Duplex: full)
+                FEC: none
+
+FGT-DC # exit

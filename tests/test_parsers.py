@@ -136,9 +136,58 @@ class TestFortiGate(unittest.TestCase):
     def test_backup_conf_only(self):
         devices, _, _ = analyze("FGT-BRANCH.conf")
         r = devices[0]
-        self.assertEqual((r["Hostname"], r["Model"], r["Firmware Version"]), ("FGT-BRANCH", "FG60F", "v7.0.15 build0632"))
+        # 型號：首行平台代碼 FG60F 與 config system global 的 alias「FortiGate-60F」對得上 → 用 alias
+        self.assertEqual((r["Hostname"], r["Model"], r["Firmware Version"]),
+                         ("FGT-BRANCH", "FortiGate-60F", "v7.0.15 build0632"))
         self.assertEqual(r["OOB IP"], "192.168.10.1")
         self.assertEqual((r["CPU Usage"], r["Fan Status"], r["Power Status"]), ("N/A", "N/A", "N/A"))
+        self.assertEqual(r["HA Role"], "Standalone")                       # 沒有 config system ha
+
+    def test_tac_report_with_diagnose_ha_and_conf_merged(self):
+        """
+        execute tac report（「### 指令」區段）+ 同 hostname 的 .conf：
+          get system performance status 只在 TAC 內 → CPU / Memory / Uptime 要讀得到
+          HA 成員只有 diagnose sys ha status → 列出對端序號，對端 hostname 不同步（仍為出廠名稱）
+          .conf 沒有序號 → 併入 CLI 那一列，不另列一台
+        """
+        devices, _, results = analyze("FGT-DC_tac.log", "FGT-DC.conf")
+        self.assertEqual(len(devices), 2)
+        primary, peer = devices
+        self.assertEqual((primary["HA Role"], primary["Serial Number"]), ("Primary", "FG201FTK26000001"))
+        self.assertEqual((peer["HA Role"], peer["Serial Number"]), ("Secondary", "FG201FTK26000002"))
+        self.assertEqual((peer["Hostname"], peer["Model"]), ("○ (HA)", "FortiGate-201F"))
+        self.assertEqual(primary["OOB IP"], "192.0.2.11")                  # 略過出廠 IP 192.168.1.99 的 mgmt
+        self.assertEqual(primary["CPU Usage"], "3%")
+        self.assertIn("(56.0%)", primary["Memory Usage"])
+        self.assertEqual((primary["Uptime"], primary["Sessions"]), ("38 days, 22 hours, 58 minutes", "4682（1 分鐘平均）"))
+        self.assertEqual(primary["Power Status"], "異常")                  # PSU [2] LOST
+        self.assertEqual(primary["Fan Status"], "異常")                    # sensor detail：FAN 2 Alarm : Yes
+        self.assertEqual(primary["HA Status"], "Priority 128")
+        self.assertEqual(peer["HA Status"], "Priority 64｜Hostname FortiGate-201F")
+        # 對端的 CPU / 感測 / 運作時間在本機 Log 看不到
+        self.assertEqual({peer[k] for k in ("CPU Usage", "Fan Status", "Power Status", "Uptime", "Last Reboot")},
+                         {"N/A"})
+        self.assertEqual(primary["Source File"], "FGT-DC_tac.log｜FGT-DC.conf")
+
+    def test_conf_only_ha_mode_and_oob(self):
+        r = analyze("FGT-DC.conf")[0][0]
+        self.assertEqual((r["HA Role"], r["Model"], r["OOB IP"]), ("HA (a-p)", "FortiGate-201F", "192.0.2.11"))
+
+    def test_conf_model_code(self):
+        m = cla.FortigateParser.conf_model
+        self.assertEqual(m("FG201F", ""), "FortiGate-201F")
+        self.assertEqual(m("FGT60E", ""), "FortiGate-60E")
+        self.assertEqual(m("FGVM64", "FortiGate-VM64"), "FortiGate-VM64")   # alias 與代碼對得上
+        self.assertEqual(m("FG201F", "Edge-FW"), "FortiGate-201F")           # alias 被改過 → 不採用
+        self.assertEqual(m("FGVMK6", ""), "FGVMK6")                          # 對不出型號就保留代碼
+        self.assertEqual(m("FG3K2D", ""), "FG3K2D")
+
+    def test_tac_index_skips_failed_commands(self):
+        p = cla.FortigateParser(read_fixture("FGT-DC_tac.log"), "FGT-DC_tac.log")
+        nics = dict(p.idx.find_all("get hardware nic"))
+        self.assertNotIn(("npu0_vlink0",), nics)                           # Command fail. Return code -1
+        self.assertIn(("mgmt",), nics)
+        self.assertTrue(p.cmd("get system performance status").startswith("CPU states"))
 
 
 class TestAruba(unittest.TestCase):
