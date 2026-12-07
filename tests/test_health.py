@@ -197,6 +197,23 @@ class TestHealthEdgeCases(unittest.TestCase):
         self.assertIn("需補收 show interface", cx.top_issue())
         self.assertNotIn("此平台未支援", [d.result for d in hr.devices])
 
+    def test_fortigate_tac_report_and_conf(self):
+        """
+        execute tac report 的 get hardware nic：NP6XLITE「Rx Pkts :N」與 igb「Rx_CRC_Errors   N」兩種格式；
+        lan（硬體交換器）/ npu0_vlink0（Command fail）不是實體介面；同資料夾、排序在前的 .conf
+        （無介面資料）不會蓋掉有資料的 Log。
+        """
+        hr = cla.analyze_health(FX, log=lambda _m: None)
+        dev = {d.host: d for d in hr.devices}["FGT-DC"]
+        self.assertEqual(dev.source, "FGT-DC_tac.log")
+        rows = {r.name: r for r in dev.rows}
+        self.assertEqual(sorted(rows), ["ha", "mgmt", "port1", "port16"])
+        self.assertEqual(rows["ha"].counters["crc"], 120)
+        self.assertEqual((rows["ha"].status, rows["ha"].speed, rows["ha"].duplex), ("connected", "1000", "full"))
+        self.assertEqual(rows["mgmt"].status, "notconnect")
+        self.assertEqual(rows["port16"].counters["in_pkts"], 6070962)
+        self.assertEqual(sorted(dev.serials), ["FG201FTK26000001", "FG201FTK26000002"])
+
     def test_tech_section_ignores_table_rules(self):
         text = ("------------------ show interfaces counters ------------------\n"
                 "Port       InUcastPkts\n---------- ------------ ------------ ------------\ngi1/0/1  5\n")

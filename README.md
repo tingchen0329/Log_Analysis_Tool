@@ -229,7 +229,7 @@ python -m http.server -d _site 8000            # 開啟 http://localhost:8000/
 
 - Log 沒有收介面指令的設備標示「無介面資料」；只有狀態（例：AOS-CX show tech 只有 `show interface brief`、AireOS show tech-support 只有 `Show port summary`）會判斷 err-disabled / 半雙工，並註明「只有介面狀態、沒有計數器」與要補收的指令。
 - AOS-CX、C1300 的 show tech 之外，另外在提示符下執行的指令（例：`6300# show interface`）也會讀到。
-- FortiGate `diagnose hardware deviceinfo nic` 的欄位名稱依網卡驅動不同（Fortinet 文件註明），已支援 `Rx_CRC_Errors   :0` 與 `Rx_Packets=123` 兩種格式；遇到沒對應到的欄位請提供 Log 樣本。
+- FortiGate `diagnose hardware deviceinfo nic` / `get hardware nic` 的欄位名稱依網卡驅動不同（Fortinet 文件註明），已支援 `Rx_CRC_Errors   :0`、`Rx_Packets=123` 與 igb 驅動沒有冒號的 `Rx_CRC_Errors       0` 三種格式；NP6XLITE 的 port 只有封包 / bytes 計數器（沒有 CRC 欄位）。遇到沒對應到的欄位請提供 Log 樣本。
 
 **判斷規則**（所有平台先轉成相同的計數器名稱，再套同一組規則）
 
@@ -374,13 +374,16 @@ show interface transceiver detail
 
 ### FortiGate
 
-`.conf` 備份檔只有設定（Hostname、型號、版本、管理 IP），健康資訊需另外收集 CLI：
+`.conf` 備份檔只有設定（Hostname、型號、版本、管理 IP、HA 模式），健康資訊需另外收集 CLI。
+`execute tac report` 的輸出（`### get system performance status`、`### diagnose sys ha status`、`### get hardware nic <port>` 等區段）也讀得到；同一台的 `.conf` 與 CLI Log 一起放入時會依 Hostname 合併成一列。
 
 ```
 get system status
 get system performance status
 get system ha status
+diagnose sys ha status
 execute sensor list
+execute sensor detail
 execute log display
 show system interface
 # 介面健康檢查（V24；transceiver 指令 V25）：nic 指令每個實體 port 各執行一次
