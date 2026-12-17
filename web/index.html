@@ -112,11 +112,21 @@
   .selection-head strong { font-size: 14px; }
   details { margin-top: 6px; }
   summary { cursor: pointer; color: var(--muted); font-size: 13px; }
-  .files { margin: 6px 0 0; padding: 0; list-style: none; max-height: 180px; overflow: auto; font-size: 13px;
-           border: 1px solid var(--line); border-radius: 8px; }
-  .files li { padding: 4px 10px; border-bottom: 1px solid var(--line); display: flex; gap: 10px; }
+  .files-box { margin: 6px 0 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .files-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 6px 10px;
+                border-bottom: 1px solid var(--line); font-size: 13px; }
+  .files-head .tip { margin-left: auto; color: var(--muted); font-size: 12px; }
+  .pick-all { display: inline-flex; align-items: center; gap: 6px; padding: 3px 12px 3px 8px; border-radius: 22px;
+              border: 1px solid var(--line); cursor: pointer; user-select: none; font-weight: 600; }
+  .pick-all:hover, .pick-all:focus-within { border-color: var(--accent); color: var(--accent); }
+  .files-box input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+  .files { margin: 0; padding: 0; list-style: none; max-height: 260px; overflow: auto; font-size: 13px; }
+  .files li { border-bottom: 1px solid var(--line); }
   .files li:last-child { border-bottom: none; }
-  .files li span:last-child { margin-left: auto; color: var(--muted); white-space: nowrap; }
+  .files label { display: flex; align-items: center; gap: 10px; padding: 4px 10px; cursor: pointer; user-select: none; }
+  .files label:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+  .files .size { margin-left: auto; color: var(--muted); white-space: nowrap; }
+  .files li.off .name { color: var(--muted); text-decoration: line-through; }
   .skipped { color: var(--muted); font-size: 13px; margin-top: 4px; }
 
   .run { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
@@ -285,8 +295,15 @@
         <button class="btn link" type="button" id="clear">清除</button>
       </div>
       <details>
-        <summary>檔案清單</summary>
-        <ul class="files" id="file-list"></ul>
+        <summary>檔案清單（可勾選要分析的檔案）</summary>
+        <div class="files-box">
+          <div class="files-head">
+            <label class="pick-all" title="第一次點全選、再點一次全不選"><input type="checkbox" id="select-all"> Select All</label>
+            <span id="pick-count"></span>
+            <span class="tip">按住 Shift 點選可一次勾選 / 取消一段</span>
+          </div>
+          <ul class="files" id="file-list"></ul>
+        </div>
       </details>
       <div class="skipped" id="skipped"></div>
     </div>
@@ -450,8 +467,12 @@
   });
 
   // ── 狀態 ───────────────────────────────────────────────────────────────────
-  const selected = new Map();          // 檔名 → File
+  const selected = new Map();          // 檔名 → File（已載入的全部檔案）
+  const excluded = new Set();          // 檔案清單中取消勾選的檔名；新加入的檔案預設勾選
+  let lastPick = -1;                   // Shift 連續勾選的起點（排序後的索引）
   let skipped = 0;
+  // 實際要分析的檔案 = 已載入且仍勾選的
+  const chosenEntries = () => [...selected].filter(([name]) => !excluded.has(name));
   let ready = false;
   let running = false;
   let job = "";                        // 執行中的工作：analyze / compare / health（決定進度顯示在哪一頁）
@@ -477,8 +498,9 @@
     return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   }
   function updateRunButton() {
-    $("run").disabled = !ready || running || selected.size === 0;
-    $("run-health").disabled = !ready || running || selected.size === 0;
+    const none = chosenEntries().length === 0;
+    $("run").disabled = !ready || running || none;
+    $("run-health").disabled = !ready || running || none;
     $("run-compare").disabled = !ready || running || !reports.old || !reports.new;
   }
 
@@ -528,22 +550,67 @@
     }
     renderSelection();
   }
+  const sortedNames = () => [...selected.keys()].sort((a, b) => a.localeCompare(b));
+  // 只更新勾選狀態與數量（不重建清單，捲動位置不變）
+  function renderPicks() {
+    const chosen = chosenEntries();
+    const size = chosen.reduce((sum, [, f]) => sum + f.size, 0);
+    const partial = chosen.length !== selected.size;
+    const sizeText = chosen.length ? formatSize(size) : "0 KB";
+    $("selection-count").textContent = partial
+      ? `已選 ${chosen.length} / ${selected.size} 個 Log（${sizeText}）`
+      : `已選 ${selected.size} 個 Log（${sizeText}）`;
+    $("pick-count").textContent = partial ? `已勾選 ${chosen.length} / ${selected.size}` : `已全選 ${selected.size} 個`;
+    const all = $("select-all");
+    all.checked = chosen.length > 0 && !partial;
+    all.indeterminate = chosen.length > 0 && partial;
+    for (const box of $("file-list").querySelectorAll("input[type=checkbox]")) {
+      box.checked = !excluded.has(box.dataset.name);
+      box.closest("li").classList.toggle("off", !box.checked);
+    }
+    updateRunButton();
+  }
   function renderSelection() {
-    const total = [...selected.values()].reduce((sum, f) => sum + f.size, 0);
     $("selection").classList.toggle("show", selected.size > 0 || skipped > 0);
-    $("selection-count").textContent = `已選 ${selected.size} 個 Log（${formatSize(total)}）`;
     const list = $("file-list");
-    list.replaceChildren(...[...selected.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([name, f]) => {
+    list.replaceChildren(...sortedNames().map((name, i) => {
       const li = document.createElement("li");
-      const n = document.createElement("span"); n.textContent = name;
-      const s = document.createElement("span"); s.textContent = formatSize(f.size);
-      li.append(n, s);
+      const label = document.createElement("label");
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.dataset.name = name;
+      box.dataset.index = String(i);
+      const n = document.createElement("span"); n.className = "name"; n.textContent = name;
+      const s = document.createElement("span"); s.className = "size"; s.textContent = formatSize(selected.get(name).size);
+      label.append(box, n, s);
+      li.append(label);
       return li;
     }));
     $("skipped").textContent = skipped ? `已略過 ${skipped} 個非 Log 檔案（只收 .log / .txt / .conf）` : "";
-    updateRunButton();
+    lastPick = -1;
+    renderPicks();
   }
-  $("clear").addEventListener("click", () => { selected.clear(); skipped = 0; renderSelection(); });
+  // 勾選單一檔案；按住 Shift 時把上一次點的位置到這一個之間都設成同樣狀態
+  $("file-list").addEventListener("click", (e) => {
+    const box = e.target;
+    if (!(box instanceof HTMLInputElement) || box.type !== "checkbox") return;
+    const i = Number(box.dataset.index);
+    const names = sortedNames();
+    const [from, to] = e.shiftKey && lastPick >= 0 ? [Math.min(lastPick, i), Math.max(lastPick, i)] : [i, i];
+    for (const name of names.slice(from, to + 1)) {
+      if (box.checked) excluded.delete(name); else excluded.add(name);
+    }
+    lastPick = i;
+    renderPicks();
+  });
+  // Select All：不是全選時 → 全選；已全選 → 全不選（第一次點全選、再點一次全不選）
+  $("select-all").addEventListener("click", () => {
+    if (excluded.size) excluded.clear();
+    else for (const name of selected.keys()) excluded.add(name);
+    lastPick = -1;
+    renderPicks();
+  });
+  $("clear").addEventListener("click", () => { selected.clear(); excluded.clear(); skipped = 0; renderSelection(); });
 
   $("pick-folder").addEventListener("click", () => $("folder-input").click());
   $("pick-files").addEventListener("click", () => $("files-input").click());
@@ -850,17 +917,18 @@
   }
 
   $("run").addEventListener("click", async () => {
-    if (!ready || running || !selected.size) return;
+    const chosen = chosenEntries();
+    if (!ready || running || !chosen.length) return;
     running = true;
     job = "analyze";
     updateRunButton();
     $("result").classList.remove("show");
     setProgress(0, 1);
     setStatus("讀取檔案…");
-    logLine(`開始分析 ${selected.size} 個檔案`);
+    logLine(`開始分析 ${chosen.length} 個檔案`);
     try {
       const files = [];
-      for (const [name, file] of selected) files.push({ name, data: await file.arrayBuffer() });
+      for (const [name, file] of chosen) files.push({ name, data: await file.arrayBuffer() });
       worker.postMessage({ type: "analyze", files }, files.map((f) => f.data));
     } catch (err) {
       running = false;
@@ -957,17 +1025,18 @@
   }
 
   $("run-health").addEventListener("click", async () => {
-    if (!ready || running || !selected.size) return;
+    const chosen = chosenEntries();
+    if (!ready || running || !chosen.length) return;
     running = true;
     job = "health";
     updateRunButton();
     $("result-health").classList.remove("show");
     $("bar-health").style.width = "0";
     setStatusHealth("讀取檔案…");
-    logLine(`開始介面健康檢查 ${selected.size} 個檔案`);
+    logLine(`開始介面健康檢查 ${chosen.length} 個檔案`);
     try {
       const files = [];
-      for (const [name, file] of selected) files.push({ name, data: await file.arrayBuffer() });
+      for (const [name, file] of chosen) files.push({ name, data: await file.arrayBuffer() });
       worker.postMessage({ type: "health", files }, files.map((f) => f.data));
     } catch (err) {
       running = false;
