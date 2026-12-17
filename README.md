@@ -4,7 +4,7 @@
 
 ![Python](https://img.shields.io/badge/Python-3.8%2B-blue?logo=python)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Web-lightgrey)
-![Version](https://img.shields.io/badge/Version-V25-green)
+![Version](https://img.shields.io/badge/Version-V26-green)
 
 ---
 
@@ -100,8 +100,9 @@ python Cisco_Log_Analysis.py <Log資料夾> --health -o 介面健康檢查.xlsx
 
 👉 **https://tingchen0329.github.io/Log_Analysis_Tool/**
 
-1. 開啟網頁，等右上角顯示「就緒（V25）」。
+1. 開啟網頁，等右上角顯示「就緒（V26）」。
 2. 把 Log 資料夾或檔案拖曳到網頁（或按「選擇資料夾」「選擇檔案」，會一併讀取子資料夾）。
+   展開「檔案清單」可取消不要分析的檔案（預設全選；「Select All」全選 ↔ 全不選；按住 Shift 可連續勾選）。
 3. 按「開始分析」→「下載 Excel 報表」。
 
 維護設備比對在「維護設備比對」標籤頁（可直接開啟 [#compare](https://tingchen0329.github.io/Log_Analysis_Tool/#compare)）；

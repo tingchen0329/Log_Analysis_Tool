@@ -42,6 +42,8 @@
 #   17. 程式進入點          無參數開 GUI；帶參數為 CLI
 #
 # 版本：見 APP_VERSION；V19 起的完整版本紀錄見 CHANGELOG.md
+# V26 重點：網頁版檔案清單可逐檔勾選 / 取消（預設全選、Select All 全選 ↔ 全不選、Shift 連續勾選），
+#   只分析勾選的檔案（解析引擎與 V25 相同）
 # V25 重點：
 #   - 介面健康檢查加入光模組 DOM（IOS-XE / NX-OS / AOS-CX / C1300 / FortiGate），依模組自帶的 Alarm / Warning
 #     門檻判定，光功率只判已連線的 port
@@ -86,7 +88,7 @@ except ImportError:                                   # pragma: no cover
 # 1. 全域常數
 # ==============================================================================
 
-APP_VERSION = "V25"
+APP_VERSION = "V26"
 MARK = "○"                       # Stack / HA 非首列「與首列共用」標記
 
 # ── Syslog：擷取等級 0~4（保留時間戳記），並排除雜訊 ─────────────────────────
