@@ -42,8 +42,10 @@
 #   17. 程式進入點          無參數開 GUI；帶參數為 CLI
 #
 # 版本：見 APP_VERSION；V19 起的完整版本紀錄見 CHANGELOG.md
-# V26 重點：網頁版檔案清單可逐檔勾選 / 取消（預設全選、Select All 全選 ↔ 全不選、Shift 連續勾選），
-#   只分析勾選的檔案（解析引擎與 V25 相同）
+# V26 重點：
+#   - 網頁版檔案清單可逐檔勾選 / 取消（預設全選、Select All 全選 ↔ 全不選、Shift 連續勾選）
+#   - 光纖鏈路：CDP / LLDP 配對兩端，算鏈路損耗（對端 Tx − 本端 Rx），Rx 異常時判斷是光纖路徑還是對端發射；
+#     新規則「光模組 Rx 餘裕不足」（距 Low Warn 不到 3 dB，Cisco 27042）；報表新增「光纖鏈路」分頁
 # V25 重點：
 #   - 介面健康檢查加入光模組 DOM（IOS-XE / NX-OS / AOS-CX / C1300 / FortiGate），依模組自帶的 Alarm / Warning
 #     門檻判定，光功率只判已連線的 port
@@ -2732,6 +2734,14 @@ DOC_DOM_CX = ("https://arubanetworking.hpe.com/techdocs/AOS-CX/10.14/HTML/fundam
 DOC_DOM_C1300 = ("https://www.cisco.com/c/en/us/td/docs/switches/campus-lan-switches-access/Catalyst-1200-and-1300-Switches/"
                  "cli/C1300-cli/phy-diagnostics-commands.html")
 DOC_DOM_FGT = "https://docs.fortinet.com/document/fortigate/7.6.1/administration-guide/620045"
+DOC_LINK_BUDGET = ("https://www.cisco.com/c/en/us/support/docs/optical-networking/"
+                   "ons-15454-sonet-multiservice-provisioning-platform-mspp/27042-max-att-27042.html")
+DOC_CDP = "https://www.cisco.com/E-Learning/bulk/public/tac/cim/cib/using_cisco_ios_software/cmdrefs/show_cdp_neighbors.htm"
+DOC_CX_LLDP = ("https://arubanetworking.hpe.com/techdocs/AOS-CX/10.14/HTML/fundamentals_6200/Content/Chp_Dev_disc/"
+               "LLDP_cmds/sho-lld-nei-inf-10.htm")
+# Rx 餘裕：距模組 Low Warn 門檻不到此值（dB）時列「注意」。依 Cisco 27042 的系統餘裕
+# 「patch cords, cable bend, unpredictable optical attenuation events … around 3dB」
+DOM_RX_MARGIN_DB = 3.0
 
 # (等級, 規則, 條件, 說明, 官方文件)：報表「判斷規則」分頁
 HEALTH_RULES = [
@@ -2761,6 +2771,15 @@ HEALTH_RULES = [
      "超過模組自己回報的告警（Alarm）門檻為嚴重、警告（Warning）門檻為警告；Tx / Rx 光功率與 Tx bias 只在已連線時判定",
      "門檻由光模組提供，不另訂數字；分級依 Cisco Meraki DOM（Alarm = Critical、Warning = Warning）。"
      "處理：比對對端光功率，換已知正常的光模組 / 跳線 / port 測試（Cisco 226619）", DOC_DOM_LEVEL),
+    ("注意", "光模組 Rx 餘裕不足",
+     f"已連線、Rx 光功率還沒到 Low Warn 門檻，但只差不到 {DOM_RX_MARGIN_DB:g} dB",
+     "Cisco 27042：系統餘裕（跳線、彎折、不可預期的衰減）約 3 dB；餘裕不足時接頭髒污或多一段跳線就會告警。"
+     "模組沒有提供門檻（例：AOS-CX 只有 Recent Alarms）時不判斷", DOC_LINK_BUDGET),
+    ("定位", "光纖鏈路損耗（對端 Tx − 本端 Rx）",
+     "兩端的 Log 都有光模組讀值，且 CDP / LLDP 鄰居對得到對端 port",
+     "不另訂損耗門檻（依距離、光纖種類、接頭數而異）。本端 Rx 異常時：對端 Tx 正常 → 問題在光纖路徑"
+     "（接頭、跳線、配線架、彎折）；對端 Tx 也異常 → 先處理對端光模組（Cisco 226619 步驟：檢查鄰居設備資料）",
+     DOC_DOM),
     ("僅供參考", "Link down / Link transitions", "Cisco：Log 內 down 次數；AOS-CX：Link transitions",
      "不列入判定：Log 涵蓋期間不一定、終端關機 / 省電也會 down；真正的 flap 由 link-flap err-disable 規則判斷",
      DOC_FLAP),
@@ -2771,17 +2790,22 @@ HEALTH_RULES = [
 HEALTH_PLATFORMS = [
     ("Cisco IOS / IOS-XE / C9800", "show interfaces\nshow interfaces status\nshow interfaces counters errors\n"
      "show interfaces status err-disabled\nshow errdisable recovery\nshow logging\n"
-     "show interfaces transceiver detail",
+     "show interfaces transceiver detail\nshow cdp neighbors detail\nshow lldp neighbors detail",
      "CRC、runts、giants、collisions、late collision、overrun、ignored、no buffer、output errors、"
      "Total output drops（C9000 以 bytes 計）；FCS-Err / Align-Err / Single-Col… 由 counters errors 補；"
-     "光模組：值後旗標 ++ / + / - / --，與 High Alarm / High Warn / Low Warn / Low Alarm 門檻", DOC_PORT),
-    ("Cisco NX-OS", "show interface\nshow interface status\nshow logging\nshow interface transceiver details",
+     "光模組：值後旗標 ++ / + / - / --，與 High Alarm / High Warn / Low Warn / Low Alarm 門檻；"
+     "對端：CDP「Interface: … Port ID (outgoing port): …」、LLDP「Local Intf / Port id / System Name」", DOC_PORT),
+    ("Cisco NX-OS", "show interface\nshow interface status\nshow logging\nshow interface transceiver details\n"
+     "show cdp neighbors detail\nshow lldp neighbors detail",
      "CRC、Stomped CRC、output discard、collision、late collision；"
-     "光模組：Current Measurement + 旗標，門檻順序 Alarm High / Alarm Low / Warning High / Warning Low", DOC_STOMP),
-    ("Aruba AOS-CX", "show interface\nshow interface brief\nshow interface transceiver detail",
+     "光模組：Current Measurement + 旗標，門檻順序 Alarm High / Alarm Low / Warning High / Warning Low；"
+     "對端：CDP Device ID 的「(序號)」會去掉，LLDP「Local Port id」", DOC_STOMP),
+    ("Aruba AOS-CX", "show interface\nshow interface brief\nshow interface transceiver detail\n"
+     "show lldp neighbor-info detail（或 show lldp neighbor-info）",
      "Statistic 表 RX / TX：Packets、Errors、CRC/FCS、Collision、Runts、Giants、Dropped(TX→Output drops)；"
      "Full-/Half-duplex、Speed；Link transitions（僅參考）；State information「Disabled by …」→ err-disabled；"
-     "光模組：Status 區塊的值 + Recent Alarms（例：Rx power low alarm）", DOC_CX_INT),
+     "光模組：Status 區塊的值 + Recent Alarms（例：Rx power low alarm）；"
+     "對端：「Port」「Neighbor Chassis-Name」「Neighbor Port-ID」", DOC_CX_INT),
     ("Cisco C1300", "show interfaces status\nshow interfaces counters detailed（或 show interfaces counters gi1/0/1…）\n"
      "show errdisable interfaces\nshow fiber-ports optical-transceiver",
      "FCS Errors → CRC；Single / Multiple / Excessive Collision Frames → collisions；Late Collisions；"
@@ -2901,6 +2925,7 @@ class Finding:
     level: int
     title: str                       # 一句話說明（含數字）
     advice: str                      # 建議處理方式
+    key: str = ""                    # 規則代碼（dom:rx = Rx 光功率；對端資料補充建議時用）
 
 
 @dataclass
@@ -2920,6 +2945,13 @@ class IfaceRow:
     drop_pct: Optional[float] = None
     dom: Dict[str, "DomReading"] = field(default_factory=dict)   # 光模組：temp / volt / bias / tx / rx
     findings: List[Finding] = field(default_factory=list)
+    rx_margin: Optional[float] = None     # Rx − Low Warn（dB）；模組沒提供門檻時為 None
+    nbr_host: str = ""                    # CDP / LLDP 回報的對端設備與 port（原樣）
+    nbr_port: str = ""
+    peer: str = ""                        # 對到的對端「Hostname port」（對端 Log 沒放入時為 CDP / LLDP 原樣）
+    peer_tx: Optional[float] = None       # 對端 Tx 光功率（dBm）
+    peer_tx_rank: int = 0                 # 對端 Tx 狀態：0 正常、1 Warning、2 Alarm
+    loss: Optional[float] = None          # 鏈路損耗 = 對端 Tx − 本端 Rx（dB）
 
     @property
     def level(self) -> int:
@@ -3205,7 +3237,105 @@ def _dom_finding(param: str, r: DomReading) -> Optional[Finding]:
     text, idx = DOM_STATE_TEXT.get(state, (state, None))
     limit = f" {r.limits[idx]:g} {unit}" if idx is not None and r.limits and len(set(r.limits)) > 1 else ""
     value = f" {r.value:.2f} {unit}" if r.value is not None else ""
-    return Finding(LV_CRIT if rank == 2 else LV_WARN, f"光模組 {label}{value}（{text}{limit}）", DOM_ADVICE[param])
+    return Finding(LV_CRIT if rank == 2 else LV_WARN, f"光模組 {label}{value}（{text}{limit}）", DOM_ADVICE[param],
+                   key=f"dom:{param}")
+
+
+def rx_margin(r: DomReading) -> Optional[float]:
+    """Rx − Low Warn 門檻（dB）；沒有讀值或模組沒提供門檻（全部相同）時為 None。"""
+    if r.value is None or not r.limits or len(set(r.limits)) <= 1:
+        return None
+    return r.value - r.limits[2]
+
+
+# ── 對端（CDP / LLDP 鄰居）────────────────────────────────────────────────
+# 用途：兩端 Log 都放入時把光纖兩端配成一對，算鏈路損耗（對端 Tx − 本端 Rx），並判斷 Rx 異常是光纖路徑還是對端發射。
+#   Cisco IOS / NX-OS  show cdp neighbors detail：「Device ID: SW2」…「Interface: Te1/1/1,  Port ID (outgoing port): Te1/0/1」
+#                      NX-OS Device ID 會帶序號「N9K-2(FDO123…)」，另有「System Name:」
+#   Cisco IOS / NX-OS  show lldp neighbors detail：「Local Intf: Te1/1/1」（NX-OS：「Local Port id:」）、「Port id:」、「System Name:」
+#   Aruba AOS-CX       show lldp neighbor-info detail：「Port : 1/1/49」「Neighbor Chassis-Name : …」「Neighbor Port-ID : …」
+#                      show lldp neighbor-info：LOCAL-PORT CHASSIS-ID PORT-ID PORT-DESC TTL SYS-NAME 表格
+CDP_ENTRY_RE = re.compile(r"^[ \t]*Device ID[ \t]*:[ \t]*(\S.*?)[ \t]*$", re.M)
+CDP_IFACE_RE = re.compile(r"^[ \t]*Interface[ \t]*:[ \t]*([^,\n]+?)[ \t]*,[ \t]*Port ID \(outgoing port\)[ \t]*:"
+                          r"[ \t]*(\S.*?)[ \t]*$", re.M)
+LLDP_FIELD_RE = re.compile(r"^[ \t]*(Local Intf|Local Port id|Chassis id|Port id|System Name)[ \t]*:[ \t]*(.*?)[ \t]*$",
+                           re.I)
+CX_LLDP_FIELD_RE = re.compile(r"^[ \t]*(Port|Neighbor Chassis-Name|Neighbor Port-ID)[ \t]*:[ \t]*(.*?)[ \t]*$", re.I)
+CX_LLDP_ROW_RE = re.compile(r"^(\d+/\d+/\d+)\s+(\S+)\s+(\S+)\s+.*?\s(\d+)\s+(\S+)\s*$")
+
+
+def neighbor_name(name: str) -> str:
+    """CDP / LLDP 回報的設備名稱：去掉 NX-OS 的「(序號)」與前後空白。"""
+    return re.sub(r"\([^)]*\)\s*$", "", name.strip()).strip()
+
+
+def parse_cdp_detail(text: str) -> Dict[str, Tuple[str, str]]:
+    """show cdp neighbors detail → {本端介面: (對端設備, 對端 port)}；NX-OS 有 System Name 時優先用。"""
+    out: Dict[str, Tuple[str, str]] = {}
+    heads = list(CDP_ENTRY_RE.finditer(text))
+    for i, m in enumerate(heads):
+        block = text[m.end():heads[i + 1].start() if i + 1 < len(heads) else len(text)]
+        name = rsearch(r"^[ \t]*System Name[ \t]*:[ \t]*(\S+)", block) or neighbor_name(m.group(1))
+        for iface in CDP_IFACE_RE.finditer(block):
+            out.setdefault(iface.group(1).strip(), (name, iface.group(2).strip()))
+    return out
+
+
+def parse_lldp_detail(text: str) -> Dict[str, Tuple[str, str]]:
+    """Cisco show lldp neighbors detail（IOS「Local Intf」/ NX-OS「Local Port id」）→ {本端介面: (對端設備, 對端 port)}。"""
+    out: Dict[str, Tuple[str, str]] = {}
+    entry: Dict[str, str] = {}
+
+    def flush():
+        local, port, name = entry.get("local intf") or entry.get("local port id"), entry.get("port id"), \
+            entry.get("system name")
+        if local and port and name:
+            out.setdefault(local, (neighbor_name(name), port))
+        entry.clear()
+
+    for line in text.splitlines():
+        m = LLDP_FIELD_RE.match(line)
+        if not m:
+            continue
+        key = m.group(1).lower()
+        # 新的一筆：IOS 從 Local Intf 開始；NX-OS 從 Chassis id 開始（Local Port id 在後面）
+        if key == "local intf" or (key == "chassis id" and ("chassis id" in entry)):
+            flush()
+        entry.setdefault(key, m.group(2))
+    flush()
+    return out
+
+
+def parse_aoscx_lldp(text: str) -> Dict[str, Tuple[str, str]]:
+    """AOS-CX show lldp neighbor-info detail（或表格）→ {本端 port: (對端設備, 對端 port)}。"""
+    out: Dict[str, Tuple[str, str]] = {}
+    entry: Dict[str, str] = {}
+
+    def flush():
+        if entry.get("port") and entry.get("neighbor chassis-name") and entry.get("neighbor port-id"):
+            out.setdefault(entry["port"], (neighbor_name(entry["neighbor chassis-name"]), entry["neighbor port-id"]))
+        entry.clear()
+
+    for line in text.splitlines():
+        m = CX_LLDP_FIELD_RE.match(line)
+        if m:
+            if m.group(1).lower() == "port":
+                flush()
+            entry.setdefault(m.group(1).lower(), m.group(2))
+            continue
+        row = CX_LLDP_ROW_RE.match(line)
+        if row:
+            out.setdefault(row.group(1), (neighbor_name(row.group(5)), row.group(3)))
+    flush()
+    return out
+
+
+def attach_neighbors(rows: Dict, nbrs: Dict[str, Tuple[str, str]], key_fn: Callable[[str], object]):
+    """鄰居資料掛到已有的介面（不為鄰居另建介面列）。"""
+    for local, (host, port) in nbrs.items():
+        row = rows.get(key_fn(local))
+        if row is not None and not row.nbr_host:
+            row.nbr_host, row.nbr_port = host, port
 
 
 # ── 判斷（所有平台共用）──────────────────────────────────────────────────────
@@ -3274,6 +3404,14 @@ def evaluate_interface(row: IfaceRow, drops_in_bytes: bool = False):
         finding = _dom_finding(param, reading)
         if finding:
             f.append(finding)
+        if param == "rx":
+            row.rx_margin = rx_margin(reading)
+            if not finding and row.rx_margin is not None and 0 <= row.rx_margin < DOM_RX_MARGIN_DB:
+                low_warn = reading.limits[2]
+                f.append(Finding(LV_NOTE, f"光模組 Rx 光功率 {reading.value:.2f} dBm（距 Low Warn {low_warn:g} dBm "
+                                          f"只剩 {row.rx_margin:.1f} dB）",
+                                 f"系統餘裕建議約 {DOM_RX_MARGIN_DB:g} dB（Cisco 27042：跳線、彎折、不可預期的衰減）；"
+                                 "清潔兩端接頭、檢查跳線與配線架", key="dom:rx"))
 
 
 # ── Cisco IOS / IOS-XE / C9800 / NX-OS ─────────────────────────────────────
@@ -3449,6 +3587,8 @@ def _collect_cisco(parser: "BaseParser", dev_type: str, model: str) -> Tuple[Lis
     else:
         dom = parse_ios_transceiver(parser.cmd("show interfaces transceiver detail"))
     attach_dom(rows, dom, iface_key, iface_short)
+    attach_neighbors(rows, parse_cdp_detail(parser.cmd("show cdp neighbors detail")), iface_key)
+    attach_neighbors(rows, parse_lldp_detail(parser.cmd("show lldp neighbors detail")), iface_key)
     in_bytes = dev_type == "Switch" and model.upper().startswith("C9")   # C9000 output drops 以 bytes 計
     return list(rows.values()), in_bytes
 
@@ -3555,6 +3695,8 @@ def _collect_aoscx(parser: "BaseParser", dev_type: str, model: str) -> Tuple[Lis
         for param, reading in readings.items():
             _dom_merge(dom.setdefault(name, {}), param, reading)
     attach_dom(rows, dom, lambda n: n)
+    attach_neighbors(rows, parse_aoscx_lldp(health_cmd(parser, "show lldp neighbor-info detail")
+                                            or health_cmd(parser, "show lldp neighbor-info")), lambda n: n)
     return list(rows.values()), False
 
 
@@ -3871,8 +4013,23 @@ def collect_interfaces(parser: "BaseParser", dev_type: str, model: str = "Unknow
 
 
 @dataclass
+class FiberLink:
+    """光纖鏈路一端（a）對另一端（b）；b_row 為 None = 對端 Log 未放入或對不到 port。"""
+    a_dev: HealthDevice
+    a_row: IfaceRow
+    b_dev: Optional[HealthDevice] = None
+    b_row: Optional[IfaceRow] = None
+
+    @property
+    def level(self) -> int:
+        dom = [f.level for r in (self.a_row, self.b_row) if r for f in r.findings if f.key.startswith("dom:")]
+        return max(dom, default=LV_OK)
+
+
+@dataclass
 class HealthResult:
     devices: List[HealthDevice]
+    links: List[FiberLink] = field(default_factory=list)
 
     def stats(self) -> Dict[str, int]:
         out = {"嚴重": 0, "警告": 0, "注意": 0, "正常": 0, "無介面資料": 0, "此平台未支援": 0}
@@ -3904,10 +4061,83 @@ def build_health(results: List["FileResult"]) -> HealthResult:
             continue
         pos[dev.host] = len(devices)
         devices.append(dev)
+    links = link_fibers(devices)
     order = {"此平台未支援": -2, "無介面資料": -1}
     devices.sort(key=lambda d: (-(d.level if d.has_data else order.get(d.result, -1)) if d.supported else 2,
                                 ip_sort_key(d.ip), d.host))
-    return HealthResult(devices)
+    return HealthResult(devices, links)
+
+
+def _host_keys(name: str) -> List[str]:
+    """設備名稱比對鍵：完整名稱與第一段（CDP 常帶網域：SW2.example.com ⇔ SW2）。"""
+    full = neighbor_name(name).lower()
+    return [full, full.split(".")[0]] if full else []
+
+
+def _pair(a: IfaceRow, b: IfaceRow, b_host: str):
+    """a 收到的光來自 b：記錄對端、對端 Tx 與 a 方向的鏈路損耗（兩端都已連線、都有讀值時）。"""
+    a.peer = f"{b_host} {b.name}"
+    tx = b.dom.get("tx")
+    if tx is not None and tx.value is not None:
+        a.peer_tx, a.peer_tx_rank = tx.value, _dom_rank(tx.state)
+        rx = a.dom_value("rx")
+        if rx is not None and a.status == "connected" and b.status == "connected":
+            a.loss = round(tx.value - rx, 2)
+
+
+def _explain_rx(row: IfaceRow):
+    """Rx 異常 / 餘裕不足時，依對端 Tx 判斷問題在光纖路徑還是對端發射（Cisco 226619：檢查鄰居設備資料）。"""
+    for f in row.findings:
+        if f.key != "dom:rx":
+            continue
+        if row.peer_tx is not None and row.peer_tx_rank == 0:
+            loss = f"、鏈路損耗 {row.loss:.1f} dB" if row.loss is not None else ""
+            f.advice = (f"對端 {row.peer} Tx {row.peer_tx:.2f} dBm 正常{loss}：問題在光纖路徑，"
+                        "清潔兩端接頭、檢查跳線 / 配線架 / 彎折（Cisco 226619）")
+        elif row.peer_tx is not None:
+            f.advice = (f"對端 {row.peer} Tx {row.peer_tx:.2f} dBm 也異常：先處理對端光模組"
+                        "（換已知正常的光模組測試，Cisco 226619）")
+        elif row.nbr_host:
+            f.advice += (f"；放入對端 {row.peer or row.nbr_host} 的 Log（含光模組指令），"
+                         "可判斷是光纖路徑還是對端發射")
+
+
+def link_fibers(devices: List[HealthDevice]) -> List[FiberLink]:
+    """
+    以 CDP / LLDP 鄰居把兩端介面配對：任一端有鄰居資料即可（另一端反向補上）。
+    回傳有光模組讀值的鏈路（每條一次），對端 Log 沒放入的也列出（b_row 為 None）。
+    """
+    by_host: Dict[str, HealthDevice] = {}
+    for d in devices:
+        for k in _host_keys(d.host):
+            by_host.setdefault(k, d)
+    by_port = {id(d): {iface_key(r.name): r for r in d.rows} for d in devices}
+    partner: Dict[int, Tuple[HealthDevice, IfaceRow]] = {}
+    for d in devices:
+        for r in d.rows:
+            if not r.nbr_host or id(r) in partner:
+                continue
+            peer_dev = next((by_host[k] for k in _host_keys(r.nbr_host) if k in by_host), None)
+            peer_row = by_port[id(peer_dev)].get(iface_key(r.nbr_port)) if peer_dev and peer_dev is not d else None
+            if peer_row is None or id(peer_row) in partner:
+                r.peer = f"{r.nbr_host} {iface_short(r.nbr_port)}"
+                continue
+            partner[id(r)], partner[id(peer_row)] = (peer_dev, peer_row), (d, r)
+            _pair(r, peer_row, peer_dev.host)
+            _pair(peer_row, r, d.host)
+    links: List[FiberLink] = []
+    seen = set()
+    for d in devices:
+        for r in d.rows:
+            _explain_rx(r)
+            if not (r.dom.get("rx") or r.dom.get("tx")) or id(r) in seen:
+                continue
+            b_dev, b_row = partner.get(id(r), (None, None))
+            if b_row is None and not r.nbr_host:
+                continue                                   # 不知道對端是誰的光模組 port 不列
+            seen.update({id(r), id(b_row)} if b_row else {id(r)})
+            links.append(FiberLink(d, r, b_dev, b_row))
+    return sorted(links, key=lambda x: (-x.level, x.a_dev.host, natural_key(x.a_row.name)))
 
 
 def analyze_health(folder: str, log: Callable[[str], None] = print,
@@ -3941,7 +4171,7 @@ def health_items(hr: HealthResult) -> List[Dict]:
             "host": d.host, "ip": d.ip, "model": d.model, "type": d.dev_type, "result": d.result,
             "level": d.level if d.has_data else -1, "total": len(d.rows),
             "problems": sum(1 for r in d.rows if r.level), "top": d.top_issue(), "lastClear": d.last_clear(),
-            "rows": [{"name": r.name, "status": r.status, "duplex": r.duplex, "speed": r.speed,
+            "rows": [{"name": r.name, "status": r.status, "duplex": r.duplex, "speed": r.speed, "peer": r.peer,
                       "level": r.level, "levelName": LEVEL_NAME[r.level],
                       "issues": [x.title for x in r.findings], "advice": [x.advice for x in r.findings]}
                      for r in d.rows if r.level],
@@ -3949,7 +4179,7 @@ def health_items(hr: HealthResult) -> List[Dict]:
     return items
 
 
-HEALTH_SHEETS = ("摘要", "問題介面", "介面明細", "判斷規則", "平台與指令")
+HEALTH_SHEETS = ("摘要", "問題介面", "光纖鏈路", "介面明細", "判斷規則", "平台與指令")
 HEALTH_SUMMARY_COLS = ["Hostname", "OOB IP", "Model", "Serial Number", "類型", "結果", "嚴重", "警告", "注意",
                        "實體介面", "已連線", "計數器清除", "最主要問題", "Source File"]
 HEALTH_PROBLEM_COLS = ["等級", "Hostname", "介面", "Description", "狀態", "雙工", "速度", "問題", "建議",
@@ -3958,12 +4188,16 @@ HEALTH_PROBLEM_COLS = ["等級", "Hostname", "介面", "Description", "狀態", 
 HEALTH_DETAIL_COLS = ["Hostname", "介面", "Description", "狀態", "VLAN", "雙工", "速度", "類型", "Input 封包",
                       "Output 封包", "Output bytes", "CRC/FCS", "Stomped CRC", "Input errors", "Collisions",
                       "Late col", "Output errors", "Output drops", "Drops %", "Rx 光功率 (dBm)", "Tx 光功率 (dBm)",
-                      "模組溫度 (°C)", "Link 變化（參考）", "計數器清除", "判定", "問題 / 建議"]
+                      "模組溫度 (°C)", "Rx 餘裕 (dB)", "對端", "對端 Tx (dBm)", "鏈路損耗 (dB)",
+                      "Link 變化（參考）", "計數器清除", "判定", "問題 / 建議"]
 HEALTH_COUNTER_COLS = {"in_pkts": "Input 封包", "out_pkts": "Output 封包", "out_bytes": "Output bytes",
                        "crc": "CRC/FCS", "stomped": "Stomped CRC", "in_errors": "Input errors",
                        "collisions": "Collisions", "late_col": "Late col", "out_errors": "Output errors",
                        "out_drops": "Output drops"}
 HEALTH_DOM_COLS = {"rx": "Rx 光功率 (dBm)", "tx": "Tx 光功率 (dBm)", "temp": "模組溫度 (°C)"}
+# 光纖鏈路：A → B 方向的損耗 = A Tx − B Rx；每條鏈路一列
+HEALTH_LINK_COLS = ["等級", "A 設備", "A 介面", "B 設備", "B 介面", "A Tx (dBm)", "B Rx (dBm)", "A→B 損耗 (dB)",
+                    "B Rx 餘裕 (dB)", "B Tx (dBm)", "A Rx (dBm)", "B→A 損耗 (dB)", "A Rx 餘裕 (dB)", "說明"]
 HEALTH_RULE_COLS = ["等級", "規則", "條件", "說明", "官方文件"]
 HEALTH_PLATFORM_COLS = ["平台", "收集指令", "欄位對應 / 判斷方式", "官方文件"]
 
@@ -3981,11 +4215,34 @@ def _health_detail_rows(hr: HealthResult) -> Tuple[List[List], Dict[str, int]]:
         for r in d.rows:
             counters = [r.c(k) if r.counters else "" for k in HEALTH_COUNTER_COLS]   # 沒有計數器 → 空白（不是 0）
             dom = [round(r.dom_value(p), 2) if r.dom_value(p) is not None else "" for p in HEALTH_DOM_COLS]
+            link = [_num_cell(r.rx_margin), r.peer, _num_cell(r.peer_tx), _num_cell(r.loss)]
             rows.append([d.host, r.name, r.desc, r.status, r.vlan, r.duplex, r.speed, r.ptype, *counters,
-                         fmt_ratio(r.drop_pct) if r.drop_pct is not None else "", *dom, r.flaps or "", r.last_clear,
+                         fmt_ratio(r.drop_pct) if r.drop_pct is not None else "", *dom, *link, r.flaps or "",
+                         r.last_clear,
                          LEVEL_NAME[r.level] if r.level else "",
                          "\n".join(f"{x.title} → {x.advice}" for x in r.findings)])
     return rows, anchor
+
+
+def _num_cell(x: Optional[float]):
+    return round(x, 2) if x is not None else ""
+
+
+def _link_rows(hr: HealthResult) -> List[List]:
+    rows = []
+    for k in hr.links:
+        a, b = k.a_row, k.b_row
+        val = lambda r, p: _num_cell(r.dom_value(p)) if r else ""
+        if b is None:
+            note = f"對端 {a.peer or a.nbr_host} 的 Log 未放入（或對不到 port / 沒有光模組資料），無法算損耗"
+        else:
+            note = "\n".join(f"{who} 端 {f.title}：{f.advice}" for who, r in (("A", a), ("B", b)) for f in r.findings
+                             if f.key.startswith("dom:")) or "正常"
+        rows.append([LEVEL_NAME[k.level] if k.level else "正常", k.a_dev.host, a.name,
+                     k.b_dev.host if k.b_dev else a.nbr_host, b.name if b else iface_short(a.nbr_port),
+                     val(a, "tx"), val(b, "rx"), _num_cell(b.loss) if b else "", _num_cell(b.rx_margin) if b else "",
+                     val(b, "tx"), val(a, "rx"), _num_cell(a.loss), _num_cell(a.rx_margin), note])
+    return rows
 
 
 def build_health_sheets(hr: HealthResult) -> Dict[str, Sheet]:
@@ -4002,6 +4259,9 @@ def build_health_sheets(hr: HealthResult) -> Dict[str, Sheet]:
     return {
         "摘要": (HEALTH_SUMMARY_COLS, summary or none(HEALTH_SUMMARY_COLS)),
         "問題介面": (HEALTH_PROBLEM_COLS, problems or none(HEALTH_PROBLEM_COLS)),
+        "光纖鏈路": (HEALTH_LINK_COLS, _link_rows(hr) or
+                    [["無（需光模組指令與 CDP / LLDP 鄰居資料；兩端 Log 都放入才算得出損耗）"]
+                     + [""] * (len(HEALTH_LINK_COLS) - 1)]),
         "介面明細": (HEALTH_DETAIL_COLS, detail or none(HEALTH_DETAIL_COLS)),
         "判斷規則": (HEALTH_RULE_COLS, [list(r) for r in HEALTH_RULES]),
         "平台與指令": (HEALTH_PLATFORM_COLS, [list(r) for r in HEALTH_PLATFORMS]),
@@ -4044,6 +4304,17 @@ def _decorate_health(hr: HealthResult):
                 for h in ("問題", "建議"):
                     ws.cell(r, col[h]).alignment = wrap
             ws.column_dimensions[get_column_letter(col["建議"])].width = 60
+        elif name == "光纖鏈路":
+            for r in range(2, ws.max_row + 1):
+                lv = ws.cell(r, col["等級"])
+                if lv.value in name_fill:
+                    lv.fill = fill(name_fill[lv.value])
+                for h in ("A Rx 餘裕 (dB)", "B Rx 餘裕 (dB)"):
+                    v = ws.cell(r, col[h]).value
+                    if isinstance(v, (int, float)) and v < DOM_RX_MARGIN_DB:
+                        ws.cell(r, col[h]).fill = fill(LEVEL_FILL[LV_NOTE if v >= 0 else LV_WARN])
+                ws.cell(r, col["說明"]).alignment = wrap
+            ws.column_dimensions[get_column_letter(col["說明"])].width = 70
         elif name == "介面明細":
             ws.sheet_properties.outlinePr.summaryBelow = False       # 「+ / −」放在群組標題列
             group_fill, bold = fill("DCE6F1"), Font(name="微軟正黑體", size=12, bold=True)
@@ -4068,6 +4339,10 @@ def _decorate_health(hr: HealthResult):
                     rank = dom_state.get((*key, p), 0)
                     if rank:
                         ws.cell(r, col[h]).fill = fill(LEVEL_FILL[LV_CRIT if rank == 2 else LV_WARN])
+                margin = ws.cell(r, col["Rx 餘裕 (dB)"])
+                if isinstance(margin.value, (int, float)) and 0 <= margin.value < DOM_RX_MARGIN_DB \
+                        and ws.cell(r, col["狀態"]).value == "connected":
+                    margin.fill = fill(LEVEL_FILL[LV_NOTE])
                 ws.cell(r, col["問題 / 建議"]).alignment = wrap
             ws.column_dimensions[get_column_letter(col["問題 / 建議"])].width = 80
         elif reference:

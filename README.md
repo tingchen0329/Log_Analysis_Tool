@@ -246,6 +246,8 @@ python -m http.server -d _site 8000            # 開啟 http://localhost:8000/
 | 注意 | Giants / Oversize、overrun / ignored / no buffer（FortiGate Rx_Dropped）、Output errors | 12027；Fortinet：Rx_Dropped = 緩衝區不足 |
 | 注意 / 警告 | Output drops ≥ 0.1% / ≥ 1%（Catalyst 9000 以 bytes 計） | [C9000 Output Drops](https://www.cisco.com/c/en/us/support/docs/switches/catalyst-9600-series-switches/220491-understand-output-drops-on-high-speed-in.html) |
 | 嚴重 / 警告 | 光模組 Rx / Tx 光功率、Tx bias、溫度、電壓超過**模組自己回報**的 Alarm（嚴重）/ Warning（警告）門檻；光功率與 Tx bias 只在已連線時判定 | [Meraki DOM](https://documentation.meraki.com/Switching/MS_-_Switches/Operate_and_Maintain/How-Tos/Digital_Optical_Monitoring)：Alarm = Critical、Warning = Warning；處理依 [226619](https://www.cisco.com/c/en/us/support/docs/ios-nx-os-software/ios-xe-17/226619-troubleshoot-transceivers-in-cisco-ios.html)：比對對端、換已知正常的模組 / 跳線 / port |
+| 注意 | 光模組 Rx 餘裕不足：已連線、Rx 還沒到 Low Warn，但只差不到 3 dB（模組有提供門檻時才判斷） | [Cisco 27042](https://www.cisco.com/c/en/us/support/docs/optical-networking/ons-15454-sonet-multiservice-provisioning-platform-mspp/27042-max-att-27042.html)：系統餘裕（跳線、彎折、不可預期的衰減）約 3 dB |
+| 定位 | 光纖鏈路：以 CDP / LLDP 配對兩端，損耗 = 對端 Tx − 本端 Rx；Rx 異常時對端 Tx 正常 → 光纖路徑，對端 Tx 也異常 → 對端光模組 | [226619](https://www.cisco.com/c/en/us/support/docs/ios-nx-os-software/ios-xe-17/226619-troubleshoot-transceivers-in-cisco-ios.html)：檢查鄰居設備資料；損耗依距離、光纖種類而異，不另訂門檻 |
 | 僅供參考 | Link down 次數（Cisco Log）/ Link transitions（AOS-CX） | 不列入判定，見下方說明 |
 | 不判定 | notconnect、管理性關閉 | 12027：多數交換器本來就有 notconnect 的 port |
 
@@ -254,7 +256,7 @@ python -m http.server -d _site 8000            # 開啟 http://localhost:8000/
 - 比例門檻（全雙工 CRC 0.01%、Output drops 0.1% / 1%）官方沒有給固定數字，是本工具的預設值，集中在程式常數 `CRC_RATIO_WARN`、`DROP_RATIO_*`，可依現場調整。
 - **計數器是「上次清除以來」的累計值**，單次 Log 看不出是否還在增加 → 用下方「與上季比對」兩季相減。
 
-**報表分頁**：摘要（每台一列，含 Serial Number；Hostname 可點擊跳到明細）、問題介面（依嚴重度排序）、介面明細（全部介面與計數器、光模組讀值，每台設備一個可收合的區塊，左側 + / −）、判斷規則、平台與指令（皆附官方文件連結）。
+**報表分頁**：摘要（每台一列，含 Serial Number；Hostname 可點擊跳到明細）、問題介面（依嚴重度排序）、光纖鏈路（V26：兩端 Tx / Rx、兩個方向的損耗與 Rx 餘裕；對端 Log 沒放入的也列出）、介面明細（全部介面與計數器、光模組讀值，每台設備一個可收合的區塊，左側 + / −）、判斷規則、平台與指令（皆附官方文件連結）。
 
 ### 與上季比對（計數器增量）
 
@@ -303,6 +305,9 @@ show interfaces status
 show interfaces counters errors
 show interfaces status err-disabled
 show interfaces transceiver detail
+! 光纖鏈路（V26）：對端是誰，兩端 Log 都放入才算得出鏈路損耗
+show cdp neighbors detail
+show lldp neighbors detail
 ! C9800 另需
 show chassis
 show redundancy
@@ -347,6 +352,9 @@ show interface
 show interface status
 show interface counters errors
 show interface transceiver details
+! 光纖鏈路（V26）
+show cdp neighbors detail
+show lldp neighbors detail
 ```
 
 ### Cisco Catalyst 1300
@@ -371,6 +379,7 @@ show fiber-ports optical-transceiver
 ```
 show interface
 show interface transceiver detail
+show lldp neighbor-info detail
 ```
 
 ### FortiGate
@@ -405,6 +414,7 @@ tests/test_parsers.py          解析器單元測試
 tests/test_compare.py          維護設備比對單元測試
 tests/test_health.py           介面健康檢查單元測試
 tests/make_interface_fixtures.py  產生介面健康檢查合成 Log（tests/fixtures/interfaces/）
+tests/make_fiber_fixtures.py   產生光纖鏈路合成 Log（tests/fixtures/fiber/，兩端以 CDP / LLDP 配對）
 tests/compare_scenario.py      比對用的合成兩季情境（產生 tests/fixtures/compare_2026Q2/Q3.xlsx）
 tests/fixtures/                合成測試 Log 與範例報表（不含客戶資料）
 tests/compare_versions.py      新舊版本回歸比對（用真實 Log 在本機執行）

@@ -238,6 +238,26 @@ async function main() {
     }
     console.log(`✓ 介面健康比對：${hc.counts.map(([n, c]) => `${n} ${c}`).join("、")}`);
   }
+
+  // 光纖鏈路（V26）：fiber/ 子資料夾，CDP / LLDP 配對兩端 → 對端 Tx 正常時 Rx 偏低的原因判為光纖路徑
+  const FFX = path.join(LOGS, "fiber");
+  if (fs.existsSync(FFX)) {
+    const fiberFiles = fs.readdirSync(FFX).filter((n) => LOG_EXTS.includes(path.extname(n).toLowerCase()))
+      .map((name) => {
+        const buf = fs.readFileSync(path.join(FFX, name));
+        return { name, data: buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) };
+      });
+    const seen = new Set(messages.filter((m) => m.type === "health-done"));   // 前面介面健康檢查的結果不算
+    context.onmessage({ data: { type: "health", files: fiberFiles } });
+    const f = await waitFor((m) => m.type === "health-done" && !seen.has(m), "光纖鏈路");
+    if (f.stats["嚴重"] !== 1 || f.stats["警告"] !== 1) fail(`光纖鏈路結果不符：${JSON.stringify(f.stats)}`);
+    const acc = f.devices.find((d) => d.host === "FIBER-ACC");
+    const te = acc && acc.rows.find((r) => r.name === "Te1/1/1");
+    if (!te || te.peer !== "FIBER-CORE Te1/0/1" || !te.advice.some((a) => a.includes("鏈路損耗 8.5 dB"))) {
+      fail(`光纖鏈路對端 / 損耗不符：${JSON.stringify(te)}`);
+    }
+    console.log(`✓ 光纖鏈路：${te.name} ↔ ${te.peer}，${te.advice[0].slice(0, 40)}…`);
+  }
   clearTimeout(timer);
   console.log("✓ 網頁版煙霧測試通過");
 }

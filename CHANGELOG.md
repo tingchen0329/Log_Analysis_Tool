@@ -9,7 +9,15 @@
 - 檔案清單每個檔案前有勾選框，預設全選；取消勾選的檔案不會送去「分析 Log」與「介面健康檢查」
 - 「Select All」：不是全選時點一下全選，已全選時再點一下全不選；部分勾選時顯示半選狀態
 - 按住 Shift 點選可一次勾選 / 取消一段；已選數量顯示「已選 57 / 59 個 Log（大小）」，全部取消時「開始分析」「開始檢查」不能按
-- 解析引擎（Python）與 V25 相同，只更新版本號
+
+介面健康檢查：光纖鏈路（對端損耗）與 Rx 餘裕
+
+- 解析 CDP / LLDP 鄰居：Cisco IOS / NX-OS `show cdp neighbors detail`、`show lldp neighbors detail`，AOS-CX `show lldp neighbor-info detail`（或表格）；CDP Device ID 的網域與 NX-OS「(序號)」會去掉後再對 Hostname
+- 兩端 Log 都放入時把光纖兩端配成一對（只有一端回報鄰居也行），算兩個方向的鏈路損耗（對端 Tx − 本端 Rx）
+- Rx 異常時依對端 Tx 判斷：對端 Tx 正常 → 問題在光纖路徑（接頭、跳線、配線架、彎折）；對端 Tx 也異常 → 先處理對端光模組（Cisco 226619）；對端 Log 沒放入時提示要補哪一台
+- 新規則「光模組 Rx 餘裕不足」（注意）：已連線、Rx 還沒到 Low Warn 但只差不到 3 dB（Cisco 27042 系統餘裕約 3 dB）；模組沒提供門檻時不判斷
+- 報表新增「光纖鏈路」分頁；介面明細加 Rx 餘裕 / 對端 / 對端 Tx / 鏈路損耗；網頁版問題介面顯示對端
+- 新增 `tests/make_fiber_fixtures.py` 與 fiber 合成 Log（IOS-XE ×2 + AOS-CX）、9 個測試（96 → 105 個測試）；網頁版煙霧測試涵蓋光纖鏈路
 
 ## V25
 
