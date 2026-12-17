@@ -222,6 +222,7 @@
   .dev td.issues { white-space: normal; min-width: 260px; }
   .dev td.issues div + div { margin-top: 4px; }
   .dev td.issues small { color: var(--muted); display: block; }
+  .dev td small.peer { color: var(--muted); display: block; font-size: 12px; white-space: nowrap; }
 
   footer { color: var(--muted); font-size: 13px; padding: 0 0 32px; }
   footer a { color: var(--accent); }
@@ -985,7 +986,9 @@
         line.append(el("small", "", `→ ${r.advice[i]}`));
         issues.append(line);
       });
-      tr.append(el("td", "", r.name), el("td", "", r.status), el("td", "", [r.duplex, r.speed].filter(Boolean).join(" / ")),
+      const name = el("td", "", r.name);
+      if (r.peer) name.append(el("small", "peer", `↔ ${r.peer}`));     // CDP / LLDP 對端（V26）
+      tr.append(name, el("td", "", r.status), el("td", "", [r.duplex, r.speed].filter(Boolean).join(" / ")),
                 el("td", `lv ${LV_CLASS(r.level)}`, r.levelName), issues);
       table.tBodies[0].append(tr);
     }
