@@ -9,6 +9,7 @@
     _site/Cisco_Log_Analysis.py   與桌面版 / exe 完全相同的解析引擎
     _site/pyodide/                Pyodide 執行環境（從 npm registry 下載，比對 sha512）
     _site/wheels/                 openpyxl / et_xmlfile wheel + manifest.json
+    _site/sw.js                   離線快取（Service Worker）：版本 = 全部檔案內容的雜湊，檔案清單自動產生
 
 本機預覽：python -m http.server -d _site 8000，再開 http://localhost:8000/
 （不能直接雙擊 index.html：瀏覽器不允許 file:// 頁面啟動 Web Worker）
@@ -61,6 +62,22 @@ def fetch_wheels(dest: str):
         json.dump({"wheels": wheels}, f)
 
 
+def write_service_worker(out: str):
+    """sw.js：把網站全部檔案列入離線快取；BUILD_ID = 檔案內容雜湊（網站有任何變更，瀏覽器就會更新快取）。"""
+    files = sorted(os.path.relpath(os.path.join(d, f), out).replace(os.sep, "/")
+                   for d, _, fs in os.walk(out) for f in fs if not f.startswith("."))
+    digest = hashlib.sha256()
+    for rel in files:
+        digest.update(rel.encode())
+        with open(os.path.join(out, rel), "rb") as fh:
+            digest.update(hashlib.sha256(fh.read()).digest())
+    src = open(os.path.join(WEB, "sw.js"), encoding="utf-8").read()
+    src = src.replace("__BUILD_ID__", digest.hexdigest()[:12]).replace(
+        "__FILES__", json.dumps(["./"] + [f"./{rel}" for rel in files]))
+    with open(os.path.join(out, "sw.js"), "w", encoding="utf-8") as fh:
+        fh.write(src)
+
+
 def main(out: str = "_site"):
     out = os.path.abspath(out)
     if os.path.isdir(out):
@@ -72,6 +89,7 @@ def main(out: str = "_site"):
         shutil.copy2(os.path.join(WEB, name), out)
     shutil.copy2(os.path.join(ROOT, "Cisco_Log_Analysis.py"), out)
     open(os.path.join(out, ".nojekyll"), "w").close()
+    write_service_worker(out)
     size = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(out) for f in fs)
     print(f"完成：{out}（{size / 1024 / 1024:.1f} MB）")
 

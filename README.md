@@ -1,10 +1,10 @@
 # 🌐 Network Log Analysis Tool
 
-> 自動解析 Cisco / Aruba / FortiGate 設備 Log，一鍵產生 Excel 維護報告；比對上季與本季的報告，找出新增、移除、換機與異動的設備；並依各家官方文件檢查每個介面的健康狀態
+> 自動解析 Cisco / Aruba / FortiGate 設備 Log，一鍵產生 Excel 維護報告；比對上季與本季的報告，找出新增、移除、換機與異動的設備；依各家官方文件檢查每個介面的健康狀態；並依 CDP / LLDP 鄰居畫出網路拓樸圖
 
 ![Python](https://img.shields.io/badge/Python-3.8%2B-blue?logo=python)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Web-lightgrey)
-![Version](https://img.shields.io/badge/Version-V26-green)
+![Version](https://img.shields.io/badge/Version-V27-green)
 
 ---
 
@@ -18,7 +18,9 @@
 - [輸出報表](#輸出報表)
 - [維護設備比對](#維護設備比對)
 - [介面健康檢查](#介面健康檢查)
+- [拓樸解析](#拓樸解析)
 - [Log 收集指令](#log-收集指令)
+- [資安與隱私](#資安與隱私)
 - [開發與版本控制](#開發與版本控制)
 
 ---
@@ -31,7 +33,7 @@
 |---|---|---|---|
 | 適合 | 一般使用者 | 開發者、需要 CLI 批次處理 | 不能執行 exe 的電腦、臨時使用 |
 | 需要安裝 | 不需要 | Python 3.8+ 與 openpyxl | 不需要（Chrome / Edge 瀏覽器） |
-| 需要網路 | 只有下載時 | 只有安裝套件時 | 開啟網頁時（之後使用瀏覽器快取） |
+| 需要網路 | 只有下載時 | 只有安裝套件時 | 第一次開啟時（之後可離線使用） |
 | Log 是否離開電腦 | 否 | 否 | 否（在瀏覽器內解析，不上傳） |
 | 操作 | GUI | GUI 或 CLI | 網頁拖放 |
 
@@ -40,6 +42,7 @@
 1. 到 [最新版 Release](https://github.com/tingchen0329/Log_Analysis_Tool/releases/latest) 下載 `Log_Analysis_Tool.exe`（約 12 MB）。
 2. 把 exe 放在任何資料夾，雙擊執行（不需要安裝 Python，也不需要網路）。
 3. 選擇 Log 資料夾 → 開始分析 → 選擇 Excel 存檔位置。
+   勾選「同時產出介面健康檢查報表」（預設勾選）時，健康檢查報表會存在維護報表旁邊；切換到「介面健康檢查」「拓樸解析」時，同一批 Log 不會重新解析。
 
 > 💡 第一次執行時 Windows SmartScreen 可能顯示「已保護您的電腦」：點「其他資訊 → 仍要執行」。
 > 若公司電腦的 AppLocker / 應用程式控制擋住 exe，請改用[方式三：網頁版](#方式三網頁版)。
@@ -92,6 +95,12 @@ python Cisco_Log_Analysis.py <本季Log資料夾> -o 本季.xlsx --compare-with 
 
 # 介面健康檢查（見下方「介面健康檢查」）
 python Cisco_Log_Analysis.py <Log資料夾> --health -o 介面健康檢查.xlsx
+
+# 拓樸解析（見下方「拓樸解析」）
+python Cisco_Log_Analysis.py <Log資料夾> --topology -o 拓樸圖.html
+
+# 解析一次，維護報表 + 介面健康檢查報表 + 拓樸圖一起輸出
+python Cisco_Log_Analysis.py <Log資料夾> --all -o 報表.xlsx
 ```
 
 **自行打包 exe**：在 Windows 執行 `build_exe.bat`，產出 `dist\Log_Analysis_Tool.exe`。
@@ -100,17 +109,19 @@ python Cisco_Log_Analysis.py <Log資料夾> --health -o 介面健康檢查.xlsx
 
 👉 **https://tingchen0329.github.io/Log_Analysis_Tool/**
 
-1. 開啟網頁，等右上角顯示「就緒（V26）」。
+1. 開啟網頁，等右上角顯示「就緒（V27）」。
 2. 把 Log 資料夾或檔案拖曳到網頁（或按「選擇資料夾」「選擇檔案」，會一併讀取子資料夾）。
    展開「檔案清單」可取消不要分析的檔案（預設全選；「Select All」全選 ↔ 全不選；按住 Shift 可連續勾選）。
-3. 按「開始分析」→「下載 Excel 報表」。
+3. 按「開始分析」→「下載 Excel 報表」（預設同時產出介面健康檢查報表，兩份都可下載）。
 
 維護設備比對在「維護設備比對」標籤頁（可直接開啟 [#compare](https://tingchen0329.github.io/Log_Analysis_Tool/#compare)）；
-介面健康檢查在「介面健康檢查」標籤頁（[#health](https://tingchen0329.github.io/Log_Analysis_Tool/#health)），與「分析 Log」共用選好的 Log。
+介面健康檢查在「介面健康檢查」標籤頁（[#health](https://tingchen0329.github.io/Log_Analysis_Tool/#health)），
+拓樸圖在「拓樸解析」標籤頁（[#topology](https://tingchen0329.github.io/Log_Analysis_Tool/#topology)），都與「分析 Log」共用選好的 Log；同一批 Log 只解析一次。
 
 - **Log 與報表不會上傳**：網頁以 [Pyodide](https://pyodide.org/)（WebAssembly 版 Python）在瀏覽器內執行與 exe 相同的程式，Log 只存在瀏覽器記憶體中，分析完即清除。
 - **全部自行託管**：Pyodide 與 openpyxl 都放在 GitHub Pages 上，不連任何外部 CDN（公司網路擋 CDN 也能用）。
-- 第一次開啟需下載約 14 MB 的執行環境，之後由瀏覽器快取。
+- 第一次開啟需下載約 14 MB 的執行環境；下載完成後右上角顯示「已可離線使用」，之後**沒有網路也能開啟與分析**（Service Worker 快取）。
+  有新版本時會在背景下載，完成後顯示「已下載新版本，重新整理頁面即可使用」。
 - 支援瀏覽器：Chrome / Edge 80 以上、Firefox 114 以上、Safari 15 以上（需支援 Module Web Worker）。
 
 <details>
@@ -282,6 +293,37 @@ python -m http.server -d _site 8000            # 開啟 http://localhost:8000/
 
 ---
 
+## 拓樸解析
+
+依每台設備 Log 裡的 CDP / LLDP 鄰居，自動畫出網路拓樸圖。設備清單與「分析 Log」相同（同一批 Log）。
+
+| 使用方式 | 操作 |
+|---|---|
+| exe / Python GUI | 視窗上方切換到「拓樸解析」→ 選 Log 資料夾 →「產生拓樸圖」→ 存檔後自動用瀏覽器開啟 |
+| 網頁版 | 「拓樸解析」標籤頁 →「開始解析」→ 頁內直接顯示（可另開新分頁或下載 HTML） |
+| Python CLI | `python Cisco_Log_Analysis.py <Log資料夾> --topology -o 拓樸圖.html` |
+
+**拓樸圖操作**（輸出是單一 HTML 檔，不連外、不需安裝，雙擊即可開啟，也可以直接寄給同事）
+
+- 點設備：顯示型號、序號（Stack / HA 每台都列）、版本、管理 IP、類型、來源檔；沒有 Log 的鄰居顯示平台、IP、能力與在哪一台的哪個 port 發現
+- 點連線：顯示兩端 port、協定（CDP / LLDP）；同一對設備的多條線合在一起（例如兩條 uplink）
+- 拖曳設備、滾輪縮放、拖曳空白處平移；搜尋 Hostname / IP / 序號 / 型號；「連線清單」列出全部連線（可複製貼到 Excel）；匯出 SVG
+- 只接在同一台的 AP / IP 電話 / 終端收合成「AP ×4」這類群組，可一鍵展開
+
+**判斷規則**
+
+| 項目 | 規則 |
+|---|---|
+| 同一台設備 | 有 Log 的設備以 Hostname 或序號對應（CDP Device ID 的網域、NX-OS 的「(序號)」會先去掉）；對端名稱是 MAC / 序號（沒設 System Name）時才改用 IP / MAC 對應 |
+| 同一條線 | 兩端都回報只畫一次；只有一端回報（例如對端沒放 Log、或對端沒開 CDP）時以虛線表示並提示要補收的指令 |
+| 注意（橘色） | 兩端 CDP 宣告的 Native VLAN 或 Duplex 不一致（Cisco CDP 會在 Log 顯示 `%CDP-4-NATIVE_VLAN_MISMATCH` / `DUPLEX_MISMATCH`） |
+| 沒有 Log 的鄰居類型 | CDP Capabilities（Router / Switch / Trans-Bridge / Host / Phone）、LLDP 能力代碼（B 橋接、R 路由、T 電話、W 無線 AP、S 終端）與平台名稱 |
+
+**需要的指令**：Cisco `show cdp neighbors detail`、`show lldp neighbors detail`；AireOS / C1300 `show cdp neighbors detail`；AOS-CX `show lldp neighbor-info detail`。
+FortiGate 目前不解析鄰居，連線由對端交換器的 LLDP 帶出（FortiGate 介面需開啟 LLDP 傳送：`set lldp-transmission enable`）。
+
+---
+
 ## Log 收集指令
 
 - 指令可以用縮寫：`sh ver`、`sh ip int b`、`sh env all`、`sh proc cpu sort`、`get sys stat` 都能辨識（設備接受的縮寫一定唯一）。
@@ -333,6 +375,8 @@ show stats port summary 1
 show stats port detailed 1
 show stats port summary 2
 show stats port detailed 2
+! 拓樸解析（V27）
+show cdp neighbors detail
 ```
 
 ### Cisco NX-OS
@@ -368,6 +412,7 @@ show interfaces status
 show interfaces counters detailed
 show errdisable interfaces
 show fiber-ports optical-transceiver
+show cdp neighbors detail
 ```
 
 ### Aruba AOS-CX
@@ -406,6 +451,59 @@ diagnose hardware deviceinfo nic wan1
 
 ---
 
+## 資安與隱私
+
+Log 與報表含有大量可以拿來攻擊客戶網路的資訊。本 Repo 是**公開**的，推上 GitHub 的每一個 commit 任何人都看得到，事後刪除也收不回已被下載或 fork 的副本。
+
+### Log 與報表裡有哪些敏感資訊
+
+| 類別 | 例子 | 風險 |
+|---|---|---|
+| 可還原的密碼 | Cisco type 7（`service password-encryption`）、type 6、FortiGate 預設金鑰加密的 `ENC` | Cisco type 7 是可還原的弱加密（[Cisco 107614](https://www.cisco.com/c/en/us/support/docs/security-vpn/remote-authentication-dial-user-service-radius/107614-64.html)、[Protecting Secrets](https://www.cisco.com/c/en/us/about/trust-center/resilient-infrastructure/protecting-secrets.html)）；FortiGate 沒開 `private-data-encryption` 時用的是內建金鑰（[FG-IR-19-007](https://fortiguard.com/psirt/FG-IR-19-007)） |
+| 共用金鑰 | SNMP community、TACACS+ / RADIUS key、VPN PSK、無線 PSK | 拿到就能讀設備資訊、冒充認證伺服器或建 VPN |
+| 網路架構 | Hostname、管理 IP、網段、VLAN、ACL、路由、拓樸圖 | 攻擊者不必掃描就知道打哪裡 |
+| 資產資訊 | 序號、MAC、型號、版本 | 對照已知漏洞找出沒更新的設備 |
+| 人與組織 | 客戶名稱、帳號、Email、地點 | 社交工程、違反保密協定（NDA） |
+
+### 推送前隱私檢查（V27）
+
+`push_to_github.bat` / `push_release_tag.bat` 推送前會自動執行 `tools/privacy_check.py`，找到問題就**停止推送**（也不會建立 tag）：
+
+1. **第一次執行**時會用 `privacy_denylist.example` 建立 `privacy_denylist.txt` 並開啟，請換成你的客戶關鍵字（客戶名稱 / 簡稱、主機名稱前綴、序號前綴、內部網段），一行一筆，`re:` 開頭為正規表示式。
+   這個檔案已列入 `.gitignore`，只留在你的電腦；放在 repo 資料夾或它的上一層都可以（多個 repo 複本共用一份）。
+2. 檢查範圍：目前版本的所有檔案與檔名，以及**每一個還沒推送的 commit**（含 commit 訊息，以及中途加入、後來又刪掉的內容）。
+3. 內建規則：不該提交的檔案類型（`.log` / `.conf` / `.cfg` / `.txt` / `.xlsx` / `.csv` / `.pcap` / 壓縮檔 / 金鑰檔，`tests/fixtures/` 除外）、密碼與金鑰格式（GitHub Token、私鑰、Cisco type 7 / 6 / 5 / 8 / 9、VPN 預共享金鑰、SNMP community、TACACS / RADIUS key、FortiGate `ENC`、Aruba ciphertext）。
+4. 找到的內容只顯示前 2 個字元，不會在畫面上再洩漏一次。
+
+```bash
+python tools/privacy_check.py                 # 檢查這次要推送的內容
+python tools/privacy_check.py --all-history   # 稽核整個 Git 歷史
+python tools/privacy_check.py --staged        # 只檢查已 git add 的內容
+```
+
+- 擋下時還沒推送：修改內容後 `git commit --amend`；多個 commit 時 `git reset --soft origin/main` 再重新 commit。
+- 確定是假資料：在那一行加上註解 `privacy-check: ignore`。
+- GitHub 對公開 Repo 預設開啟 push protection，但只認得 GitHub Token、雲端金鑰這類已知格式（[Push protection for users](https://docs.github.com/en/code-security/how-tos/secure-your-secrets/prevent-future-leaks/push-protection-for-users)），不會認得客戶名稱或 Cisco 密碼，所以本機檢查仍然需要。
+
+### 已經推上 GitHub 怎麼辦
+
+依 GitHub 官方 [Removing sensitive data from a repository](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/removing-sensitive-data-from-a-repository)：
+
+1. **先當作已經外洩**：立刻更換洩漏的密碼、community、key、PSK。這一步最重要，清除歷史收不回別人已經 clone / fork 的副本。
+2. 用 `git filter-repo --sensitive-data-removal --replace-text 清單.txt`（替換文字）或 `--invert-paths --path 檔案`（整個檔案移除）重寫歷史，再 `git push --force --mirror origin`。
+3. 透過 GitHub Support 移除 Pull Request 等快取檢視（GitHub 只在換密碼無法降低風險時協助）。
+4. 通知客戶 / 主管，依公司資安事件流程處理。
+
+### 日常習慣
+
+- **只用合成資料**：測試 Log、範例、截圖、程式註解一律用假資料（序號 `SN000000001`、MAC `aabb.cc00.0001`、IP `192.0.2.x` / `198.51.100.x` / `203.0.113.x`，見 [RFC 5737](https://www.rfc-editor.org/rfc/rfc5737)）。
+- **分享 Log 前先去識別化**：寄給原廠、貼到論壇或 AI 對話前，先把 Hostname、IP、序號、密碼換掉；截圖也一樣（檔案總管、Excel、終端機畫面常常帶到主機名稱與 IP）。
+- **設備端減少可還原的密碼**：Cisco 帳號改用 `secret`（type 8 / 9），RADIUS / TACACS key 改用 type 6（`password encryption aes`）；FortiGate 開 `private-data-encryption`，備份設定檔加密碼。
+- **報表當機密文件**：維護報表、健康檢查報表、拓樸圖都含序號與 IP，存在公司核准的位置，寄送時加密壓縮。
+- **GitHub 帳號**：開啟兩步驟驗證；推送用 Git Credential Manager 的瀏覽器登入，不要把 Token 寫進檔案或貼到任何對話。
+
+---
+
 ## 開發與版本控制
 
 ```
@@ -415,17 +513,23 @@ tests/test_compare.py          維護設備比對單元測試
 tests/test_health.py           介面健康檢查單元測試
 tests/make_interface_fixtures.py  產生介面健康檢查合成 Log（tests/fixtures/interfaces/）
 tests/make_fiber_fixtures.py   產生光纖鏈路合成 Log（tests/fixtures/fiber/，兩端以 CDP / LLDP 配對）
+tests/test_topology.py         拓樸解析單元測試
+tests/make_topology_fixtures.py  產生拓樸合成 Log（tests/fixtures/topology/）
+tests/test_privacy_check.py    推送前隱私檢查單元測試
 tests/compare_scenario.py      比對用的合成兩季情境（產生 tests/fixtures/compare_2026Q2/Q3.xlsx）
 tests/fixtures/                合成測試 Log 與範例報表（不含客戶資料）
 tests/compare_versions.py      新舊版本回歸比對（用真實 Log 在本機執行）
 web/index.html                 網頁版介面
 web/worker.js                  網頁版 Module Web Worker（Pyodide 執行 Python）
+web/sw.js                      網頁版 Service Worker（離線使用；版本號與檔案清單由 build_site.py 填入）
 web/build_site.py              組出網頁版網站（Pyodide + wheel 自行託管）
 web/smoke_test.cjs             網頁版煙霧測試（Node 模擬瀏覽器 Worker）
 web/requirements-web.txt       網頁版使用的 wheel
 build_exe.bat                  Windows 打包腳本
 push_to_github.bat             一鍵 commit / tag / 推送
 push_release_tag.bat           發佈：自動讀取 APP_VERSION，更新本機 repo 並推送對應的 vXX tag
+tools/privacy_check.py         推送前隱私檢查（兩個 .bat 推送前自動執行）
+privacy_denylist.example       客戶關鍵字清單範本（複製成 privacy_denylist.txt，不會提交）
 .github/workflows/build.yml    CI：push 跑測試；推送 v* tag 自動打包 exe 並建立 Release
 .github/workflows/pages.yml    CI：push 到 main 自動部署網頁版到 GitHub Pages
 ```
@@ -435,7 +539,8 @@ python -m unittest discover -s tests -v                       # 單元測試
 python tests/compare_versions.py 舊版.py Cisco_Log_Analysis.py <真實Log資料夾>   # 改版回歸比對
 
 python web/build_site.py _site                                # 組出網頁版
-node --no-warnings web/smoke_test.cjs _site tests/fixtures    # 網頁版煙霧測試（含維護設備比對、介面健康檢查）
+node --no-warnings web/smoke_test.cjs _site tests/fixtures    # 網頁版煙霧測試（含維護設備比對、介面健康檢查、拓樸解析）
+python tools/privacy_check.py                                 # 推送前隱私檢查
 
 git tag -a v25 -m v25 && git push origin main --follow-tags   # 發佈新版本（GitHub Actions 自動產出 exe）
 ```
@@ -443,9 +548,9 @@ git tag -a v25 -m v25 && git push origin main --follow-tags   # 發佈新版本�
 - 網頁版已啟用（Repo **Settings → Pages → Source** 為 **GitHub Actions**）；fork 本專案時需自行開啟這項設定。
 - 發佈新版本：改 `APP_VERSION` 與 CHANGELOG → push 到 main（網頁版自動更新）→ 推送新的 `vXX` tag（自動打包 exe 並建立 Release）。也可以雙擊 `push_to_github.bat` 一次完成；程式已 push 到 main 時，雙擊 `push_release_tag.bat` 只推送 tag（版本號自動讀取 `APP_VERSION`）。
 - 第一次在新電腦推送時，Git 會要求登入 GitHub：請用瀏覽器登入（`git config --global credential.helper manager`），不要輸入帳號密碼；GitHub 已不接受密碼推送。
-- 網頁版不需要另外改程式：只要 `analyze_folder` / `write_excel` / `build_sheets` / `compare_reports` / `write_compare_excel` / `compare_items` / `analyze_health` / `write_health_excel` / `health_items` 的介面不變，push 到 main 就會自動更新。
+- 網頁版不需要另外改程式：只要 `analyze_folder` / `write_excel` / `build_sheets` / `compare_reports` / `write_compare_excel` / `compare_items` / `analyze_health` / `build_health` / `write_health_excel` / `health_items` / `build_topology` / `topology_html` 的介面不變，push 到 main 就會自動更新。
 
-> ⚠️ 本 Repo 為公開專案，`.gitignore` 已排除 `*.log` / `*.conf` / `*.txt` / `*.xlsx`（`tests/fixtures/` 的合成資料除外），請勿提交客戶 Log 或報表。
+> ⚠️ 本 Repo 為公開專案，`.gitignore` 已排除 `*.log` / `*.conf` / `*.txt` / `*.xlsx`（`tests/fixtures/` 的合成資料除外），請勿提交客戶 Log 或報表；推送前的隱私檢查見[資安與隱私](#資安與隱私)。
 
 版本紀錄見 [CHANGELOG.md](CHANGELOG.md)。
 

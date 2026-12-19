@@ -112,6 +112,14 @@
   .selection-head strong { font-size: 14px; }
   details { margin-top: 6px; }
   summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+  .offline-note { border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 12px; padding: 0;
+                  cursor: default; }
+  .offline-note:empty { display: none; }
+  .offline-note.update { color: var(--accent); font-weight: 600; cursor: pointer; text-decoration: underline; }
+  label.also { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 13px; color: var(--muted); cursor: pointer; }
+  label.also input { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); }
+  .topo-frame { width: 100%; height: min(78vh, 900px); border: 1px solid var(--line); border-radius: 10px; margin-top: 10px;
+                background: var(--bg); }
   .files-box { margin: 6px 0 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
   .files-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 6px 10px;
                 border-bottom: 1px solid var(--line); font-size: 13px; }
@@ -252,6 +260,7 @@
       <span>Network Log Analysis Tool <small>by TING</small></span>
     </div>
     <span class="pill" id="version">載入中…</span>
+    <button class="offline-note" id="offline-note" type="button" title="網站已存進瀏覽器，沒有網路也能開啟"></button>
     <span class="spacer"></span>
     <button class="icon-btn" id="theme" type="button" title="切換淺色 / 深色" aria-label="切換淺色 / 深色">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
@@ -264,6 +273,7 @@
     <button class="tab" type="button" role="tab" id="tab-analyze" aria-controls="panel-analyze" aria-selected="true">分析 Log</button>
     <button class="tab" type="button" role="tab" id="tab-compare" aria-controls="panel-compare" aria-selected="false">維護設備比對</button>
     <button class="tab" type="button" role="tab" id="tab-health" aria-controls="panel-health" aria-selected="false">介面健康檢查</button>
+    <button class="tab" type="button" role="tab" id="tab-topology" aria-controls="panel-topology" aria-selected="false">拓樸解析</button>
   </div>
 
   <div class="notice">
@@ -320,12 +330,17 @@
         <div class="status" id="status" aria-live="polite">正在準備執行環境…</div>
       </div>
     </div>
+    <label class="also"><input type="checkbox" id="with-health" checked> 同時產出介面健康檢查報表（共用同一次解析，結果也會放到「介面健康檢查」頁）</label>
   </section>
 
   <section class="card result" id="result">
     <div class="result-head">
       <h2 style="margin:0"><span class="step">3</span>報表完成</h2>
       <span class="spacer"></span>
+      <a class="btn" id="download-health-2" href="#" download hidden>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M12 3v12m0 0-5-5m5 5 5-5M5 21h14"/></svg>
+        下載介面健康檢查報表
+      </a>
       <a class="btn primary" id="download" href="#" download>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M12 3v12m0 0-5-5m5 5 5-5M5 21h14"/></svg>
         下載 Excel 報表
@@ -440,6 +455,45 @@
   </section>
   </div>
 
+  <div id="panel-topology" role="tabpanel" aria-labelledby="tab-topology" hidden>
+  <section class="card">
+    <h2><span class="step">2</span>拓樸解析</h2>
+    <div class="run">
+      <button class="btn primary" type="button" id="run-topology" disabled>開始解析</button>
+      <div class="progress">
+        <div class="bar"><i id="bar-topology"></i></div>
+        <div class="status" id="status-topology" aria-live="polite">正在準備執行環境…</div>
+      </div>
+    </div>
+    <p class="hint-left">依各設備 Log 裡的 CDP / LLDP 鄰居畫出拓樸圖；點設備看型號、序號、版本、管理 IP，點連線看兩端 port。
+      沒有放進來的鄰居（AP、IP 電話、未收 Log 的交換器）也會畫出來，AP / 電話會依連接的交換器收合。</p>
+    <details class="hint-left cmds">
+      <summary>各平台要收的指令</summary>
+      <ul>
+        <li>Cisco IOS / IOS-XE / C9800 / NX-OS：<code>show cdp neighbors detail</code>、<code>show lldp neighbors detail</code></li>
+        <li>Aruba AOS-CX：<code>show lldp neighbor-info detail</code>（或 <code>show lldp neighbor-info</code>）</li>
+        <li>Cisco AireOS / C1300：<code>show cdp neighbors detail</code></li>
+        <li>FortiGate：鄰居指令尚未支援，會由連到它的交換器那端畫出連線</li>
+      </ul>
+    </details>
+  </section>
+
+  <section class="card result" id="result-topology">
+    <div class="result-head">
+      <h2 style="margin:0"><span class="step">3</span>拓樸圖</h2>
+      <span class="spacer"></span>
+      <button class="btn" type="button" id="open-topology">另開視窗（全螢幕）</button>
+      <a class="btn primary" id="download-topology" href="#" download>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M12 3v12m0 0-5-5m5 5 5-5M5 21h14"/></svg>
+        下載拓樸圖（HTML）
+      </a>
+    </div>
+    <div class="chips" id="chips-topology"></div>
+    <iframe class="topo-frame" id="topo-frame" title="網路拓樸圖"></iframe>
+    <p class="hint-left">下載的 HTML 不需網路、不需安裝，雙擊就能用瀏覽器開啟，可直接寄給同事或附在維護報告。</p>
+  </section>
+  </div>
+
   <pre class="log" id="log" aria-label="執行紀錄"></pre>
 </main>
 
@@ -476,12 +530,23 @@
   const chosenEntries = () => [...selected].filter(([name]) => !excluded.has(name));
   let ready = false;
   let running = false;
-  let job = "";                        // 執行中的工作：analyze / compare / health（決定進度顯示在哪一頁）
+  let job = "";                        // 執行中的工作：analyze / compare / health / topology（決定進度顯示在哪一頁）
+  let parsedKey = "";                  // worker 已解析（快取）的那批檔案；同一批再按其他功能時不重送、不重新解析
   let downloadUrl = null;
   const reports = { old: null, new: null };     // 維護設備比對的兩份 .xlsx
   let compareUrl = null;
 
   function setStatus(text) { $("status").textContent = text; }
+  function setStatusTopology(text) { $("status-topology").textContent = text; }
+  // 這批檔案的識別：檔名 + 大小 + 修改時間（任何一個檔案換了就重新解析）
+  const fileKey = (chosen) => chosen.map(([name, f]) => `${name}|${f.size}|${f.lastModified}`).join("\n");
+  async function filesMessage(type, chosen, extra = {}) {
+    const key = fileKey(chosen);
+    if (key === parsedKey) return { msg: { type, key, cached: true, files: [], ...extra }, transfer: [] };
+    const files = [];
+    for (const [name, file] of chosen) files.push({ name, data: await file.arrayBuffer() });
+    return { msg: { type, key, cached: false, files, ...extra }, transfer: files.map((f) => f.data) };
+  }
   function setProgress(done, total) { $("bar").style.width = total ? `${Math.round(done / total * 100)}%` : "0"; }
   function logLine(text, cls) {
     const box = $("log");
@@ -502,11 +567,12 @@
     const none = chosenEntries().length === 0;
     $("run").disabled = !ready || running || none;
     $("run-health").disabled = !ready || running || none;
+    $("run-topology").disabled = !ready || running || none;
     $("run-compare").disabled = !ready || running || !reports.old || !reports.new;
   }
 
   // ── 標籤頁：分析 Log / 維護設備比對 / 介面健康檢查（網址 #compare、#health 可直接開啟）──
-  const TABS = ["analyze", "compare", "health"];
+  const TABS = ["analyze", "compare", "health", "topology"];
   let currentTab = "analyze";
   function showTab(name, updateHash) {
     currentTab = name;
@@ -516,7 +582,7 @@
       $(`panel-${t}`).hidden = t !== name;
     }
     $("shared-select").hidden = name === "compare";     // 「選擇 Log」由分析 Log 與介面健康檢查共用
-    $("select-note").textContent = name === "health" ? "與「分析 Log」共用，選一次即可" : "";
+    $("select-note").textContent = name === "health" || name === "topology" ? "與「分析 Log」共用，選一次即可" : "";
     if (updateHash) history.replaceState(null, "", name === "analyze" ? location.pathname + location.search : `#${name}`);
   }
   for (const t of TABS) $(`tab-${t}`).addEventListener("click", () => showTab(t, true));
@@ -787,6 +853,27 @@
 
   // ── Worker：在瀏覽器內執行 Python（Pyodide）──────────────────────────────
   const pill = $("version");
+  // ── 離線快取（V27）：第一次開啟後整個網站存進瀏覽器，之後沒網路也能用；網站更新時提示重新整理 ──
+  if ("serviceWorker" in navigator && location.protocol !== "file:") {
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener("message", (e) => {
+      if (!e.data || e.data.type !== "offline-ready") return;
+      const note = $("offline-note");
+      if (hadController && e.data.updated) {
+        note.textContent = "已下載新版本，重新整理頁面即可使用";
+        note.className = "offline-note update";
+        note.onclick = () => location.reload();
+        logLine("已下載新版本：重新整理頁面即可使用");
+      } else if (!hadController) {
+        note.textContent = "已可離線使用";
+        note.className = "offline-note";
+        logLine("已存進瀏覽器：之後沒有網路也能開啟本網頁");
+      }
+    });
+    if (hadController) $("offline-note").textContent = "可離線使用";
+    navigator.serviceWorker.register("./sw.js").catch((err) => logLine(`離線快取無法啟用：${err.message || err}`));
+  }
+
   let worker;
   try {
     worker = new Worker("./worker.js", { type: "module" });
@@ -800,6 +887,7 @@
     setStatus(text);
     setStatusCompare(text);
     setStatusHealth(text);
+    setStatusTopology(text);
     logLine(text, "err");
   }
   worker.addEventListener("error", (e) => {
@@ -818,6 +906,7 @@
         pill.className = "pill ready";
         setStatus("請先選擇 Log，再按「開始分析」");
         setStatusHealth("請先選擇 Log，再按「開始檢查」");
+        setStatusTopology("請先選擇 Log，再按「開始解析」");
         logLine(`就緒（${m.version}）`);
         renderReports();
         break;
@@ -828,6 +917,9 @@
         if (job === "health") {
           $("bar-health").style.width = `${Math.round(m.done / m.total * 100)}%`;
           setStatusHealth(`檢查中… ${m.done} / ${m.total}`);
+        } else if (job === "topology") {
+          $("bar-topology").style.width = `${Math.round(m.done / m.total * 100)}%`;
+          setStatusTopology(`解析中… ${m.done} / ${m.total}`);
         } else {
           setProgress(m.done, m.total);
           setStatus(`分析中… ${m.done} / ${m.total}`);
@@ -835,12 +927,21 @@
         break;
       case "health-done":
         running = false;
+        parsedKey = m.key || "";
         showHealth(m);
         updateRunButton();
         break;
       case "done":
         running = false;
+        parsedKey = m.key || "";
         showResult(m);
+        if (m.health) showHealth(m.health, false);
+        updateRunButton();
+        break;
+      case "topology-done":
+        running = false;
+        parsedKey = m.key || "";
+        showTopology(m);
         updateRunButton();
         break;
       case "compared":
@@ -858,6 +959,10 @@
           $("bar-health").style.width = "0";
           setStatusHealth(`檢查失敗：${m.text}`);
           logLine(`介面健康檢查失敗：${m.text}`, "err");
+        } else if (m.job === "topology") {
+          $("bar-topology").style.width = "0";
+          setStatusTopology(`解析失敗：${m.text}`);
+          logLine(`拓樸解析失敗：${m.text}`, "err");
         } else {
           setStatus(`分析失敗：${m.text}`);
           logLine(`分析失敗：${m.text}`, "err");
@@ -909,6 +1014,7 @@
       return tr;
     }));
 
+    $("download-health-2").hidden = !m.health;
     const failed = m.files.filter((f) => f.error || f.type === "Unknown").length;
     setProgress(1, 1);
     setStatus(`完成：${m.devices} 台設備、${m.aps} 台 AP${failed ? `，${failed} 個檔案無法解析` : ""}`);
@@ -926,11 +1032,11 @@
     $("result").classList.remove("show");
     setProgress(0, 1);
     setStatus("讀取檔案…");
-    logLine(`開始分析 ${chosen.length} 個檔案`);
+    const withHealth = $("with-health").checked;
+    logLine(`開始分析 ${chosen.length} 個檔案${withHealth ? "（同時產出介面健康檢查報表）" : ""}`);
     try {
-      const files = [];
-      for (const [name, file] of chosen) files.push({ name, data: await file.arrayBuffer() });
-      worker.postMessage({ type: "analyze", files }, files.map((f) => f.data));
+      const { msg, transfer } = await filesMessage("analyze", chosen, { withHealth });
+      worker.postMessage(msg, transfer);
     } catch (err) {
       running = false;
       updateRunButton();
@@ -1000,7 +1106,7 @@
   }
 
   let healthFile = null;                            // 這次的健康檢查報表（「與上季比對」當本季）
-  function showHealth(m) {
+  function showHealth(m, scroll = true) {
     healthFile = new File([m.xlsx], m.fileName, {
       type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     });
@@ -1023,8 +1129,11 @@
     setStatusHealth(`完成：嚴重 ${s["嚴重"]}、警告 ${s["警告"]}、注意 ${s["注意"]}、正常 ${s["正常"]} 台` +
                     (s["無介面資料"] ? `；${s["無介面資料"]} 台 Log 沒有介面資料` : ""));
     logLine(`介面健康檢查完成：${m.fileName}`);
+    const link2 = $("download-health-2");                 // 「分析 Log」頁同時產出時的第二個下載鈕
+    link2.href = healthUrl;
+    link2.download = m.fileName;
     $("result-health").classList.add("show");
-    $("result-health").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    if (scroll) $("result-health").scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
 
   $("run-health").addEventListener("click", async () => {
@@ -1038,13 +1147,58 @@
     setStatusHealth("讀取檔案…");
     logLine(`開始介面健康檢查 ${chosen.length} 個檔案`);
     try {
-      const files = [];
-      for (const [name, file] of chosen) files.push({ name, data: await file.arrayBuffer() });
-      worker.postMessage({ type: "health", files }, files.map((f) => f.data));
+      const { msg, transfer } = await filesMessage("health", chosen);
+      worker.postMessage(msg, transfer);
     } catch (err) {
       running = false;
       updateRunButton();
       setStatusHealth(`讀取檔案失敗：${err && err.message ? err.message : err}`);
+    }
+  });
+
+  // ── 拓樸解析（V27）：worker 回傳單一 HTML，嵌在頁面內並可下載 / 另開視窗 ──────────
+  let topoUrl = null;
+  function showTopology(m) {
+    if (topoUrl) URL.revokeObjectURL(topoUrl);
+    topoUrl = URL.createObjectURL(new Blob([m.html], { type: "text/html" }));
+    const link = $("download-topology");
+    link.href = topoUrl;
+    link.download = m.fileName;
+    $("topo-frame").srcdoc = m.html;
+    const s = m.stats;
+    const chips = [["有 Log 的設備", s.managed, "lv-0"], ["未收 Log 的設備", s.external, "lv-x"],
+                   ["AP / 電話 / 終端（收合）", s.grouped, "lv-x"], ["連線", s.links, "lv-x"]];
+    if (s.warn) chips.push(["需注意的連線", s.warn, "lv-2"]);
+    if (m.noNeighbor.length) chips.push(["沒有鄰居資料", m.noNeighbor.length, "lv-1"]);
+    $("chips-topology").replaceChildren(...chips.map(([k, v, cls]) => {
+      const chip = el("span", `chip ${cls}`, `${k} `);
+      chip.append(el("b", "", String(v)));
+      return chip;
+    }));
+    $("bar-topology").style.width = "100%";
+    setStatusTopology(`完成：${s.managed} 台設備、${s.links} 條連線` + (s.warn ? `，${s.warn} 條需注意` : ""));
+    logLine(`拓樸解析完成：${m.fileName}`);
+    $("result-topology").classList.add("show");
+    $("result-topology").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+  $("open-topology").addEventListener("click", () => { if (topoUrl) window.open(topoUrl, "_blank", "noopener"); });
+  $("run-topology").addEventListener("click", async () => {
+    const chosen = chosenEntries();
+    if (!ready || running || !chosen.length) return;
+    running = true;
+    job = "topology";
+    updateRunButton();
+    $("result-topology").classList.remove("show");
+    $("bar-topology").style.width = "0";
+    setStatusTopology("讀取檔案…");
+    logLine(`開始拓樸解析 ${chosen.length} 個檔案`);
+    try {
+      const { msg, transfer } = await filesMessage("topology", chosen);
+      worker.postMessage(msg, transfer);
+    } catch (err) {
+      running = false;
+      updateRunButton();
+      setStatusTopology(`讀取檔案失敗：${err && err.message ? err.message : err}`);
     }
   });
 })();

@@ -1,0 +1,19 @@
+# 推送前隱私檢查（tools/privacy_check.py）的客戶關鍵字清單範本
+#
+# 用法：複製這個檔案成 privacy_denylist.txt（同一個資料夾），把下面的假範例換成你的真實資料。
+#       privacy_denylist.txt 已列在 .gitignore，只會留在你的電腦，不會被提交。
+#       push_to_github.bat / push_release_tag.bat 推送前會用它掃描這次要推送的內容，找到就停止推送。
+#
+# 規則：一行一筆，不分大小寫，比對「包含」；以 re: 開頭的是正規表示式；# 開頭是註解。
+#
+# 建議放：
+#   客戶公司名稱 / 簡稱 / 英文名      例：EXAMPLE-CORP
+#   客戶設備命名前綴                  例：EX1-
+#   客戶設備序號前綴                  例：FOC9999
+#   客戶內部網段（寫到第三段就好）    例：re:\b10\.99\.\d+\.\d+
+#   客戶網域、帳號、人名              例：corp.example.com
+EXAMPLE-CORP
+EX1-
+FOC9999
+re:\b10\.99\.\d+\.\d+
+corp.example.com

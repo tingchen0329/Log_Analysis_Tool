@@ -6,17 +6,21 @@
 //   2. 把 wheels/manifest.json 列出的 openpyxl / et_xmlfile wheel 解壓到 site-packages（不用 micropip、不連外）
 //   3. 載入 ./Cisco_Log_Analysis.py，呼叫 analyze_folder() 與 write_excel()
 //      維護設備比對（V23）：呼叫 compare_any()（維護報表 / 介面健康檢查報表自動判斷）
-//      介面健康檢查（V24）：呼叫 analyze_health() 與 write_health_excel()
+//      介面健康檢查（V24）：呼叫 build_health() 與 write_health_excel()
+//      拓樸解析（V27）：呼叫 build_topology() 與 topology_html()
 //   4. 回傳 Excel bytes 與各分頁列數
+// 解析結果快取（V27）：同一批檔案（檔名 + 大小 + 修改時間）只解析一次，分析 Log / 介面健康檢查 / 拓樸解析共用；
+//   主執行緒帶 cached: true 時不再傳檔案內容。
 // Log 只寫進瀏覽器記憶體內的虛擬檔案系統，不會上傳到任何伺服器。
 //
 // Pyodide 314 起不支援 classic worker，index.html 必須以 new Worker(url, { type: "module" }) 啟動。
 //
 // 訊息格式
-//   主執行緒 → worker：{ type: "analyze", files: [{ name, data: ArrayBuffer }] }
+//   主執行緒 → worker：{ type: "analyze", key, cached, withHealth, files: [{ name, data: ArrayBuffer }] }
+//                      { type: "health" | "topology", key, cached, files }
 //                      { type: "compare", old: { name, data }, new: { name, data } }
-//                      { type: "health", files: [{ name, data }] }
-//   worker → 主執行緒：status / ready / log / progress / done / compared / health-done / error（含 job）/ fatal
+//   worker → 主執行緒：status / ready / log / progress / done（withHealth 時含 health）/ compared / health-done /
+//                      topology-done / error（含 job）/ fatal
 // =============================================================================
 
 import { loadPyodide } from "./pyodide/pyodide.mjs";
@@ -24,14 +28,31 @@ import { loadPyodide } from "./pyodide/pyodide.mjs";
 const BASE = new URL(".", import.meta.url);
 const send = (type, data = {}, transfer = []) => self.postMessage({ type, ...data }, transfer);
 
-// analyze_folder / write_excel / build_sheets / compare_any（AnyCompare）/
-// analyze_health / write_health_excel / health_items 為桌面版既有介面；若修改其參數，需同步修改這裡
+// analyze_folder / write_excel / build_sheets / compare_any（AnyCompare）/ build_health / write_health_excel /
+// health_items / health_log_lines / build_topology / topology_html 為桌面版既有介面；若修改其參數，需同步修改這裡
 const PY_HELPER = `
 import json
 import Cisco_Log_Analysis as cla
 
-def run_web(folder, out_path, log, progress):
+_cache = {"key": None}
+
+def has_cache(key):
+    return key is not None and _cache.get("key") == key
+
+def parse(folder, key, log, progress):
     devices, aps, results = cla.analyze_folder(folder, log=log, progress=progress)
+    _cache.clear()
+    _cache.update(key=key, devices=devices, aps=aps, results=results)
+
+def _health(out_path, log):
+    hr = cla.build_health(_cache["results"])
+    for line in cla.health_log_lines(hr):
+        log(line)
+    cla.write_health_excel(out_path, hr)
+    return {"stats": hr.stats(), "devices": cla.health_items(hr), "fileName": cla.default_health_name()}
+
+def run_web(out_path, health_out, log):
+    devices, aps, results = _cache["devices"], _cache["aps"], _cache["results"]
     cla.write_excel(out_path, devices, aps)
     sheets = cla.build_sheets(devices, aps)
     return json.dumps({
@@ -40,7 +61,18 @@ def run_web(folder, out_path, log, progress):
         "aps": len(aps),
         "files": [{"source": r.source, "type": r.dev_type, "summary": r.summary,
                    "error": r.error, "seconds": round(r.seconds, 3)} for r in results],
+        "health": _health(health_out, log) if health_out else None,
     }, ensure_ascii=False)
+
+def run_health(out_path, log):
+    return json.dumps(_health(out_path, log), ensure_ascii=False)
+
+def run_topology(log):
+    topo = cla.build_topology(_cache["results"])
+    for line in cla.topology_log_lines(topo):
+        log(line)
+    return json.dumps({"stats": topo["stats"], "noNeighbor": topo["no_neighbor"], "html": cla.topology_html(topo),
+                       "fileName": cla.default_topology_name()}, ensure_ascii=False)
 
 def run_compare(old_path, new_path, out_path):
     # 維護報表 / 介面健康檢查報表自動判斷（compare_any）
@@ -58,11 +90,6 @@ def run_compare(old_path, new_path, out_path):
         "fileName": r.default_name(),
     }, ensure_ascii=False)
 
-def run_health(folder, out_path, log, progress):
-    hr = cla.analyze_health(folder, log=log, progress=progress)
-    cla.write_health_excel(out_path, hr)
-    return json.dumps({"stats": hr.stats(), "devices": cla.health_items(hr),
-                       "fileName": cla.default_health_name()}, ensure_ascii=False)
 `;
 
 async function fetchBytes(path) {
@@ -99,8 +126,9 @@ for _name in sorted(os.listdir("/wheels")):
 
   const version = pyodide.runPython("cla.APP_VERSION");
   send("ready", { version });
-  return { pyodide, runWeb: pyodide.globals.get("run_web"), runCompare: pyodide.globals.get("run_compare"),
-           runHealth: pyodide.globals.get("run_health") };
+  const g = (name) => pyodide.globals.get(name);
+  return { pyodide, hasCache: g("has_cache"), parse: g("parse"), runWeb: g("run_web"), runCompare: g("run_compare"),
+           runHealth: g("run_health"), runTopology: g("run_topology") };
 }
 
 function resetDir(FS, dir) {
@@ -110,36 +138,58 @@ function resetDir(FS, dir) {
   }
 }
 
-// 分析 Log 與介面健康檢查共用：Log 寫入 /logs → 執行 Python → 讀回 Excel → 清除記憶體中的 Log
-async function runOnLogs(engine, files, fn, reply) {
+const logFn = (text) => send("log", { text: String(text) });
+
+// 分析 Log / 介面健康檢查 / 拓樸解析共用：同一批檔案只解析一次（Log 寫入 /logs → 解析 → 清除記憶體中的 Log）
+function ensureParsed(engine, msg) {
+  if (engine.hasCache(msg.key)) {
+    if (msg.cached) send("log", { text: "沿用上次解析結果（同一批檔案，不重新解析）" });
+    return;
+  }
+  if (msg.cached) throw new Error("找不到上次的解析結果，請重新按一次");
   const FS = engine.pyodide.FS;
   resetDir(FS, "/logs");
-  for (const f of files) {
+  for (const f of msg.files || []) {
     FS.writeFile(`/logs/${f.name.replace(/[\\/]/g, "_")}`, new Uint8Array(f.data));
   }
-  FS.mkdirTree("/out");
-  const out = "/out/report.xlsx";
-  let result;
   try {
-    result = JSON.parse(fn(
-      "/logs", out,
-      (text) => send("log", { text: String(text) }),
-      (done, total) => send("progress", { done, total }),
-    ));
+    engine.parse("/logs", msg.key, logFn, (done, total) => send("progress", { done, total }));
   } finally {
     resetDir(FS, "/logs");
   }
-  const bytes = FS.readFile(out);
-  FS.unlink(out);
-  send(reply, { ...result, xlsx: bytes.buffer }, [bytes.buffer]);
 }
 
-async function analyze(engine, files) {
-  await runOnLogs(engine, files, engine.runWeb, "done");
+function readOut(FS, path) {
+  const bytes = FS.readFile(path);
+  FS.unlink(path);
+  return bytes.buffer;
 }
 
-async function health(engine, files) {
-  await runOnLogs(engine, files, engine.runHealth, "health-done");
+async function analyze(engine, msg) {
+  ensureParsed(engine, msg);
+  const FS = engine.pyodide.FS;
+  FS.mkdirTree("/out");
+  const result = JSON.parse(engine.runWeb("/out/report.xlsx", msg.withHealth ? "/out/health.xlsx" : "", logFn));
+  const xlsx = readOut(FS, "/out/report.xlsx");
+  const transfer = [xlsx];
+  if (result.health) {
+    result.health.xlsx = readOut(FS, "/out/health.xlsx");
+    transfer.push(result.health.xlsx);
+  }
+  send("done", { ...result, key: msg.key, xlsx }, transfer);
+}
+
+async function health(engine, msg) {
+  ensureParsed(engine, msg);
+  engine.pyodide.FS.mkdirTree("/out");
+  const result = JSON.parse(engine.runHealth("/out/health.xlsx", logFn));
+  const xlsx = readOut(engine.pyodide.FS, "/out/health.xlsx");
+  send("health-done", { ...result, key: msg.key, xlsx }, [xlsx]);
+}
+
+async function topology(engine, msg) {
+  ensureParsed(engine, msg);
+  send("topology-done", { ...JSON.parse(engine.runTopology(logFn)), key: msg.key });
 }
 
 async function compare(engine, oldFile, newFile) {
@@ -172,12 +222,13 @@ const ready = boot().catch((err) => {
 let busy = Promise.resolve();
 self.onmessage = (event) => {
   const msg = event.data || {};
-  if (!["analyze", "compare", "health"].includes(msg.type)) return;
+  if (!["analyze", "compare", "health", "topology"].includes(msg.type)) return;
   busy = busy.then(async () => {
     try {
       if (msg.type === "compare") await compare(await ready, msg.old, msg.new);
-      else if (msg.type === "health") await health(await ready, msg.files || []);
-      else await analyze(await ready, msg.files || []);
+      else if (msg.type === "health") await health(await ready, msg);
+      else if (msg.type === "topology") await topology(await ready, msg);
+      else await analyze(await ready, msg);
     } catch (err) {
       send("error", { job: msg.type, text: String(err && err.message ? err.message : err) });
     }

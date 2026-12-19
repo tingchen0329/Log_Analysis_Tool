@@ -2,6 +2,40 @@
 
 > 註：V19 起重新整理版號。2026/05 舊版 README 內的「V20～V24」是舊編號，與下列版本內容不同。
 
+## V27
+
+新功能：拓樸解析（依 CDP / LLDP 鄰居畫出網路拓樸圖）
+
+- 讀取 `show cdp neighbors detail` / `show lldp neighbors detail`（IOS / IOS-XE / C9800 / NX-OS）、AireOS 與 C1300 `show cdp neighbors detail`、AOS-CX `show lldp neighbor-info detail`（或表格）；FortiGate 目前不解析鄰居（由對端交換器的 LLDP 帶出連線）
+- 有 Log 的設備以主機名稱或序號合併成一個節點（Stack / HA 成員合在一起）；對端名稱是 MAC / 序號（沒設 System Name）時才改用 IP / MAC 對設備，避免 IP 相同的不同設備被誤併
+- 同一條線兩端都回報只畫一次，同一對設備的多條線合成一組；兩端 CDP 宣告的 Native VLAN / Duplex 不一致標成「注意」；只有一端回報時提示另一台要補收的指令
+- 沒有 Log 的鄰居依 CDP Capabilities / LLDP 能力代碼與平台判斷類型（交換器、路由器、防火牆、無線控制器、AP、IP 電話、終端）；只接在同一台的 AP / 電話 / 終端收合成「AP ×4」這類群組，可一鍵展開
+- 拓樸圖是單一 HTML 檔（不連外、不需安裝），點設備顯示型號 / 序號 / 版本 / 管理 IP / 類型 / 來源檔，點連線顯示兩端 port 與協定；可拖曳、縮放、搜尋設備、列出全部連線（可複製）、匯出 SVG；深淺色模式
+- GUI 新增「拓樸解析」模式（存檔後自動用瀏覽器開啟）；網頁版新增「拓樸解析」標籤頁（頁內直接顯示，可另開或下載）；CLI `--topology`
+
+效能與操作
+
+- 「分析 Log」可勾選「同時產出介面健康檢查報表」（預設勾選）：解析一次，兩份報表一起存；網頁版兩份都可下載，健康檢查結果同時顯示在「介面健康檢查」頁
+- 同一批檔案沒有變動（檔名、大小、修改時間相同）時，切換到介面健康檢查 / 拓樸解析會沿用上次的解析結果，不再重新解析
+- CLI `--all`：解析一次，同時輸出維護報表、介面健康檢查報表與拓樸圖
+
+網頁版離線使用
+
+- 加入 Service Worker：第一次開啟後整個網站（含 Pyodide 執行環境）存進瀏覽器，之後沒有網路也能開啟與分析；右上角顯示「已可離線使用」
+- 有新版本時背景下載，完成後顯示「已下載新版本，重新整理頁面即可使用」；快取依網站內容的雜湊值區分版本，舊版快取自動清除
+
+資安：推送前隱私檢查
+
+- 新增 `tools/privacy_check.py`，`push_to_github.bat` / `push_release_tag.bat` 推送前自動執行，沒通過就停止推送（不會建立 tag）
+- 檢查目前版本的所有檔案與每一個尚未推送的 commit（含 commit 訊息與後來又刪掉的內容）：客戶關鍵字（本機 `privacy_denylist.txt`，已列入 `.gitignore`，不會提交）、不該提交的檔案類型（Log / 設定檔 / 報表 / 封包 / 金鑰，`tests/fixtures/` 除外）、密碼與金鑰格式（GitHub Token、私鑰、Cisco type 7 / 5 / 8 / 9、SNMP community、TACACS / RADIUS key、FortiGate `ENC`、Aruba ciphertext）
+- 找到的內容只顯示前 2 個字元，避免在畫面再洩漏一次；`--all-history` 可稽核整個 Git 歷史，`--staged` 只檢查已 `git add` 的內容
+- CI 也會跑內建規則（不含客戶關鍵字）
+- 移除程式註解與文件中的客戶名稱
+
+測試
+
+- 新增 `tests/make_topology_fixtures.py` 與 7 份拓樸合成 Log（IOS-XE Stack ×4、AOS-CX、C1300、FortiGate HA）、16 個拓樸測試與 9 個隱私檢查測試（105 → 130 個測試）；網頁版煙霧測試涵蓋拓樸解析與解析結果沿用
+
 ## V26
 
 網頁版：選擇 Log 後可在檔案清單挑選要分析的檔案

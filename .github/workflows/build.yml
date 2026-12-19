@@ -20,6 +20,8 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
+      - name: 隱私檢查（內建規則：不該提交的檔案類型、密碼 / 金鑰格式；客戶關鍵字清單只在本機）
+        run: python tools/privacy_check.py --allow-no-denylist
       - run: pip install -r requirements.txt
       - run: python -m unittest discover -s tests -v
 

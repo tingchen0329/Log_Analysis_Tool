@@ -9,6 +9,8 @@ REM      2. Log_Analysis_Tool_v21 / Log_Analysis_Tool next to this .bat
 REM      3. otherwise clones a fresh copy to Log_Analysis_Tool_latest next to this .bat
 REM    A repo is used only if its origin is tingchen0329/Log_Analysis_Tool, it has no
 REM    uncommitted changes and it can fast-forward to GitHub main.
+REM  - Runs the privacy check (tools\privacy_check.py + your local privacy_denylist.txt,
+REM    kept in the repo folder or next to this .bat; never committed).
 REM  - Then creates the tag and pushes it -> GitHub Actions builds the exe Release.
 REM  Messages are English on purpose (Chinese text in .bat breaks cmd parsing).
 REM ============================================================================
@@ -22,7 +24,7 @@ if errorlevel 1 (
   goto :fail
 )
 
-echo [1/5] Looking for the local repo
+echo [1/6] Looking for the local repo
 call :try_repo "%BASE:~0,-1%"
 for %%D in (Log_Analysis_Tool_v21 Log_Analysis_Tool) do (
   if not defined REPO call :try_repo "%BASE%%%D"
@@ -41,7 +43,7 @@ if not defined REPO (
 cd /d "%REPO%"
 echo        repo folder: %REPO%
 
-echo [2/5] Reading APP_VERSION
+echo [2/6] Reading APP_VERSION
 set "VER="
 for /f "tokens=2 delims==" %%V in ('findstr /b /c:"APP_VERSION = " Cisco_Log_Analysis.py') do set "VER=%%~V"
 set "VER=%VER: =%"
@@ -53,12 +55,26 @@ if not defined VER (
 set "TAG=v%VER:~1%"
 echo        version %VER%  -^>  tag %TAG%
 
-echo [3/5] Git settings for this repo (browser login, no password)
+echo [3/6] Git settings for this repo (browser login, no password)
 git config credential.helper manager
 git config user.name >nul 2>nul || git config user.name "tingchen0329"
 git config user.email >nul 2>nul || git config user.email "122866883+tingchen0329@users.noreply.github.com"
 
-echo [4/5] Creating tag %TAG%
+echo [4/6] Privacy check (customer keywords, log/report files, passwords and keys)
+set "PY="
+where py >nul 2>nul && set "PY=py -3"
+if not defined PY where python >nul 2>nul && set "PY=python"
+if not defined PY (
+  echo [ERROR] Python not found - the privacy check cannot run, so nothing was pushed.
+  goto :fail
+)
+%PY% tools\privacy_check.py --open-editor
+if errorlevel 1 (
+  echo [STOP] Privacy check did not pass - the tag was NOT pushed. Fix the items above and run again.
+  goto :fail
+)
+
+echo [5/6] Creating tag %TAG%
 git fetch --tags origin >nul 2>nul
 git rev-parse -q --verify "refs/tags/%TAG%" >nul
 if errorlevel 1 (
@@ -68,7 +84,7 @@ if errorlevel 1 (
   echo        tag %TAG% already exists - it will just be pushed
 )
 
-echo [5/5] Pushing tag %TAG%  (a browser window may open for GitHub login)
+echo [6/6] Pushing tag %TAG%  (a browser window may open for GitHub login)
 git push origin %TAG%
 if errorlevel 1 goto :fail
 

@@ -258,6 +258,37 @@ async function main() {
     }
     console.log(`✓ 光纖鏈路：${te.name} ↔ ${te.peer}，${te.advice[0].slice(0, 40)}…`);
   }
+
+  // 拓樸解析 + 解析快取（V27）：topology/ 子資料夾。先「分析 Log 同時產出健康檢查」（解析一次），
+  // 再以 cached: true 叫拓樸解析與健康檢查 → 不重送檔案、不重新解析
+  const TFX = path.join(LOGS, "topology");
+  if (fs.existsSync(TFX)) {
+    const topoFiles = fs.readdirSync(TFX).filter((n) => LOG_EXTS.includes(path.extname(n).toLowerCase()))
+      .map((name) => {
+        const buf = fs.readFileSync(path.join(TFX, name));
+        return { name, data: buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) };
+      });
+    const key = topoFiles.map((f) => `${f.name}|${f.data.byteLength}`).join("\n");
+    const fresh = (type) => { const old = new Set(messages.filter((m) => m.type === type)); return (m) => m.type === type && !old.has(m); };
+    let isNew = fresh("done");
+    context.onmessage({ data: { type: "analyze", key, cached: false, withHealth: true, files: topoFiles } });
+    const both = await waitFor(isNew, "分析 + 健康檢查");
+    if (!both.health || Buffer.from(both.health.xlsx).subarray(0, 2).toString() !== "PK") fail("同時產出的健康檢查報表不正確");
+    const progressCount = messages.filter((m) => m.type === "progress").length;
+    isNew = fresh("topology-done");
+    context.onmessage({ data: { type: "topology", key, cached: true, files: [] } });
+    const topo = await waitFor(isNew, "拓樸解析");
+    if (messages.filter((m) => m.type === "progress").length !== progressCount) fail("拓樸解析沒有沿用快取（又解析了一次）");
+    if (topo.stats.managed !== 7 || topo.stats.warn !== 1 || !topo.html.includes("TOPO-CORE")) {
+      fail(`拓樸解析結果不符：${JSON.stringify(topo.stats)}`);
+    }
+    isNew = fresh("health-done");
+    context.onmessage({ data: { type: "health", key, cached: true, files: [] } });
+    const hc2 = await waitFor(isNew, "健康檢查（快取）");
+    if (JSON.stringify(hc2.stats) !== JSON.stringify(both.health.stats)) fail("快取的健康檢查結果與同時產出的不同");
+    console.log(`✓ 拓樸解析：${topo.stats.managed} 台設備、${topo.stats.links} 條連線、${topo.stats.warn} 條需注意；` +
+                "分析 / 健康檢查 / 拓樸共用同一次解析");
+  }
   clearTimeout(timer);
   console.log("✓ 網頁版煙霧測試通過");
 }

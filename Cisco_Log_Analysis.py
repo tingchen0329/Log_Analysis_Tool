@@ -5,7 +5,7 @@
 # 功能：讀取 Cisco / Aruba / FortiGate 設備 Log 檔案，解析設備資訊並彙整輸出成 Excel 報表；
 #       並可比對上季 / 本季兩份維護報表，列出新增、移除、換機與欄位異動（維護設備比對）；
 #       以及依各家官方文件判斷每個實體介面與光模組是否有問題（介面健康檢查），兩季健康檢查報表可相減找出
-#       仍在增加的錯誤（介面健康比對）。
+#       仍在增加的錯誤（介面健康比對）；依 CDP / LLDP 鄰居畫出網路拓樸圖（拓樸解析）。
 #
 # 支援設備：
 #   - Cisco C9800 WLC / EWC（IOS-XE，含 HA SSO 雙機判定）
@@ -24,6 +24,8 @@
 #   比對：python Cisco_Log_Analysis.py --compare 上季.xlsx 本季.xlsx [-o 比對.xlsx]
 #         （維護報表 → 維護設備比對；介面健康檢查報表 → 計數器增量比對，依報表內容自動判斷）
 #   介面：python Cisco_Log_Analysis.py <Log資料夾> --health [-o 介面健康檢查.xlsx]
+#   拓樸：python Cisco_Log_Analysis.py <Log資料夾> --topology [-o 拓樸圖.html]
+#   全部：python Cisco_Log_Analysis.py <Log資料夾> --all [-o 報表.xlsx]（解析一次，三份一起輸出）
 #
 # 程式架構（依檔案順序，各區塊以「# N. 標題」分隔）：
 #    1. 全域常數            欄位清單、環境狀態關鍵字、提示符 Regex
@@ -38,10 +40,19 @@
 #   15. 維護設備比對        compare_reports / write_compare_excel（設備總表顏色標註）
 #   15-1. 介面健康檢查      analyze_health / write_health_excel（各平台介面計數器、光模組 → 統一規則 → 問題介面）
 #   15-2. 介面健康比對      compare_health_reports（兩季計數器相減）；compare_any 自動判斷報表種類
-#   16. GUI（Tkinter）      分析 Log / 維護設備比對 / 介面健康檢查三種模式；背景執行緒解析，Tk 只在主執行緒
+#   15-3. 拓樸解析          build_topology / topology_html（CDP / LLDP 鄰居 → 節點與連線 → 單一 HTML 互動拓樸圖）
+#   16. GUI（Tkinter）      分析 Log / 維護設備比對 / 介面健康檢查 / 拓樸解析四種模式；背景執行緒解析，
+#                           同一批檔案沒變動時沿用上次解析結果；Tk 只在主執行緒
 #   17. 程式進入點          無參數開 GUI；帶參數為 CLI
 #
 # 版本：見 APP_VERSION；V19 起的完整版本紀錄見 CHANGELOG.md
+# V27 重點：
+#   - 拓樸解析：依 CDP / LLDP 鄰居（IOS / IOS-XE / NX-OS / C9800 / AireOS / C1300 / AOS-CX）畫出網路拓樸圖
+#     （單一 HTML、不連外），點設備顯示型號 / 序號 / 版本 / 管理 IP，點連線顯示兩端 port；
+#     兩端 Native VLAN / Duplex 不一致標成注意；AP / 電話收合成群組；可搜尋、匯出 SVG
+#   - 「分析 Log」可勾選同時產出介面健康檢查報表；同一批檔案只解析一次，三種功能共用（GUI / 網頁版 / CLI --all）
+#   - 網頁版可離線使用（Service Worker 快取整個網站）
+#   - 推送前隱私檢查 tools/privacy_check.py（客戶關鍵字清單只留在本機）
 # V26 重點：
 #   - 網頁版檔案清單可逐檔勾選 / 取消（預設全選、Select All 全選 ↔ 全不選、Shift 連續勾選）
 #   - 光纖鏈路：CDP / LLDP 配對兩端，算鏈路損耗（對端 Tx − 本端 Rx），Rx 異常時判斷是光纖路徑還是對端發射；
@@ -61,6 +72,7 @@
 # ── 標準函式庫 ────────────────────────────────────────────────────────────────
 import argparse
 import ipaddress
+import json
 import math
 import os
 import queue
@@ -71,6 +83,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
+from html import escape as html_escape
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 # ── 第三方函式庫 ──────────────────────────────────────────────────────────────
@@ -90,7 +103,7 @@ except ImportError:                                   # pragma: no cover
 # 1. 全域常數
 # ==============================================================================
 
-APP_VERSION = "V26"
+APP_VERSION = "V27"
 MARK = "○"                       # Stack / HA 非首列「與首列共用」標記
 
 # ── Syslog：擷取等級 0~4（保留時間戳記），並排除雜訊 ─────────────────────────
@@ -1807,6 +1820,8 @@ class FileResult:
     error: str = ""
     seconds: float = 0.0
     health: Optional["HealthDevice"] = None      # 介面健康檢查（V24）；未解析的檔案為 None
+    topo: Optional["TopoInfo"] = None            # 拓樸解析（V27）：設備節點資訊
+    neighbors: List["Neighbor"] = field(default_factory=list)   # CDP / LLDP 鄰居
 
 
 def analyze_file(path: str) -> FileResult:
@@ -1826,6 +1841,8 @@ def analyze_file(path: str) -> FileResult:
                 res.aps = [dict(ap, source=fname) for ap in parser.get_ap_rows()]
             res.health = device_health(parser, res.dev_type)
             layout = "HA" if parser.info.is_ha else ("Stack" if parser.info.is_stack else "Single")
+            res.topo = topo_info(res.rows, res.dev_type, content, fname, layout)   # finalize 前（成員列仍是原值）
+            res.neighbors = collect_neighbors(parser, res.dev_type)
             res.summary = f"{res.dev_type} | {layout} | {len(res.rows)} 台"
     except Exception as e:                                   # 單檔失敗不影響其他檔案
         res.error = f"{type(e).__name__}: {e}"
@@ -1914,6 +1931,15 @@ def finalize_ap_rows(aps: List[Dict]) -> List[Dict]:
 def list_log_files(folder: str) -> List[str]:
     return sorted(os.path.join(folder, f) for f in os.listdir(folder)
                   if f.lower().endswith(LOG_EXTS) and not f.startswith("~$"))
+
+
+def folder_signature(folder: str) -> Tuple:
+    """資料夾內 Log 的檔名 + 大小 + 修改時間（GUI 判斷能否沿用上次解析結果）。"""
+    out = []
+    for path in list_log_files(folder):
+        st = os.stat(path)
+        out.append((os.path.basename(path), st.st_size, st.st_mtime_ns))
+    return (os.path.abspath(folder), tuple(out))
 
 
 def analyze_folder(folder: str, log: Callable[[str], None] = print,
@@ -2926,6 +2952,7 @@ class Finding:
     title: str                       # 一句話說明（含數字）
     advice: str                      # 建議處理方式
     key: str = ""                    # 規則代碼（dom:rx = Rx 光功率；對端資料補充建議時用）
+    base_advice: str = ""            # 補上對端資料前的原始建議（重複配對時以此為底，不會越接越長）
 
 
 @dataclass
@@ -3258,10 +3285,31 @@ def rx_margin(r: DomReading) -> Optional[float]:
 CDP_ENTRY_RE = re.compile(r"^[ \t]*Device ID[ \t]*:[ \t]*(\S.*?)[ \t]*$", re.M)
 CDP_IFACE_RE = re.compile(r"^[ \t]*Interface[ \t]*:[ \t]*([^,\n]+?)[ \t]*,[ \t]*Port ID \(outgoing port\)[ \t]*:"
                           r"[ \t]*(\S.*?)[ \t]*$", re.M)
-LLDP_FIELD_RE = re.compile(r"^[ \t]*(Local Intf|Local Port id|Chassis id|Port id|System Name)[ \t]*:[ \t]*(.*?)[ \t]*$",
+LLDP_FIELD_RE = re.compile(r"^[ \t]*(Local Intf|Local Port id|Chassis id|Port id|System Name|System Description|"
+                           r"Enabled Capabilities|System Capabilities|IP|Management Address(?:es)?)[ \t]*:[ \t]*(.*?)[ \t]*$",
                            re.I)
-CX_LLDP_FIELD_RE = re.compile(r"^[ \t]*(Port|Neighbor Chassis-Name|Neighbor Port-ID)[ \t]*:[ \t]*(.*?)[ \t]*$", re.I)
+CX_LLDP_FIELD_RE = re.compile(r"^[ \t]*(Port|Neighbor Chassis-Name|Neighbor Port-ID|Neighbor Chassis-ID|"
+                              r"Neighbor Management-Address|Chassis Capabilities Enabled|Neighbor Chassis-Description)"
+                              r"[ \t]*:[ \t]*(.*?)[ \t]*$", re.I)
 CX_LLDP_ROW_RE = re.compile(r"^(\d+/\d+/\d+)\s+(\S+)\s+(\S+)\s+.*?\s(\d+)\s+(\S+)\s*$")
+IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+
+
+@dataclass
+class Neighbor:
+    """CDP / LLDP 回報的一筆鄰居（欄位保留原樣，比對時再正規化）。"""
+    local: str                      # 本端介面
+    name: str                       # 對端設備名稱（已去掉 NX-OS 的「(序號)」）
+    port: str                       # 對端 port
+    proto: str                      # CDP / LLDP
+    device_id: str = ""             # CDP Device ID 原樣（可能是序號 / MAC，用來對序號）
+    platform: str = ""
+    ip: str = ""
+    caps: str = ""                  # 能力原樣：「Router Switch IGMP」或 LLDP「B,R」
+    chassis: str = ""               # LLDP Chassis id（多為 MAC）
+    desc: str = ""                  # 版本 / System Description 第一行
+    native_vlan: str = ""           # CDP「Native VLAN」（對端宣告的）
+    duplex: str = ""                # CDP「Duplex」（對端宣告的）
 
 
 def neighbor_name(name: str) -> str:
@@ -3269,51 +3317,95 @@ def neighbor_name(name: str) -> str:
     return re.sub(r"\([^)]*\)\s*$", "", name.strip()).strip()
 
 
-def parse_cdp_detail(text: str) -> Dict[str, Tuple[str, str]]:
-    """show cdp neighbors detail → {本端介面: (對端設備, 對端 port)}；NX-OS 有 System Name 時優先用。"""
-    out: Dict[str, Tuple[str, str]] = {}
+def _first_line_after(block: str, label: str) -> str:
+    """「Version :」「System Description:」這類值在下一行的欄位：取標籤後第一個非空白行。"""
+    m = re.search(rf"^[ \t]*{label}[ \t]*:[ \t]*(.*)$", block, re.M | re.I)
+    if not m:
+        return ""
+    if m.group(1).strip():
+        return m.group(1).strip()
+    rest = block[m.end():].lstrip("\r\n")
+    for line in rest.splitlines():
+        if line.strip():
+            return line.strip()
+    return ""
+
+
+def parse_cdp_neighbors(text: str) -> List[Neighbor]:
+    """
+    show cdp neighbors detail（Cisco IOS / IOS-XE / NX-OS / AireOS / C1300 同一格式）→ 鄰居清單。
+    NX-OS 有 System Name 時優先用；Platform 與 Capabilities 可能同一行或分兩行。
+    """
+    out: List[Neighbor] = []
     heads = list(CDP_ENTRY_RE.finditer(text))
     for i, m in enumerate(heads):
         block = text[m.end():heads[i + 1].start() if i + 1 < len(heads) else len(text)]
         name = rsearch(r"^[ \t]*System Name[ \t]*:[ \t]*(\S+)", block) or neighbor_name(m.group(1))
+        ip = rsearch(rf"^[ \t]*(?:IP|IPv4)[ \t]*[Aa]ddress[ \t]*:[ \t]*({IPV4})", block, default="")
+        common = dict(proto="CDP", device_id=m.group(1).strip(), ip=ip,
+                      platform=rsearch(r"^[ \t]*Platform[ \t]*:[ \t]*([^,\n]+?)[ \t]*(?:,|$)", block, default=""),
+                      caps=rsearch(r"Capabilities[ \t]*:[ \t]*([^\n]*?)[ \t]*$", block, default=""),
+                      desc=_first_line_after(block, "Version"),
+                      native_vlan=rsearch(r"^[ \t]*Native VLAN[ \t]*:[ \t]*(\S+)", block, default=""),
+                      duplex=rsearch(r"^[ \t]*Duplex[ \t]*:[ \t]*(\S+)", block, default=""))
         for iface in CDP_IFACE_RE.finditer(block):
-            out.setdefault(iface.group(1).strip(), (name, iface.group(2).strip()))
+            out.append(Neighbor(iface.group(1).strip(), name, iface.group(2).strip(), **common))
     return out
 
 
-def parse_lldp_detail(text: str) -> Dict[str, Tuple[str, str]]:
-    """Cisco show lldp neighbors detail（IOS「Local Intf」/ NX-OS「Local Port id」）→ {本端介面: (對端設備, 對端 port)}。"""
-    out: Dict[str, Tuple[str, str]] = {}
+def parse_lldp_neighbors(text: str) -> List[Neighbor]:
+    """Cisco show lldp neighbors detail（IOS「Local Intf」/ NX-OS「Local Port id」）→ 鄰居清單。"""
+    out: List[Neighbor] = []
     entry: Dict[str, str] = {}
+    want_desc = False
 
     def flush():
         local, port, name = entry.get("local intf") or entry.get("local port id"), entry.get("port id"), \
             entry.get("system name")
-        if local and port and name:
-            out.setdefault(local, (neighbor_name(name), port))
+        if local and port and (name or entry.get("chassis id")):
+            ip = entry.get("ip") or entry.get("management address") or entry.get("management addresses") or ""
+            out.append(Neighbor(local, neighbor_name(name or entry["chassis id"]), port, "LLDP",
+                                ip=ip if IPV4_RE.fullmatch(ip) else "",
+                                caps=entry.get("enabled capabilities") or entry.get("system capabilities", ""),
+                                chassis=entry.get("chassis id", ""), desc=entry.get("system description", "")))
         entry.clear()
 
     for line in text.splitlines():
+        if want_desc and line.strip():
+            entry.setdefault("system description", line.strip())
+            want_desc = False
         m = LLDP_FIELD_RE.match(line)
         if not m:
             continue
-        key = m.group(1).lower()
+        key, value = m.group(1).lower(), m.group(2)
         # 新的一筆：IOS 從 Local Intf 開始；NX-OS 從 Chassis id 開始（Local Port id 在後面）
         if key == "local intf" or (key == "chassis id" and ("chassis id" in entry)):
             flush()
-        entry.setdefault(key, m.group(2))
+        if key == "system description" and not value:
+            want_desc = True                       # IOS：描述在下一行
+            continue
+        if key in ("ip", "management address", "management addresses") and not IPV4_RE.fullmatch(value):
+            continue                               # 「Management Addresses:」標題列、IPv6
+        entry.setdefault(key, value)
     flush()
     return out
 
 
-def parse_aoscx_lldp(text: str) -> Dict[str, Tuple[str, str]]:
-    """AOS-CX show lldp neighbor-info detail（或表格）→ {本端 port: (對端設備, 對端 port)}。"""
-    out: Dict[str, Tuple[str, str]] = {}
+def parse_aoscx_neighbors(text: str) -> List[Neighbor]:
+    """AOS-CX show lldp neighbor-info detail（或表格）→ 鄰居清單。"""
+    out: List[Neighbor] = []
     entry: Dict[str, str] = {}
 
     def flush():
-        if entry.get("port") and entry.get("neighbor chassis-name") and entry.get("neighbor port-id"):
-            out.setdefault(entry["port"], (neighbor_name(entry["neighbor chassis-name"]), entry["neighbor port-id"]))
+        if entry.get("port") and (entry.get("neighbor chassis-name") or entry.get("neighbor chassis-id")) \
+                and entry.get("neighbor port-id"):
+            ip = entry.get("neighbor management-address", "")
+            out.append(Neighbor(entry["port"], neighbor_name(entry.get("neighbor chassis-name")
+                                                             or entry["neighbor chassis-id"]),
+                                entry["neighbor port-id"], "LLDP", ip=ip if IPV4_RE.fullmatch(ip) else "",
+                                caps=entry.get("chassis capabilities enabled", ""),
+                                chassis=entry.get("neighbor chassis-id", ""),
+                                desc=entry.get("neighbor chassis-description", "")))
         entry.clear()
 
     for line in text.splitlines():
@@ -3325,9 +3417,31 @@ def parse_aoscx_lldp(text: str) -> Dict[str, Tuple[str, str]]:
             continue
         row = CX_LLDP_ROW_RE.match(line)
         if row:
-            out.setdefault(row.group(1), (neighbor_name(row.group(5)), row.group(3)))
+            out.append(Neighbor(row.group(1), neighbor_name(row.group(5)), row.group(3), "LLDP", chassis=row.group(2)))
     flush()
     return out
+
+
+def _nbr_map(nbrs: List[Neighbor]) -> Dict[str, Tuple[str, str]]:
+    out: Dict[str, Tuple[str, str]] = {}
+    for n in nbrs:
+        out.setdefault(n.local, (n.name, n.port))
+    return out
+
+
+def parse_cdp_detail(text: str) -> Dict[str, Tuple[str, str]]:
+    """show cdp neighbors detail → {本端介面: (對端設備, 對端 port)}（介面健康檢查用）。"""
+    return _nbr_map(parse_cdp_neighbors(text))
+
+
+def parse_lldp_detail(text: str) -> Dict[str, Tuple[str, str]]:
+    """Cisco show lldp neighbors detail → {本端介面: (對端設備, 對端 port)}。"""
+    return _nbr_map(parse_lldp_neighbors(text))
+
+
+def parse_aoscx_lldp(text: str) -> Dict[str, Tuple[str, str]]:
+    """AOS-CX show lldp neighbor-info detail（或表格）→ {本端 port: (對端設備, 對端 port)}。"""
+    return _nbr_map(parse_aoscx_neighbors(text))
 
 
 def attach_neighbors(rows: Dict, nbrs: Dict[str, Tuple[str, str]], key_fn: Callable[[str], object]):
@@ -4090,6 +4204,8 @@ def _explain_rx(row: IfaceRow):
     for f in row.findings:
         if f.key != "dom:rx":
             continue
+        f.base_advice = f.base_advice or f.advice
+        f.advice = f.base_advice
         if row.peer_tx is not None and row.peer_tx_rank == 0:
             loss = f"、鏈路損耗 {row.loss:.1f} dB" if row.loss is not None else ""
             f.advice = (f"對端 {row.peer} Tx {row.peer_tx:.2f} dBm 正常{loss}：問題在光纖路徑，"
@@ -4897,6 +5013,869 @@ def compare_any(old_path: str, new_path: str) -> AnyCompare:
 
 
 # ==============================================================================
+# 15-3. 拓樸解析（V27）：CDP / LLDP 鄰居 → 設備拓樸圖（可互動的單一 HTML）
+# ==============================================================================
+#
+# 資料來源（與介面健康檢查的鄰居解析共用）：
+#   Cisco IOS / IOS-XE / C9800 / NX-OS  show cdp neighbors detail、show lldp neighbors detail
+#   Cisco AireOS / C1300                show cdp neighbors detail（Cisco CDP 標準格式）
+#   Aruba AOS-CX                        show lldp neighbor-info detail（或 show lldp neighbor-info 表格）
+#   FortiGate                           尚未支援（只會以「沒有鄰居資料」的設備列出）
+# 對應方式：鄰居名稱（去網域、去 NX-OS「(序號)」）→ Hostname；對不到再用 IP（管理 IP / 設定的介面 IP）、
+#   LLDP Chassis id（設備 MAC）、CDP Device ID 內的序號。對不到的鄰居列為「未收 Log」設備；
+#   AP / IP 電話 / 終端只連到一台時，依類型收合成一個群組（例：AP ×12）。
+# 鄰居關係檢查（CDP 兩端都有回報時）：Native VLAN、Duplex 兩端不一致 → 該連線標示「注意」
+#   （Cisco 對應系統訊息 %CDP-4-NATIVE_VLAN_MISMATCH、%CDP-4-DUPLEX_MISMATCH）；
+#   只有一端看到對方 → 虛線（另一端可能關閉 CDP / LLDP，或 Log 沒收鄰居指令）。
+
+TOPO_NEIGHBOR_CMDS: Dict[str, Tuple[Tuple[str, Callable[[str], List[Neighbor]]], ...]] = {
+    "Switch": (("show cdp neighbors detail", parse_cdp_neighbors), ("show lldp neighbors detail", parse_lldp_neighbors)),
+    "WLC":    (("show cdp neighbors detail", parse_cdp_neighbors), ("show lldp neighbors detail", parse_lldp_neighbors)),
+    "NX-OS":  (("show cdp neighbors detail", parse_cdp_neighbors), ("show lldp neighbors detail", parse_lldp_neighbors)),
+    "AireOS": (("show cdp neighbors detail", parse_cdp_neighbors),),
+    "C1300":  (("show cdp neighbors detail", parse_cdp_neighbors),),
+    "Aruba":  (("show lldp neighbor-info detail", parse_aoscx_neighbors),
+               ("show lldp neighbor-info", parse_aoscx_neighbors)),
+}
+TOPO_ROLE_OF_TYPE = {"FortiGate": "firewall", "WLC": "wlc", "AireOS": "wlc", "NX-OS": "switch",
+                     "Switch": "switch", "Aruba": "switch", "C1300": "switch"}
+TOPO_ROLE_NAME = {"firewall": "防火牆", "router": "路由器", "switch": "交換器", "wlc": "無線控制器",
+                  "ap": "AP", "phone": "IP 電話", "host": "終端", "other": "其他"}
+TOPO_GROUP_ROLES = ("ap", "phone", "host", "other")       # 只連到一台時收合成群組
+CONFIG_IP_RE = re.compile(rf"^[ \t]*(?:ip address|ipv4 address|set ip)[ \t]+({IPV4})", re.M | re.I)
+
+
+@dataclass
+class TopoInfo:
+    """一份 Log 對應的設備（拓樸節點）；Stack / HA 成員合在同一個節點。"""
+    host: str
+    dev_type: str
+    models: List[str]
+    serials: List[str]
+    firmware: str
+    oob_ip: str
+    layout: str                      # Single / Stack ×3 / HA ×2
+    source: str
+    ips: List[str] = field(default_factory=list)
+    macs: List[str] = field(default_factory=list)
+
+
+def topo_info(rows: List[Dict], dev_type: str, content: str, source: str, layout: str) -> Optional[TopoInfo]:
+    """解析後、finalize 之前的設備列 → 拓樸節點資訊（Stack 成員列的 Hostname 等欄位此時仍是原值）。"""
+    if not rows:
+        return None
+    first = rows[0]
+    uniq = lambda vals: list(dict.fromkeys(v for v in vals if v and v not in EMPTY_VALUES))
+    ips = uniq([first.get("OOB IP", "")] + CONFIG_IP_RE.findall(content))
+    return TopoInfo(host=first.get("Hostname", "Unknown"), dev_type=dev_type,
+                    models=uniq(r.get("Model", "") for r in rows), serials=uniq(r.get("Serial Number", "") for r in rows),
+                    firmware=first.get("Firmware Version", ""), oob_ip=first.get("OOB IP", ""),
+                    layout=layout if len(rows) == 1 else f"{layout} ×{len(rows)}", source=source,
+                    ips=[ip for ip in ips if ip not in ("0.0.0.0", "N/A")],
+                    macs=uniq(mac_key(r.get("Ethernet MAC", "")) for r in rows))
+
+
+def collect_neighbors(parser: "BaseParser", dev_type: str) -> List[Neighbor]:
+    """依平台讀 CDP / LLDP；同一條連線 CDP 與 LLDP 都有時合併（CDP 優先，LLDP 補 Chassis id 等欄位）。"""
+    merged: Dict[Tuple, Neighbor] = {}
+    for cmd, fn in TOPO_NEIGHBOR_CMDS.get(dev_type, ()):
+        text = health_cmd(parser, cmd)
+        if not text:
+            continue
+        for n in fn(text):
+            key = (iface_key(n.local), n.name.lower().split(".")[0], iface_key(n.port))
+            old = merged.get(key)
+            if old is None:
+                merged[key] = n
+                continue
+            for f_ in ("ip", "platform", "caps", "chassis", "desc", "device_id"):
+                if not getattr(old, f_) and getattr(n, f_):
+                    setattr(old, f_, getattr(n, f_))
+            if n.proto not in old.proto:
+                old.proto = f"{old.proto} + {n.proto}"
+    return list(merged.values())
+
+
+def neighbor_role(n: Neighbor) -> str:
+    """
+    對端類型：CDP Capabilities（Router / Switch / Trans-Bridge / Host / Phone）、
+    LLDP 能力代碼（B Bridge、R Router、T Telephone、W WLAN AP、S Station）與平台名稱。
+    """
+    caps, plat = n.caps.lower(), f"{n.platform} {n.desc}".lower()
+    letters = set(re.findall(r"\b([brtwsco])\b", caps))
+    words = set(re.findall(r"[a-z\-]+", caps))
+    if "phone" in words or "telephone" in words or "t" in letters or "phone" in plat:
+        return "phone"
+    if re.search(r"\b(air-|c9\d{3}ax|cw9\d|ap\d|mr\d\d|aruba ap|ap-\d)", plat) or "w" in letters \
+            or "wlan" in words or ("trans-bridge" in words and not words & {"router", "switch"}):
+        return "ap"
+    if "fortigate" in plat or "firewall" in plat:
+        return "firewall"
+    if re.search(r"\b(c9800|air-ct\d|wlc)", plat):
+        return "wlc"
+    if "switch" in words or "bridge" in words or "b" in letters:     # L3 交換器（Router + Switch）也算交換器
+        return "switch"
+    if "router" in words or "r" in letters:
+        return "router"
+    if "host" in words or "station" in words or "s" in letters:
+        return "host"
+    return "other"
+
+
+def _port_label(name: str) -> str:
+    """顯示用 port 名稱：Cisco 長名稱縮寫（GigabitEthernet1/0/1 → Gi1/0/1）；FortiGate「port1」、電話「Port 1」維持原樣。"""
+    return name.strip() if re.match(r"(?i)port[\s-]?\d", name.strip()) else iface_short(name)
+
+
+def _port_key(name: str) -> str:
+    if re.match(r"(?i)port[\s-]?\d", name.strip()):
+        return re.sub(r"[\s-]", "", name.strip().lower())
+    code, num = iface_key(name)
+    return f"{code}{num}"
+
+
+def _looks_like_id(name: str) -> bool:
+    """鄰居名稱其實是 MAC / 序號（沒設 System Name）時，才改用 IP / MAC 對設備。"""
+    return not name or bool(mac_key(name)) or bool(re.fullmatch(r"[A-Z0-9]{8,14}", name))
+
+
+def build_topology(results: List["FileResult"]) -> Dict:
+    """各檔結果 → 拓樸資料（nodes / links / notes），直接序列化成 JSON 給拓樸圖使用。"""
+    nodes: List[Dict] = []
+    managed: List[Tuple[Dict, TopoInfo, List[Neighbor]]] = []
+    by_host: Dict[str, Dict] = {}
+    by_serial: Dict[str, Dict] = {}
+    for r in results:
+        info = r.topo
+        if info is None:
+            continue
+        node = next((by_host[k] for k in _host_keys(info.host) if k in by_host), None) \
+            or next((by_serial[s_.lower()] for s_ in info.serials if s_.lower() in by_serial), None)
+        if node is not None:                     # 同一台的第二份 Log（例：HA 對端）：合併鄰居、補序號
+            for m in managed:
+                if m[0] is node:
+                    m[2].extend(r.neighbors)
+                    m[1].serials.extend(s_ for s_ in info.serials if s_ not in m[1].serials)
+                    m[1].ips.extend(ip for ip in info.ips if ip not in m[1].ips)
+                    m[1].macs.extend(mac for mac in info.macs if mac not in m[1].macs)
+            node["sources"].append(info.source)
+            continue
+        node = {"id": f"d{len(nodes)}", "label": info.host, "kind": "managed",
+                "role": TOPO_ROLE_OF_TYPE.get(info.dev_type, "switch"), "sources": [info.source]}
+        nodes.append(node)
+        managed.append((node, info, list(r.neighbors)))
+        for k in _host_keys(info.host):
+            by_host.setdefault(k, node)
+        for s_ in info.serials:
+            by_serial.setdefault(s_.lower(), node)
+
+    by_ip: Dict[str, Dict] = {}
+    by_mac: Dict[str, Dict] = {}
+    for node, info, _ in managed:
+        for ip in info.ips:
+            by_ip.setdefault(ip, node)
+        for mac in info.macs:
+            by_mac.setdefault(mac, node)
+        serial_txt = "、".join(info.serials) or "N/A"
+        node["info"] = [["型號", "、".join(info.models) or "N/A"], ["序號", serial_txt],
+                        ["版本", info.firmware or "N/A"], ["管理 IP", info.oob_ip or "N/A"],
+                        ["類型", f"{info.dev_type}（{info.layout}）"], ["來源檔", "、".join(node["sources"])]]
+        node["sub"] = info.models[0] if info.models else info.dev_type
+
+    def resolve(n: Neighbor) -> Optional[Dict]:
+        hit = next((by_host[k] for k in _host_keys(n.name) if k in by_host), None)
+        if hit is None:
+            inner = re.findall(r"\(([^)]+)\)", n.device_id)
+            hit = next((by_serial[x.lower()] for x in inner + [n.device_id] if x.lower() in by_serial), None)
+        # 名稱是正常的 Hostname 卻對不到 → 視為未收 Log 的設備，不用 IP 硬配（避免 IP 重複 / 舊資料誤配）
+        if hit is None and n.ip and _looks_like_id(n.name):
+            hit = by_ip.get(n.ip)
+        if hit is None and mac_key(n.chassis) and _looks_like_id(n.name):
+            hit = by_mac.get(mac_key(n.chassis))
+        return hit
+
+    externals: Dict[str, Dict] = {}
+    edges: Dict[frozenset, Dict] = {}
+    has_nbr = {node["id"]: bool(nbrs) for node, _info, nbrs in managed}
+    for node, info, nbrs in managed:
+        for n in nbrs:
+            peer = resolve(n)
+            if peer is node:
+                continue
+            if peer is None:
+                key = n.name.lower().split(".")[0] if n.name else (mac_key(n.chassis) or n.ip)
+                peer = externals.get(key)
+                if peer is None:
+                    role = neighbor_role(n)
+                    peer = {"id": f"x{len(externals)}", "label": n.name or n.chassis or n.ip, "kind": "external",
+                            "role": role, "sub": n.platform or TOPO_ROLE_NAME[role], "seen": [],
+                            "info": [["平台", n.platform or "N/A"], ["IP", n.ip or "N/A"],
+                                     ["能力", n.caps or "N/A"], ["版本 / 描述", n.desc or "N/A"]]}
+                    externals[key] = peer
+                peer["seen"].append(f"{info.host} {_port_label(n.local)}")
+            a, b = (node["id"], _port_key(n.local)), (peer["id"], _port_key(n.port))
+            k = frozenset((a, b))
+            e = edges.get(k)
+            if e is None:
+                e = edges[k] = {"a": node["id"], "b": peer["id"], "pa": _port_label(n.local),
+                                "pb": _port_label(n.port), "protos": [], "by": set(), "cdp": {}}
+            e["by"].add(node["id"])
+            for proto in n.proto.split(" + "):
+                if proto not in e["protos"]:
+                    e["protos"].append(proto)
+            if "CDP" in n.proto:
+                e["cdp"][node["id"]] = (n.native_vlan, n.duplex)    # node 看到的「對端」宣告值
+
+    # 鄰居關係檢查：notes = 需注意（Native VLAN / Duplex 不一致）；info = 說明（只有一端回報的原因）
+    managed_ids = {node["id"] for node, _i, _n in managed}
+    labels = {node["id"]: node["label"] for node in nodes}
+    protos_of = {node["id"]: {p_ for nb in nbrs for p_ in nb.proto.split(" + ")} for node, _i, nbrs in managed}
+    for e in edges.values():
+        notes, info_ = [], []
+        both_managed = e["a"] in managed_ids and e["b"] in managed_ids
+        e["both"] = len(e["by"]) == 2 or not both_managed
+        if both_managed and len(e["by"]) == 1:
+            other = e["b"] if e["a"] in e["by"] else e["a"]
+            missing = [p_ for p_ in e["protos"] if p_ not in protos_of.get(other, set())]
+            if not has_nbr.get(other):
+                info_.append(f"{labels[other]} 的 Log 沒有 CDP / LLDP 鄰居資料，只有一端回報")
+            elif missing:
+                cmd = "show lldp neighbors detail" if "LLDP" in missing else "show cdp neighbors detail"
+                info_.append(f"{labels[other]} 的 Log 沒有 {' / '.join(missing)} 鄰居資料（非 Cisco 設備只送 LLDP），"
+                             f"加收 {cmd} 即可兩端都看到")
+            else:
+                info_.append("只有一端看到對方：另一端的這個 port 可能關閉 CDP / LLDP")
+        if len(e["cdp"]) == 2:
+            (va, da), (vb, db) = e["cdp"][e["a"]], e["cdp"][e["b"]]   # a 看到 b 的宣告值、b 看到 a 的宣告值
+            if va and vb and va != vb:
+                notes.append(f"Native VLAN 不一致：{labels[e['a']]} {e['pa']} 端 {vb}、{labels[e['b']]} {e['pb']} 端 {va}")
+            if da and db and da.lower() != db.lower():
+                notes.append(f"Duplex 不一致：{labels[e['a']]} {e['pa']} 端 {db}、{labels[e['b']]} {e['pb']} 端 {da}")
+        e["notes"], e["info"] = notes, info_
+
+    # 只連到一台的 AP / 電話 / 終端 → 群組
+    ext_deg: Dict[str, set] = {}
+    for e in edges.values():
+        for x, y in ((e["a"], e["b"]), (e["b"], e["a"])):
+            if x.startswith("x"):
+                ext_deg.setdefault(x, set()).add(y)
+    ext_by_id = {v["id"]: v for v in externals.values()}
+    groups: Dict[Tuple[str, str], Dict] = {}
+    grouped: Dict[str, str] = {}
+    for xid, parents in ext_deg.items():
+        x = ext_by_id[xid]
+        if x["role"] in TOPO_GROUP_ROLES and len(parents) == 1:
+            parent = next(iter(parents))
+            g = groups.get((parent, x["role"]))
+            if g is None:
+                g = groups[(parent, x["role"])] = {"id": f"g{len(groups)}", "kind": "group", "role": x["role"],
+                                                   "members": [], "label": ""}
+            g["members"].append(x)
+            grouped[xid] = g["id"]
+    for g in groups.values():
+        g["label"] = f"{TOPO_ROLE_NAME[g['role']]} ×{len(g['members'])}"
+        g["sub"] = "未收 Log 的鄰居"
+
+    links: Dict[frozenset, Dict] = {}
+    for e in edges.values():
+        a, b = grouped.get(e["a"], e["a"]), grouped.get(e["b"], e["b"])
+        k = frozenset((a, b))
+        link = links.get(k)
+        if link is None:
+            link = links[k] = {"id": f"l{len(links)}", "a": a, "b": b, "ports": []}
+        member = ext_by_id[e["b"]]["label"] if e["b"] in grouped else ""
+        flip = link["a"] != a
+        link["ports"].append({"a": e["pb"] if flip else e["pa"], "b": e["pa"] if flip else e["pb"],
+                              "proto": " / ".join(e["protos"]), "both": e["both"], "notes": e["notes"],
+                              "info": e["info"], "member": member})
+
+    for g in groups.values():
+        g["members"] = [{"name": m["label"], "platform": m["info"][0][1], "ip": m["info"][1][1],
+                         "port": "、".join(m["seen"])} for m in sorted(g["members"], key=lambda m: natural_key(m["seen"][0]))]
+    out_nodes = nodes + [x for x in externals.values() if x["id"] not in grouped] + list(groups.values())
+    for x in externals.values():
+        x["info"].append(["發現於", "、".join(x.pop("seen"))])
+    for node in nodes:
+        node.pop("sources", None)
+    no_nbr = [node["label"] for node, _i, nbrs in managed if not nbrs]
+    return {"nodes": out_nodes, "links": list(links.values()),
+            "stats": {"managed": len(nodes), "external": len(externals) - len(grouped), "grouped": len(grouped),
+                      "links": sum(len(link["ports"]) for link in links.values()),
+                      "warn": sum(1 for link in links.values() for p in link["ports"] if p["notes"])},
+            "no_neighbor": no_nbr}
+
+
+def topology_log_lines(topo: Dict) -> List[str]:
+    st = topo["stats"]
+    lines = [f"拓樸解析完成：{st['managed']} 台有 Log 的設備、{st['external']} 台未收 Log 的設備、"
+             f"{st['grouped']} 個 AP / 電話 / 終端（已收合）、{st['links']} 條連線"]
+    if st["warn"]:
+        lines.append(f"  注意：{st['warn']} 條連線兩端的 Native VLAN / Duplex 不一致（CDP）")
+    if topo["no_neighbor"]:
+        lines.append(f"  沒有 CDP / LLDP 鄰居資料：{'、'.join(topo['no_neighbor'])}"
+                     "（Log 請加收 show cdp neighbors detail / show lldp neighbors detail）")
+    return lines
+
+
+def analyze_topology(folder: str, log: Callable[[str], None] = print,
+                     progress: Optional[Callable[[int, int], None]] = None) -> Dict:
+    """分析資料夾並回傳拓樸資料（GUI / CLI / 網頁版共用）。"""
+    _, _, results = analyze_folder(folder, log=log, progress=progress)
+    topo = build_topology(results)
+    for line in topology_log_lines(topo):
+        log(line)
+    return topo
+
+
+def default_topology_name() -> str:
+    return f"拓樸圖_{datetime.now():%Y%m%d}.html"
+
+
+def topology_html(topo: Dict, title: str = "") -> str:
+    """拓樸資料 → 單一 HTML（不連外、不需安裝；雙擊即可用瀏覽器開啟）。"""
+    data = json.dumps(topo, ensure_ascii=False).replace("</", "<\\/").replace("\u2028", "\\u2028") \
+        .replace("\u2029", "\\u2029")
+    title = title or f"網路拓樸圖 {datetime.now():%Y-%m-%d}"
+    return (TOPOLOGY_HTML.replace("__TITLE__", html_escape(title)).replace("__VERSION__", APP_VERSION)
+            .replace("__DATA__", data))
+
+
+def write_topology_html(path: str, topo: Dict, title: str = ""):
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(topology_html(topo, title))
+
+
+# 拓樸圖頁面（單一 HTML，不連外）：資料以 JSON 放在 <script type="application/json">，由頁面內的 JS 排版與互動
+TOPOLOGY_HTML = r"""<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<style>
+  :root { --bg:#f5f7fa; --panel:#ffffff; --ink:#1d2433; --muted:#667085; --line:#c3cad5; --edge:#8f9bb0;
+          --accent:#2f6fd0; --warn:#e8590c; --hl:#f59f00; --shadow:0 6px 24px rgba(16,24,40,.12);
+          --firewall:#d9480f; --router:#7048e8; --switch:#2f6fd0; --wlc:#0c8599; --ap:#2b8a3e;
+          --phone:#e67700; --host:#6c757d; --other:#6c757d; color-scheme: light; }
+  [data-theme="dark"] { --bg:#11151c; --panel:#1b212b; --ink:#e6e9ef; --muted:#98a2b3; --line:#3a4454; --edge:#66748a;
+          --accent:#6ea8fe; --warn:#ff922b; --hl:#ffd43b; --shadow:0 6px 24px rgba(0,0,0,.45);
+          --firewall:#ff8a5b; --router:#b197fc; --switch:#6ea8fe; --wlc:#3bc9db; --ap:#69db7c;
+          --phone:#ffc078; --host:#adb5bd; --other:#adb5bd; color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink);
+               font: 14px/1.5 "Segoe UI", "Microsoft JhengHei", "PingFang TC", "Noto Sans TC", system-ui, sans-serif; }
+  header { position: absolute; inset: 0 0 auto 0; min-height: 56px; display: flex; flex-wrap: wrap; gap: 8px 16px;
+           align-items: center; justify-content: space-between; padding: 8px 14px; background: var(--panel);
+           border-bottom: 1px solid var(--line); z-index: 3; }
+  header .title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+  header .title b { font-size: 16px; }
+  #stats { color: var(--muted); font-size: 13px; }
+  #chips { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+  .chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 10px; border-radius: 20px; font-size: 12px;
+          border: 1px solid var(--line); cursor: pointer; background: transparent; color: var(--ink); }
+  .chip.warn { border-color: var(--warn); color: var(--warn); }
+  .tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .tools input[type=search] { width: 220px; padding: 5px 10px; border-radius: 8px; border: 1px solid var(--line);
+                              background: var(--bg); color: var(--ink); font: inherit; }
+  .tools label { font-size: 13px; color: var(--muted); display: inline-flex; gap: 4px; align-items: center; cursor: pointer; }
+  button.btn { padding: 5px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel);
+               color: var(--ink); font: inherit; font-size: 13px; cursor: pointer; }
+  button.btn:hover { border-color: var(--accent); color: var(--accent); }
+  #stage { position: absolute; inset: 56px 0 26px 0; overflow: hidden; }
+  #svg { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; user-select: none; }
+  #svg.panning { cursor: grabbing; }
+  .link line { stroke: var(--edge); stroke-width: 2; }
+  .link .hit { stroke: transparent; stroke-width: 14; cursor: pointer; }
+  .link.oneside line.vis { stroke-dasharray: 7 5; }
+  .link.warn line.vis { stroke: var(--warn); stroke-width: 2.5; }
+  .link text { font-size: 11px; fill: var(--muted); paint-order: stroke; stroke: var(--bg); stroke-width: 4px;
+               pointer-events: none; }
+  .link.sel line.vis { stroke: var(--hl); stroke-width: 3.5; }
+  .node { cursor: pointer; }
+  .node rect.card { fill: var(--panel); stroke-width: 2; }
+  .node rect.back { fill: var(--panel); stroke-width: 1.5; opacity: .9; }
+  .node.external rect.card { stroke-dasharray: 5 4; }
+  .node text.label { font-size: 13px; font-weight: 600; fill: var(--ink); }
+  .node text.sub { font-size: 11px; fill: var(--muted); }
+  .node .icon { fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .node.sel rect.card { stroke: var(--hl) !important; stroke-width: 3.5; }
+  .node.match rect.card { stroke-width: 3.5; }
+  .dim { opacity: .18; }
+  .badge { font-size: 10px; font-weight: 700; fill: #fff; }
+  .section-label { font-size: 12px; fill: var(--muted); }
+  #panel { position: absolute; top: 66px; right: 12px; width: 360px; max-width: calc(100% - 24px);
+           max-height: calc(100% - 100px); overflow: auto; background: var(--panel); border: 1px solid var(--line);
+           border-radius: 12px; box-shadow: var(--shadow); padding: 12px 14px 14px; display: none; z-index: 4; }
+  #panel.show { display: block; }
+  #panel h3 { margin: 0 28px 4px 0; font-size: 16px; word-break: break-all; }
+  #panel .kind { color: var(--muted); font-size: 12px; margin-bottom: 8px; }
+  #panel .close { position: absolute; top: 8px; right: 8px; border: 0; background: transparent; color: var(--muted);
+                  font-size: 18px; cursor: pointer; line-height: 1; }
+  #panel table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 4px 0 10px; }
+  #panel th, #panel td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--line); vertical-align: top;
+                         word-break: break-word; }
+  #panel th { color: var(--muted); font-weight: 500; white-space: nowrap; width: 1%; }
+  #panel h4 { margin: 10px 0 2px; font-size: 13px; color: var(--muted); }
+  #panel .note { color: var(--warn); font-size: 12px; }
+  #panel .info { color: var(--muted); font-size: 12px; }
+  #panel .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  #legend { position: absolute; left: 12px; bottom: 34px; background: var(--panel); border: 1px solid var(--line);
+            border-radius: 10px; padding: 6px 10px; font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap;
+            gap: 4px 12px; max-width: calc(100% - 24px); z-index: 2; }
+  #legend span { display: inline-flex; align-items: center; gap: 5px; }
+  #legend i { display: inline-block; width: 14px; height: 10px; border-radius: 3px; border: 2px solid; }
+  #legend b { display: inline-block; width: 22px; border-top: 2px solid var(--edge); }
+  footer { position: absolute; inset: auto 0 0 0; height: 26px; padding: 3px 14px; font-size: 12px; color: var(--muted);
+           border-top: 1px solid var(--line); background: var(--panel); white-space: nowrap; overflow: hidden;
+           text-overflow: ellipsis; }
+  .empty { position: absolute; inset: 56px 0 26px 0; display: none; align-items: center; justify-content: center;
+           color: var(--muted); text-align: center; padding: 20px; }
+  @media (max-width: 640px) { #panel { top: auto; bottom: 34px; right: 12px; max-height: 55%; }
+                              .tools input[type=search] { width: 150px; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="title"><b>__TITLE__</b><span id="stats"></span><span id="chips"></span></div>
+  <div class="tools">
+    <input type="search" id="q" placeholder="搜尋 Hostname / IP / 序號 / 型號" aria-label="搜尋設備">
+    <label><input type="checkbox" id="show-groups" checked> 顯示 AP / 電話 / 終端</label>
+    <button class="btn" type="button" id="fit">全部顯示</button>
+    <button class="btn" type="button" id="relayout">重新排列</button>
+    <button class="btn" type="button" id="list-btn">連線清單</button>
+    <button class="btn" type="button" id="svg-btn">匯出 SVG</button>
+  </div>
+</header>
+<div id="stage">
+  <svg id="svg" xmlns="http://www.w3.org/2000/svg" aria-label="網路拓樸圖">
+    <g id="vp"><g id="links"></g><g id="labels"></g><g id="nodes"></g></g>
+  </svg>
+</div>
+<div class="empty" id="empty">沒有可畫的設備：Log 需要有 show cdp neighbors detail / show lldp neighbors detail（AOS-CX：show lldp neighbor-info detail）。</div>
+<aside id="panel" aria-live="polite"></aside>
+<div id="legend"></div>
+<footer>Network Analysis Tool __VERSION__ · 點設備看型號 / 序號 / 版本 / 管理 IP · 拖曳空白處移動、滾輪縮放、拖曳設備調整位置</footer>
+<script type="application/json" id="topo-data">__DATA__</script>
+<script>
+(() => {
+  "use strict";
+  const D = JSON.parse(document.getElementById("topo-data").textContent);
+  const NS = "http://www.w3.org/2000/svg";
+  const W = 156, H = 50, GX = 34, GY = 120, MAXROW = 12;
+  const ROLE = { firewall: "防火牆", router: "路由器", switch: "交換器", wlc: "無線控制器", ap: "AP",
+                 phone: "IP 電話", host: "終端", other: "其他" };
+  const KIND = { managed: "有 Log 的設備", external: "未收 Log 的設備（CDP / LLDP 發現）", group: "未收 Log 的鄰居（已收合）" };
+  const ICON = {
+    firewall: "M3 5h14v10H3zM3 8.3h14M3 11.7h14M7 5v3.3M12 5v3.3M9.5 8.3v3.4M5 11.7V15M14.5 11.7V15",
+    router: "M10 3.5a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13M10 6v8M6 10h8M8.4 7.6 10 6l1.6 1.6M8.4 12.4 10 14l1.6-1.6",
+    switch: "M2.5 6h15v8h-15zM5.5 9h7l-1.6-1.6M14.5 11h-7l1.6 1.6",
+    wlc: "M3 11h14v5H3zM10 11V6M7 4.2a4.3 4.3 0 0 1 6 0M5.3 2.6a6.8 6.8 0 0 1 9.4 0M6 13.5h1M9 13.5h1",
+    ap: "M10 15.5h.01M7 12.6a4.3 4.3 0 0 1 6 0M4.6 10a7.6 7.6 0 0 1 10.8 0M2.4 7.4a10.6 10.6 0 0 1 15.2 0",
+    phone: "M6.5 3h7v14h-7zM8.5 14.5h3M8 5.5h4v3H8z",
+    host: "M3 4h14v9H3zM7.5 16.5h5M10 13v3.5",
+    other: "M10 3.5a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13M8 8a2 2 0 1 1 2.8 1.8c-.6.3-.8.7-.8 1.4M10 13.6h.01",
+  };
+  const $ = (id) => document.getElementById(id);
+  const svg = $("svg"), vp = $("vp"), gLinks = $("links"), gLabels = $("labels"), gNodes = $("nodes"), panel = $("panel");
+  const el = (tag, attrs = {}, parent) => {
+    const e = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+    if (parent) parent.appendChild(e);
+    return e;
+  };
+  const h = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
+
+  // 主題：嵌在網頁版時跟著外層，單獨開啟時跟著系統設定
+  function syncTheme() {
+    let theme = "";
+    try { theme = window.frameElement ? parent.document.documentElement.dataset.theme || "" : ""; } catch (e) { theme = ""; }
+    if (!theme) theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    document.documentElement.dataset.theme = theme;
+  }
+  syncTheme();
+  try {
+    if (window.frameElement) new MutationObserver(syncTheme).observe(parent.document.documentElement, { attributes: true });
+  } catch (e) { /* 跨來源時略過 */ }
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", syncTheme);
+
+  const nodes = D.nodes.map((n) => Object.assign({ x: 0, y: 0 }, n));
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const links = D.links.filter((l) => byId.has(l.a) && byId.has(l.b));
+  let root = null, showGroups = true, selected = null, sectionY = null;
+  const view = { x: 40, y: 40, k: 1 };
+
+  const visible = () => nodes.filter((n) => showGroups || n.kind !== "group");
+  const linkNotes = (l) => l.ports.flatMap((p) => p.notes);
+  const linkInfo = (l) => l.ports.flatMap((p) => p.info || []);
+  const oneSide = (l) => l.ports.some((p) => !p.both);
+  const other = (l, id) => (l.a === id ? l.b : l.a);
+
+  // ── 排版：從頂層設備（預設：連線最多的有 Log 設備）做 BFS 分層，再以重心法減少交叉 ──
+  function layout() {
+    const vis = new Set(visible().map((n) => n.id));
+    const adj = new Map([...vis].map((id) => [id, []]));
+    for (const l of links) if (vis.has(l.a) && vis.has(l.b)) { adj.get(l.a).push(l.b); adj.get(l.b).push(l.a); }
+    const infraDeg = (id) => adj.get(id).filter((x) => byId.get(x).kind !== "group").length;
+    const score = (n) => (n.kind === "managed" ? 1e4 : n.kind === "external" ? 5e3 : 0) + infraDeg(n.id) * 10 + adj.get(n.id).length;
+    const cands = [...vis].map((id) => byId.get(id)).sort((a, b) => score(b) - score(a));
+    if (root && vis.has(root)) cands.unshift(byId.get(root));
+    const seen = new Set(), comps = [];
+    for (const c of cands) {
+      if (seen.has(c.id)) continue;
+      const layers = [], queue = [[c.id, 0]];
+      seen.add(c.id);
+      while (queue.length) {
+        const [id, d] = queue.shift();
+        (layers[d] = layers[d] || []).push(id);
+        const next = adj.get(id).slice().sort((a, b) => (byId.get(a).kind === "group") - (byId.get(b).kind === "group"));
+        for (const x of next) if (!seen.has(x)) { seen.add(x); queue.push([x, d + 1]); }
+      }
+      comps.push(layers);
+    }
+    const singles = comps.filter((L) => L.length === 1 && L[0].length === 1).map((L) => L[0][0]);
+    const multi = comps.filter((L) => !(L.length === 1 && L[0].length === 1));
+    let ox = 0, maxY = 0;
+    for (const layers of multi) {
+      const pos = new Map();
+      layers.forEach((L) => L.forEach((id, i) => pos.set(id, i)));
+      const order = (L, ref) => {
+        const rs = new Set(ref);
+        const bc = (id) => {
+          const ps = adj.get(id).filter((x) => rs.has(x)).map((x) => pos.get(x));
+          return ps.length ? ps.reduce((a, b) => a + b, 0) / ps.length : pos.get(id);
+        };
+        const keyed = L.map((id) => [bc(id), id]).sort((a, b) => a[0] - b[0]);
+        keyed.forEach(([, id], i) => { L[i] = id; pos.set(id, i); });
+      };
+      for (let it = 0; it < 4; it++) {                  // 最後一輪由上往下：子設備排在父設備下方
+        for (let d = layers.length - 2; d >= 0; d--) order(layers[d], layers[d + 1]);
+        for (let d = 1; d < layers.length; d++) order(layers[d], layers[d - 1]);
+      }
+      const placed = [];
+      let y = 0, width = 1;
+      for (const L of layers) {
+        for (let i = 0; i < L.length; i += MAXROW) {
+          const row = L.slice(i, i + MAXROW);
+          placed.push([row, y]);
+          width = Math.max(width, row.length);
+          y += H + 48;
+        }
+        y += GY - 48;
+      }
+      const compW = width * (W + GX);
+      for (const [row, yy] of placed) {
+        const rowW = row.length * (W + GX);
+        row.forEach((id, i) => { const n = byId.get(id); n.x = ox + (compW - rowW) / 2 + i * (W + GX); n.y = yy; maxY = Math.max(maxY, yy); });
+      }
+      ox += compW + 110;
+    }
+    sectionY = singles.length ? (multi.length ? maxY + H + GY : 0) : null;
+    singles.forEach((id, i) => {
+      const n = byId.get(id);
+      n.x = (i % MAXROW) * (W + GX);
+      n.y = (sectionY || 0) + 28 + Math.floor(i / MAXROW) * (H + 34);
+    });
+  }
+
+  // ── 繪製 ──
+  const nodeEls = new Map(), linkEls = new Map();
+  const truncate = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
+  const center = (n) => [n.x + W / 2, n.y + H / 2];
+
+  function render() {
+    gLinks.replaceChildren(); gNodes.replaceChildren(); gLabels.replaceChildren();
+    nodeEls.clear(); linkEls.clear();
+    const vis = new Set(visible().map((n) => n.id));
+    for (const l of links) {
+      if (!vis.has(l.a) || !vis.has(l.b)) continue;
+      const g = el("g", { class: "link" + (linkNotes(l).length ? " warn" : "") + (oneSide(l) ? " oneside" : "") }, gLinks);
+      const line = el("line", { class: "vis" }, g), hit = el("line", { class: "hit" }, g);
+      const label = l.ports.length > 1 ? el("text", { "text-anchor": "middle", dy: "-4" }, g) : null;
+      if (label) label.textContent = `×${l.ports.length}`;
+      el("title", {}, hit).textContent = l.ports.map((p) => `${byId.get(l.a).label} ${p.a} ↔ ${byId.get(l.b).label} ${p.b}`).join("\n");
+      hit.addEventListener("click", (e) => { e.stopPropagation(); select({ link: l }); });
+      linkEls.set(l.id, { g, line, hit, label, l });
+    }
+    if (sectionY !== null && nodes.some((n) => vis.has(n.id))) {
+      const t = el("text", { class: "section-label", x: 0, y: sectionY + 16 }, gLabels);
+      t.textContent = "沒有連線的設備（Log 沒有鄰居資料，或鄰居都不在這批 Log 內）";
+    }
+    for (const n of visible()) {
+      const color = `var(--${n.role})`;
+      const g = el("g", { class: `node ${n.kind}` }, gNodes);
+      if (n.kind === "group") {
+        el("rect", { class: "back", x: 8, y: -8, width: W, height: H, rx: 10, stroke: color }, g);
+        el("rect", { class: "back", x: 4, y: -4, width: W, height: H, rx: 10, stroke: color }, g);
+      }
+      el("rect", { class: "card", width: W, height: H, rx: 10, stroke: color }, g);
+      el("path", { class: "icon", d: ICON[n.role] || ICON.other, stroke: color, transform: "translate(9 15)" }, g);
+      el("text", { class: "label", x: 36, y: 22 }, g).textContent = truncate(n.label, 15);
+      el("text", { class: "sub", x: 36, y: 38 }, g).textContent = truncate(n.sub || ROLE[n.role] || "", 19);
+      const stack = (n.info || []).find((r) => r[0] === "類型");
+      const m = stack && /×(\d+)/.exec(stack[1]);
+      if (m) {
+        el("rect", { x: W - 30, y: -9, width: 34, height: 18, rx: 9, fill: color }, g);
+        el("text", { class: "badge", x: W - 13, y: 4, "text-anchor": "middle" }, g).textContent = `×${m[1]}`;
+      }
+      el("title", {}, g).textContent = `${n.label}${n.sub ? "\n" + n.sub : ""}`;
+      attachDrag(g, n);
+      nodeEls.set(n.id, g);
+    }
+    positions();
+    applyHighlight();
+  }
+
+  function positions() {
+    for (const n of visible()) nodeEls.get(n.id)?.setAttribute("transform", `translate(${n.x} ${n.y})`);
+    for (const { line, hit, label, l } of linkEls.values()) {
+      const [x1, y1] = center(byId.get(l.a)), [x2, y2] = center(byId.get(l.b));
+      for (const ln of [line, hit]) { ln.setAttribute("x1", x1); ln.setAttribute("y1", y1); ln.setAttribute("x2", x2); ln.setAttribute("y2", y2); }
+      if (label) { label.setAttribute("x", (x1 + x2) / 2); label.setAttribute("y", (y1 + y2) / 2); }
+    }
+  }
+
+  // ── 縮放 / 平移 / 拖曳 ──
+  const applyView = () => vp.setAttribute("transform", `translate(${view.x} ${view.y}) scale(${view.k})`);
+  function fit() {
+    const vis = visible();
+    if (!vis.length) return;
+    const xs = vis.map((n) => n.x), ys = vis.map((n) => n.y);
+    const x0 = Math.min(...xs) - 20, y0 = Math.min(...ys) - 30, x1 = Math.max(...xs) + W + 20, y1 = Math.max(...ys) + H + 20;
+    const r = svg.getBoundingClientRect();
+    const k = Math.min(2, Math.max(0.05, Math.min(r.width / (x1 - x0), (r.height - 80) / (y1 - y0))));
+    view.k = k; view.x = (r.width - (x1 - x0) * k) / 2 - x0 * k; view.y = Math.max(10, (r.height - (y1 - y0) * k) / 2) - y0 * k;
+    applyView();
+  }
+  function centerOn(n) {
+    const r = svg.getBoundingClientRect();
+    view.k = Math.max(view.k, 0.9);
+    view.x = r.width / 2 - (n.x + W / 2) * view.k; view.y = r.height / 2 - (n.y + H / 2) * view.k;
+    applyView();
+  }
+  svg.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const r = svg.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+    const k = Math.min(3, Math.max(0.05, view.k * Math.exp(-e.deltaY * 0.0015)));
+    view.x = mx - (mx - view.x) * (k / view.k); view.y = my - (my - view.y) * (k / view.k); view.k = k;
+    applyView();
+  }, { passive: false });
+  let pan = null;
+  svg.addEventListener("pointerdown", (e) => {
+    if (e.target.closest(".node") || e.target.closest(".link")) return;
+    pan = { sx: e.clientX, sy: e.clientY, x: view.x, y: view.y, moved: false };
+    svg.classList.add("panning");
+    svg.setPointerCapture(e.pointerId);
+  });
+  svg.addEventListener("pointermove", (e) => {
+    if (!pan) return;
+    const dx = e.clientX - pan.sx, dy = e.clientY - pan.sy;
+    if (Math.abs(dx) + Math.abs(dy) > 3) pan.moved = true;
+    view.x = pan.x + dx; view.y = pan.y + dy; applyView();
+  });
+  svg.addEventListener("pointerup", () => {
+    if (pan && !pan.moved) select(null);
+    pan = null; svg.classList.remove("panning");
+  });
+  function attachDrag(g, n) {
+    let d = null;
+    g.addEventListener("pointerdown", (e) => {
+      e.stopPropagation();
+      d = { sx: e.clientX, sy: e.clientY, x: n.x, y: n.y, moved: false };
+      g.setPointerCapture(e.pointerId);
+    });
+    g.addEventListener("pointermove", (e) => {
+      if (!d) return;
+      const dx = (e.clientX - d.sx) / view.k, dy = (e.clientY - d.sy) / view.k;
+      if (Math.abs(dx) + Math.abs(dy) > 3) d.moved = true;
+      if (d.moved) { n.x = d.x + dx; n.y = d.y + dy; positions(); }
+    });
+    g.addEventListener("pointerup", () => { if (d && !d.moved) select({ node: n }); d = null; });
+  }
+
+  // ── 選取 / 搜尋 / 資訊卡 ──
+  let query = "";
+  const haystack = (n) => [n.label, n.sub, ...(n.info || []).map((r) => r[1]), ...(n.members || []).flatMap((m) => [m.name, m.ip, m.platform])]
+    .join(" ").toLowerCase();
+  function applyHighlight() {
+    const q = query.trim().toLowerCase();
+    const sel = selected && selected.node ? selected.node.id : null;
+    const near = new Set(sel ? [sel, ...links.filter((l) => l.a === sel || l.b === sel).map((l) => other(l, sel))] : []);
+    for (const [id, g] of nodeEls) {
+      const n = byId.get(id);
+      const match = q && haystack(n).includes(q);
+      g.classList.toggle("sel", id === sel);
+      g.classList.toggle("match", !!match);
+      g.classList.toggle("dim", (q && !match) || (sel && !near.has(id)));
+    }
+    for (const { g, l } of linkEls.values()) {
+      g.classList.toggle("sel", !!(selected && selected.link === l));
+      g.classList.toggle("dim", (sel && l.a !== sel && l.b !== sel) || (q && !(haystack(byId.get(l.a)).includes(q) || haystack(byId.get(l.b)).includes(q))));
+    }
+  }
+  function table(rows, head) {
+    const t = h("table");
+    if (head) { const tr = h("tr"); head.forEach((c) => tr.appendChild(h("th", c))); t.appendChild(tr); }
+    for (const r of rows) {
+      const tr = h("tr");
+      r.forEach((c, i) => tr.appendChild(h(i === 0 && !head ? "th" : "td", c)));
+      t.appendChild(tr);
+    }
+    return t;
+  }
+  function closeBtn() { const b = h("button", "×", "close"); b.type = "button"; b.title = "關閉"; b.onclick = () => select(null); return b; }
+  function select(s) {
+    selected = s;
+    panel.replaceChildren();
+    panel.classList.toggle("show", !!s);
+    applyHighlight();
+    if (!s) return;
+    panel.appendChild(closeBtn());
+    if (s.node) {
+      const n = s.node;
+      panel.appendChild(h("h3", n.label));
+      panel.appendChild(h("div", `${ROLE[n.role] || n.role} · ${KIND[n.kind]}`, "kind"));
+      if (n.info) panel.appendChild(table(n.info));
+      if (n.members) {
+        panel.appendChild(h("h4", `成員（${n.members.length}）`));
+        panel.appendChild(table(n.members.map((m) => [m.name, m.platform, m.ip, m.port]), ["名稱", "平台", "IP", "連到"]));
+      }
+      const mine = links.filter((l) => l.a === n.id || l.b === n.id);
+      if (mine.length) {
+        panel.appendChild(h("h4", `連線（${mine.reduce((a, l) => a + l.ports.length, 0)}）`));
+        const rows = [];
+        for (const l of mine) {
+          const flip = l.b === n.id, peer = byId.get(other(l, n.id));
+          for (const p of l.ports) rows.push([flip ? p.b : p.a, `${peer.label} ${p.member ? p.member + " " : ""}${flip ? p.a : p.b}`, p.proto + (p.both ? "" : "（單端）")]);
+        }
+        panel.appendChild(table(rows, ["本端", "對端", "來源"]));
+        for (const note of new Set(mine.flatMap(linkNotes))) panel.appendChild(h("div", "⚠ " + note, "note"));
+        for (const note of new Set(mine.flatMap(linkInfo))) panel.appendChild(h("div", "ⓘ " + note, "info"));
+      }
+      if (n.kind !== "group") {
+        const act = h("div", null, "actions");
+        const b = h("button", "設為頂層並重新排列", "btn"); b.type = "button";
+        b.onclick = () => { root = n.id; layout(); render(); fit(); select({ node: n }); };
+        act.appendChild(b);
+        panel.appendChild(act);
+      }
+    } else if (s.link) {
+      const l = s.link, a = byId.get(l.a), b = byId.get(l.b);
+      panel.appendChild(h("h3", `${a.label} ↔ ${b.label}`));
+      panel.appendChild(h("div", `${l.ports.length} 條連線`, "kind"));
+      panel.appendChild(table(l.ports.map((p) => [p.a, `${p.member ? p.member + " " : ""}${p.b}`, p.proto, p.both ? "兩端" : "單端"]),
+        [a.label, b.label, "來源", "回報"]));
+      for (const note of new Set(linkNotes(l))) panel.appendChild(h("div", "⚠ " + note, "note"));
+      for (const note of new Set(linkInfo(l))) panel.appendChild(h("div", "ⓘ " + note, "info"));
+    } else if (s.list) {
+      panel.appendChild(h("h3", "連線清單"));
+      const rows = [];
+      for (const l of links) for (const p of l.ports)
+        rows.push([`${byId.get(l.a).label} ${p.a}`, `${byId.get(l.b).label} ${p.member ? p.member + " " : ""}${p.b}`, p.proto,
+                   [...p.notes, ...(p.info || [])].join("；")]);
+      panel.appendChild(h("div", `${rows.length} 條`, "kind"));
+      const act = h("div", null, "actions");
+      const copy = h("button", "複製（可貼到 Excel）", "btn"); copy.type = "button";
+      copy.onclick = async () => {
+        const text = [["A 端", "B 端", "來源", "說明"], ...rows].map((r) => r.join("\t")).join("\n");
+        try { await navigator.clipboard.writeText(text); copy.textContent = "已複製"; }
+        catch (e) { const ta = h("textarea"); ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove(); copy.textContent = "已複製"; }
+      };
+      act.appendChild(copy);
+      panel.appendChild(act);
+      panel.appendChild(table(rows, ["A 端", "B 端", "來源", "說明"]));
+    } else if (s.missing) {
+      panel.appendChild(h("h3", "沒有鄰居資料的設備"));
+      panel.appendChild(h("div", "這些 Log 沒有 CDP / LLDP 鄰居，圖上只會單獨列出", "kind"));
+      panel.appendChild(table(D.no_neighbor.map((x) => [x])));
+      panel.appendChild(h("div", "Cisco：show cdp neighbors detail、show lldp neighbors detail；AOS-CX：show lldp neighbor-info detail"));
+    }
+  }
+
+  // ── 工具列 ──
+  $("q").addEventListener("input", (e) => { query = e.target.value; applyHighlight(); });
+  $("q").addEventListener("keydown", (e) => {
+    if (e.key !== "Enter") return;
+    const q = query.trim().toLowerCase();
+    const n = q && visible().find((x) => haystack(x).includes(q));
+    if (n) { centerOn(n); select({ node: n }); }
+  });
+  $("show-groups").addEventListener("change", (e) => { showGroups = e.target.checked; layout(); render(); fit(); });
+  $("fit").addEventListener("click", fit);
+  $("relayout").addEventListener("click", () => { root = null; layout(); render(); fit(); });
+  $("list-btn").addEventListener("click", () => select({ list: true }));
+  $("svg-btn").addEventListener("click", () => {
+    const cs = getComputedStyle(document.documentElement);
+    const clone = svg.cloneNode(true);
+    clone.querySelector("#vp").setAttribute("transform", "");
+    const bb = vp.getBBox();
+    clone.setAttribute("viewBox", `${bb.x - 20} ${bb.y - 20} ${bb.width + 40} ${bb.height + 40}`);
+    clone.setAttribute("width", Math.round(bb.width + 40)); clone.setAttribute("height", Math.round(bb.height + 40));
+    let css = [...document.styleSheets[0].cssRules].map((r) => r.cssText).filter((t) => /^(\.link|\.node|\.badge|\.section-label|\.dim)/.test(t)).join("\n");
+    css = css.replace(/var\(--([\w-]+)\)/g, (_m, v) => cs.getPropertyValue("--" + v).trim());
+    clone.querySelectorAll("[stroke^='var('],[fill^='var(']").forEach((x) => {
+      for (const a of ["stroke", "fill"]) {
+        const v = x.getAttribute(a);
+        if (v && v.startsWith("var(")) x.setAttribute(a, cs.getPropertyValue(v.slice(4, -1)).trim());
+      }
+    });
+    const style = document.createElementNS(NS, "style"); style.textContent = css; clone.insertBefore(style, clone.firstChild);
+    const bg = document.createElementNS(NS, "rect");
+    for (const [k, v] of Object.entries({ x: bb.x - 20, y: bb.y - 20, width: bb.width + 40, height: bb.height + 40, fill: cs.getPropertyValue("--bg").trim() })) bg.setAttribute(k, v);
+    clone.insertBefore(bg, clone.querySelector("#vp"));
+    const blob = new Blob([new XMLSerializer().serializeToString(clone)], { type: "image/svg+xml" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = (document.title || "topology") + ".svg";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  });
+
+  // ── 標頭：統計與提示 ──
+  const st = D.stats;
+  $("stats").textContent = `${st.managed} 台有 Log · ${st.external} 台未收 Log · ${st.grouped} 個 AP / 電話 / 終端 · ${st.links} 條連線`;
+  const chips = $("chips");
+  if (st.warn) {
+    const c = h("button", `⚠ ${st.warn} 條連線需注意`, "chip warn"); c.type = "button";
+    c.onclick = () => select({ list: true });
+    chips.appendChild(c);
+  }
+  if (D.no_neighbor.length) {
+    const c = h("button", `${D.no_neighbor.length} 台沒有鄰居資料`, "chip"); c.type = "button";
+    c.onclick = () => select({ missing: true });
+    chips.appendChild(c);
+  }
+  const legend = $("legend");
+  for (const role of ["firewall", "router", "switch", "wlc", "ap", "phone", "host"]) {
+    if (!nodes.some((n) => n.role === role)) continue;
+    const s = h("span"); const i = h("i"); i.style.borderColor = `var(--${role})`; s.append(i, ROLE[role]); legend.appendChild(s);
+  }
+  for (const [cls, text] of [["", "兩端都回報"], ["dash", "只有一端回報"], ["warn", "需注意（Native VLAN / Duplex）"]]) {
+    const s = h("span"); const b = h("b");
+    if (cls === "dash") b.style.borderTopStyle = "dashed";
+    if (cls === "warn") b.style.borderTopColor = "var(--warn)";
+    s.append(b, text); legend.appendChild(s);
+  }
+  const s = h("span"); const i = h("i"); i.style.borderStyle = "dashed"; i.style.borderColor = "var(--muted)"; s.append(i, "未收 Log"); legend.appendChild(s);
+
+  if (!nodes.length) { $("empty").style.display = "flex"; $("legend").style.display = "none"; }
+  // 標頭在窄螢幕會換行：圖面與資訊卡從標頭下緣開始
+  const sizeStage = () => {
+    const hh = document.querySelector("header").offsetHeight;
+    $("stage").style.top = hh + "px"; $("empty").style.top = hh + "px";
+    panel.style.top = innerWidth > 640 ? hh + 10 + "px" : "";
+  };
+  sizeStage();
+  layout(); render();
+  requestAnimationFrame(fit);
+  window.addEventListener("resize", () => { sizeStage(); requestAnimationFrame(fit); });
+  window.addEventListener("keydown", (e) => { if (e.key === "Escape") select(null); });
+})();
+</script>
+</body>
+</html>
+"""
+
+
+# ==============================================================================
 # 16. GUI（Tkinter）
 # ==============================================================================
 
@@ -4947,8 +5926,11 @@ class CiscoParserApp:
         self.selected_path = tk.StringVar()
         self.old_report = tk.StringVar()
         self.new_report = tk.StringVar()
-        self.mode = "analyze"                             # analyze / compare / health
+        self.mode = "analyze"                             # analyze / compare / health / topology
         self.health: Optional[HealthResult] = None
+        self.topology: Optional[Dict] = None
+        self.with_health = tk.BooleanVar(value=True)       # 分析 Log 時同時產出介面健康檢查報表（V27）
+        self._parsed: Optional[Tuple] = None              # (資料夾簽章, results, devices, aps)：同一批檔案只解析一次
         self.compare_result: Optional[CompareResult] = None
         self.devices: List[Dict] = []
         self.aps: List[Dict] = []
@@ -5000,7 +5982,7 @@ class CiscoParserApp:
         self.mode_frame.pack(side="left")
         self.mode_tabs: Dict[str, "tk.Label"] = {}
         for i, (mode, text) in enumerate((("analyze", "分析 Log"), ("compare", "維護設備比對"),
-                                                ("health", "介面健康檢查"))):
+                                                ("health", "介面健康檢查"), ("topology", "拓樸解析"))):
             lbl = tk.Label(self.mode_frame, text=text, font=(self.FONT_ZH, 10), padx=16, pady=4,
                            cursor="hand2")
             lbl.grid(row=0, column=i, padx=(1 if i else 0, 0))
@@ -5024,6 +6006,14 @@ class CiscoParserApp:
                                     relief="flat", bd=0, cursor="hand2", padx=8, pady=2,
                                     command=self.select_folder)
         self.btn_folder.pack()
+
+        # 分析 Log 的選項：同時產出介面健康檢查報表（共用同一次解析，存在維護報表旁邊）
+        self.opt_frame = tk.Frame(self.root)
+        self.opt_frame.pack(fill="x", padx=14)
+        self.chk_health = tk.Checkbutton(self.opt_frame, text="同時產出介面健康檢查報表（共用同一次解析，存在維護報表旁邊）",
+                                         variable=self.with_health, font=(self.FONT_ZH, 9), anchor="w",
+                                         relief="flat", bd=0, highlightthickness=0, cursor="hand2")
+        self.chk_health.pack(side="left", padx=(96, 0))
 
         # 維護設備比對：上季 / 本季報表（切換到比對模式時取代資料夾列）
         # 維護報表或介面健康檢查報表皆可，依報表內容自動判斷比對方式（compare_any）
@@ -5099,6 +6089,9 @@ class CiscoParserApp:
         else:
             self.compare_frame.pack_forget()
             self.folder_frame.pack(fill="x", padx=14, before=self.log_border_frame)
+        self.opt_frame.pack_forget()
+        if mode == "analyze":
+            self.opt_frame.pack(fill="x", padx=14, before=self.log_border_frame)
         self.progress.configure(value=0)
         self._apply_theme()
 
@@ -5142,7 +6135,7 @@ class CiscoParserApp:
             c.create_arc(x0, y0, x0 + 2 * r, y0 + 2 * r, start=start, extent=90, fill=bg, outline="")
         c.create_rectangle(r, 0, w - r, h, fill=bg, outline="")
         c.create_rectangle(0, r, w, h - r, fill=bg, outline="")
-        label = {"compare": "產生比對報表", "health": "產生健康檢查報表"}.get(self.mode, "產生分析報表")
+        label = {"compare": "產生比對報表", "health": "產生健康檢查報表", "topology": "產生拓樸圖"}.get(self.mode, "產生分析報表")
         c.create_text(w // 2, h // 2, text=label,
                       fill=t["btn_run_fg"],
                       font=(self.FONT_ZH, 11, "bold"))
@@ -5167,8 +6160,10 @@ class CiscoParserApp:
     def _apply_theme(self):
         t = self._theme()
         for w in (self.root, self.folder_frame, self.prog_frame, self.btn_frame, self.btn_canvas,
-                  self.mode_outer, self.compare_frame):
+                  self.mode_outer, self.compare_frame, self.opt_frame):
             w.config(bg=t["body_bg"] if w is not self.root else t["root_bg"])
+        self.chk_health.config(bg=t["body_bg"], fg=t["label_fg"], activebackground=t["body_bg"],
+                               activeforeground=t["label_fg"], selectcolor=t["entry_bg"])
         self.mode_frame.config(bg=t["entry_border"])
         for mode, lbl in self.mode_tabs.items():
             on = mode == self.mode
@@ -5224,6 +6219,8 @@ class CiscoParserApp:
                     self._on_compared(value)
                 elif kind == "health":
                     self._on_health(value)
+                elif kind == "topology":
+                    self._on_topology(value)
                 elif kind == "saved":
                     self._on_saved(value)
         except queue.Empty:
@@ -5253,18 +6250,35 @@ class CiscoParserApp:
             return
         self._set_run_btn_state(False)
         self.progress.configure(value=0)
-        target = self._health_worker if self.mode == "health" else self._analyze_worker
+        target = {"health": self._health_worker, "topology": self._topology_worker}.get(self.mode, self._analyze_worker)
         threading.Thread(target=target, daemon=True).start()
 
+    def _parse(self) -> List[FileResult]:
+        """背景執行緒：解析資料夾；同一個資料夾、檔案沒變（檔名 / 大小 / 修改時間）時沿用上次結果。"""
+        folder = self.selected_path.get()
+        sig = folder_signature(folder)
+        if self._parsed and self._parsed[0] == sig:
+            self.log(f"沿用上次解析結果（{len(sig[1])} 個檔案沒有變動，不重新解析）")
+            self._ui_queue.put(("progress", 100))
+            _sig, results, self.devices, self.aps = self._parsed
+            return results
+        self.devices, self.aps, results = analyze_folder(
+            folder, log=self.log, progress=lambda i, n: self._ui_queue.put(("progress", i / n * 100)))
+        self._parsed = (sig, results, self.devices, self.aps)
+        return results
+
     def _analyze_worker(self):
-        """背景執行緒：解析整個資料夾（不碰任何 Tk 物件）。"""
+        """背景執行緒：解析整個資料夾（不碰任何 Tk 物件）；勾選時一併判斷介面健康。"""
         t0 = time.perf_counter()
+        self.health = None
         try:
-            self.devices, self.aps, _ = analyze_folder(
-                self.selected_path.get(), log=self.log,
-                progress=lambda i, n: self._ui_queue.put(("progress", i / n * 100)))
+            results = self._parse()
             self.log(f"解析完成：{len(self.devices)} 台設備、{len(self.aps)} 台 AP，"
                      f"耗時 {time.perf_counter() - t0:.2f} 秒")
+            if self.with_health.get():
+                self.health = build_health(results)
+                for line in health_log_lines(self.health):
+                    self.log(line)
         except Exception as e:
             self.devices, self.aps = [], []
             self.log(f"[ERR] {e}")
@@ -5282,9 +6296,16 @@ class CiscoParserApp:
             self._set_run_btn_state(True)
             return
 
+        hr = self.health
+
         def _save():
             try:
                 write_excel(path, self.devices, self.aps)
+                self.log(f"已儲存：{path}")
+                if hr and hr.devices:                            # 同時產出：存在維護報表旁邊，不再問一次
+                    health_path = os.path.join(os.path.dirname(path), default_health_name())
+                    write_health_excel(health_path, hr)
+                    self.log(f"已儲存：{health_path}")
                 self._ui_queue.put(("saved", None))
             except Exception as e:
                 self._ui_queue.put(("saved", e))
@@ -5295,9 +6316,9 @@ class CiscoParserApp:
         """背景執行緒：分析資料夾並判斷介面（不碰任何 Tk 物件）。"""
         t0 = time.perf_counter()
         try:
-            self.health = analyze_health(
-                self.selected_path.get(), log=self.log,
-                progress=lambda i, n: self._ui_queue.put(("progress", i / n * 100)))
+            self.health = build_health(self._parse())
+            for line in health_log_lines(self.health):
+                self.log(line)
             self.log(f"介面健康檢查完成，耗時 {time.perf_counter() - t0:.2f} 秒")
             self._ui_queue.put(("health", None))
         except Exception as e:
@@ -5327,6 +6348,42 @@ class CiscoParserApp:
             except Exception as e:
                 self._ui_queue.put(("saved", e))
         threading.Thread(target=_save, daemon=True).start()
+
+    # ── 拓樸解析（V27）────────────────────────────────────────────────────────
+    def _topology_worker(self):
+        """背景執行緒：解析資料夾並建立拓樸（不碰任何 Tk 物件）。"""
+        t0 = time.perf_counter()
+        try:
+            self.topology = build_topology(self._parse())
+            for line in topology_log_lines(self.topology):
+                self.log(line)
+            self.log(f"拓樸解析完成，耗時 {time.perf_counter() - t0:.2f} 秒")
+            self._ui_queue.put(("topology", None))
+        except Exception as e:
+            self.topology = None
+            self.log(f"[ERR] {e}")
+            self._ui_queue.put(("topology", e))
+
+    def _on_topology(self, error: Optional[Exception]):
+        """主執行緒：存成 HTML 並用預設瀏覽器開啟。"""
+        if error or not self.topology or not self.topology["nodes"]:
+            messagebox.showwarning("警告", f"沒有可畫的設備{('：' + str(error)) if error else ''}")
+            self._set_run_btn_state(True)
+            return
+        path = filedialog.asksaveasfilename(initialfile=default_topology_name(),
+                                            initialdir=self.selected_path.get(), defaultextension=".html",
+                                            filetypes=[("HTML", "*.html")])
+        if not path:
+            self._set_run_btn_state(True)
+            return
+        try:
+            write_topology_html(path, self.topology)
+            self.log(f"已儲存：{path}")
+            import webbrowser                                # 只在 GUI 用到
+            webbrowser.open(f"file:///{os.path.abspath(path).replace(os.sep, '/').lstrip('/')}")
+            self._ui_queue.put(("saved", None))
+        except Exception as e:
+            self._ui_queue.put(("saved", e))
 
     # ── 維護設備比對（V23）────────────────────────────────────────────────────
     def start_compare(self):
@@ -5384,8 +6441,11 @@ class CiscoParserApp:
         if error:
             messagebox.showerror("錯誤", f"儲存失敗: {error}")
         else:
-            messagebox.showinfo("成功", {"compare": "比對報表已儲存", "health": "介面健康檢查報表已儲存"}
-                                .get(self.mode, "報表已儲存"))
+            done = {"compare": "比對報表已儲存", "health": "介面健康檢查報表已儲存",
+                    "topology": "拓樸圖已儲存，並已用瀏覽器開啟"}.get(self.mode, "報表已儲存")
+            if self.mode == "analyze" and self.health and self.health.devices:
+                done = "維護報表與介面健康檢查報表已儲存"
+            messagebox.showinfo("成功", done)
         self._set_run_btn_state(True)
 
 
@@ -5411,7 +6471,8 @@ def main(argv: Optional[List[str]] = None):
         description=f"Cisco / Aruba / FortiGate Log 分析工具 {APP_VERSION}",
         epilog="維護設備比對：--compare 上季.xlsx 本季.xlsx [-o 比對.xlsx]；"
                "分析後順便比對：<Log資料夾> -o 本季.xlsx --compare-with 上季.xlsx；"
-               "介面健康檢查：<Log資料夾> --health [-o 介面健康檢查.xlsx]")
+               "介面健康檢查：<Log資料夾> --health [-o 介面健康檢查.xlsx]；"
+               "拓樸圖：<Log資料夾> --topology [-o 拓樸圖.html]；三份一起：<Log資料夾> --all")
     ap.add_argument("folder", nargs="?", help="Log 資料夾（省略則開啟 GUI）")
     ap.add_argument("-o", "--output", help="輸出 Excel 路徑（預設存在 Log 資料夾內）")
     ap.add_argument("--compare", nargs=2, metavar=("上季.xlsx", "本季.xlsx"),
@@ -5420,6 +6481,10 @@ def main(argv: Optional[List[str]] = None):
                     help="分析 Log 資料夾後，再與這份上季報表比對")
     ap.add_argument("--health", action="store_true",
                     help="介面健康檢查：輸出介面健康檢查報表（-o 指定此報表路徑）")
+    ap.add_argument("--topology", action="store_true",
+                    help="拓樸解析：依 CDP / LLDP 鄰居輸出拓樸圖 HTML（-o 指定此檔路徑）")
+    ap.add_argument("--all", action="store_true",
+                    help="解析一次，同時輸出維護報表、介面健康檢查報表與拓樸圖（-o 指定維護報表路徑，其餘放同一資料夾）")
     args = ap.parse_args(argv)
 
     if args.compare:
@@ -5429,6 +6494,39 @@ def main(argv: Optional[List[str]] = None):
         return
     if args.compare_with and not args.folder:
         ap.error("--compare-with 需要搭配 Log 資料夾")
+    if sum((args.health, args.topology, args.all)) > 1:
+        ap.error("--health / --topology / --all 只能選一個")
+    if args.all:
+        if not args.folder:
+            ap.error("--all 需要搭配 Log 資料夾")
+        t0 = time.perf_counter()
+        devices, aps, results = analyze_folder(args.folder)
+        out = args.output or os.path.join(args.folder, default_report_name())
+        write_excel(out, devices, aps)
+        base = os.path.dirname(os.path.abspath(out))
+        hr = build_health(results)
+        for line in health_log_lines(hr):
+            print(line)
+        write_health_excel(os.path.join(base, default_health_name()), hr)
+        topo = build_topology(results)
+        for line in topology_log_lines(topo):
+            print(line)
+        write_topology_html(os.path.join(base, default_topology_name()), topo)
+        print(f"完成：{len(devices)} 台設備 → {out}、{default_health_name()}、{default_topology_name()}"
+              f"（{time.perf_counter() - t0:.2f} 秒）")
+        if args.compare_with:
+            run_compare_cli(args.compare_with, out)
+        return
+    if args.topology:
+        if not args.folder or args.compare_with:
+            ap.error("--topology 需要搭配 Log 資料夾，且不能與 --compare-with 同時使用")
+        t0 = time.perf_counter()
+        topo = analyze_topology(args.folder)
+        out = args.output or os.path.join(args.folder, default_topology_name())
+        write_topology_html(out, topo)
+        print(f"完成：{topo['stats']['managed']} 台設備、{topo['stats']['links']} 條連線 → {out}"
+              f"（{time.perf_counter() - t0:.2f} 秒）")
+        return
     if args.health:
         if not args.folder or args.compare_with:
             ap.error("--health 需要搭配 Log 資料夾，且不能與 --compare-with 同時使用")
