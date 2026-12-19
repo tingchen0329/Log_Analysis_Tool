@@ -19,6 +19,11 @@
 - 報表新增「光纖鏈路」分頁；介面明細加 Rx 餘裕 / 對端 / 對端 Tx / 鏈路損耗；網頁版問題介面顯示對端
 - 新增 `tests/make_fiber_fixtures.py` 與 fiber 合成 Log（IOS-XE ×2 + AOS-CX）、9 個測試（96 → 105 個測試）；網頁版煙霧測試涵蓋光纖鏈路
 
+維護
+
+- GitHub Actions 升級到 Node 24 版本（checkout / setup-python / setup-node / upload-artifact v6、upload-pages-artifact / deploy-pages v5、action-gh-release v3），消除「Node.js 20 is deprecated」警告
+- 網頁版執行環境 Pyodide 314.0.7 → 314.0.8
+
 ## V25
 
 新功能：介面健康檢查優化（光模組檢查、與上季比對）
