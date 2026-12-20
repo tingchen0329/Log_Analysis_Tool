@@ -30,7 +30,8 @@
 - 檢查目前版本的所有檔案與每一個尚未推送的 commit（含 commit 訊息與後來又刪掉的內容）：客戶關鍵字（本機 `privacy_denylist.txt`，已列入 `.gitignore`，不會提交）、不該提交的檔案類型（Log / 設定檔 / 報表 / 封包 / 金鑰，`tests/fixtures/` 除外）、密碼與金鑰格式（GitHub Token、私鑰、Cisco type 7 / 5 / 8 / 9、SNMP community、TACACS / RADIUS key、FortiGate `ENC`、Aruba ciphertext）
 - 找到的內容只顯示前 2 個字元，避免在畫面再洩漏一次；`--all-history` 可稽核整個 Git 歷史，`--staged` 只檢查已 `git add` 的內容
 - CI 也會跑內建規則（不含客戶關鍵字）
-- 移除程式註解與文件中的客戶名稱
+- 移除程式註解與文件中的客戶名稱，並以 git filter-repo 改寫 Git 歷史（v22～v25 的 tag 一併更新），舊 commit 也不再含客戶名稱
+- `.gitignore` 與隱私檢查加入 `*.bundle`
 
 測試
 

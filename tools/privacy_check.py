@@ -13,7 +13,7 @@ push_to_github.bat / push_release_tag.bat 推送前會自動執行；也可以�
 規則
   A. 客戶關鍵字（只放在你電腦上的 privacy_denylist.txt，不會提交）：客戶主機名稱前綴、序號前綴、網段、
      公司名稱、帳號…。每行一筆，不分大小寫；「re:」開頭為正規表示式；「#」開頭為註解。
-  B. 不該出現在 Repo 的檔案：*.log / *.conf / *.cfg / *.txt / *.xlsx / *.csv / *.pcap / *.zip / 金鑰檔…
+  B. 不該出現在 Repo 的檔案：*.log / *.conf / *.cfg / *.txt / *.xlsx / *.csv / *.pcap / *.zip / *.bundle / 金鑰檔…
      （tests/fixtures/ 的合成測試資料與 requirements*.txt 除外）
   C. 密碼與金鑰的格式：GitHub Token、私鑰、Cisco type 7 / 6 / 5 / 8 / 9 密碼、VPN 預共享金鑰、SNMP community、
      TACACS / RADIUS key、FortiGate「set password ENC」、Aruba「password ciphertext」…
@@ -29,7 +29,7 @@ DENYLIST_NAME = "privacy_denylist.txt"
 ALLOWED_PREFIXES = ("tests/fixtures/",)
 ALLOWED_FILES = ("requirements.txt", "requirements-build.txt", "web/requirements-web.txt")
 BLOCKED_EXT = (".log", ".conf", ".cfg", ".txt", ".xlsx", ".xls", ".csv", ".pcap", ".pcapng", ".cap", ".zip", ".7z",
-               ".rar", ".pem", ".key", ".pfx", ".p12", ".ppk", ".kdbx", ".env")
+               ".rar", ".pem", ".key", ".pfx", ".p12", ".ppk", ".kdbx", ".env", ".bundle")
 SECRET_RULES = [
     ("GitHub Token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})")),
     ("私鑰", re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----")),

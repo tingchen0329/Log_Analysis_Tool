@@ -23,3 +23,6 @@ node_modules/
 
 # ── 推送前隱私檢查的客戶關鍵字清單：只留在本機（tools/privacy_check.py 會擋下被追蹤的情況）──
 privacy_denylist.txt
+
+# ── Git bundle（整份 Repo 歷史的備份檔，例如清除歷史時用的檔案）──
+*.bundle
