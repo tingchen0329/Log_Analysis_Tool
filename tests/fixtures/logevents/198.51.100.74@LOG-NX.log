@@ -120,6 +120,9 @@ interface mgmt0
 LOG-NX# show logging
 2026 Oct 21 10:00:01 LOG-NX %$ VDC-1 %$ %PLATFORM-2-PS_FAIL: Power supply 2 failed or shut down (Serial number DCB0000NX02)
 2026 Oct 21 10:00:02 LOG-NX %$ VDC-1 %$ %PLATFORM-2-PS_RED_MODE_CHG: Power redundancy mode changed to non-redundant
+2026 Dec 20 23:00:01 LOG-NX %ETHPORT-5-IF_DOWN_INITIALIZING: Interface Ethernet1/1 is down (Initializing)
+2026 Dec 20 23:00:02 LOG-NX %ETHPORT-5-IF_DOWN_INITIALIZING: Interface Ethernet1/2 is down (Initializing)
+2026 Dec 20 23:00:03 LOG-NX %ETHPORT-5-IF_DOWN_INITIALIZING: Interface Ethernet1/3 is down (Initializing)
 2026 Dec 21 04:00:00 LOG-NX %ETHPORT-5-IF_DOWN_LINK_FAILURE: Interface Ethernet1/49 is down (Link failure)
 2026 Dec 21 04:00:01 LOG-NX %OSPF-5-ADJCHANGE: ospf-1 [3236] Nbr 192.0.2.91 on Ethernet1/49 went DOWN
 2026 Dec 21 04:00:04 LOG-NX %ETHPORT-5-IF_UP: Interface Ethernet1/49 is up in mode routed
@@ -132,5 +135,10 @@ LOG-NX# show logging
 2026 Dec 21 04:05:34 LOG-NX %ETHPORT-5-IF_UP: Interface Ethernet1/49 is up in mode routed
 2026 Dec 21 04:07:20 LOG-NX %ETHPORT-5-IF_DOWN_LINK_FAILURE: Interface Ethernet1/49 is down (Link failure)
 2026 Dec 21 04:07:24 LOG-NX %ETHPORT-5-IF_UP: Interface Ethernet1/49 is up in mode routed
+2026 Dec 21 04:10:00 LOG-NX %ETHPORT-5-IF_DOWN_NONE: Interface Ethernet1/49 is down (Transceiver Absent)
+2026 Dec 21 05:00:00 LOG-NX %ETHPORT-5-IF_DOWN_ADMIN_DOWN: Interface Ethernet1/20 is down (Administratively down)
+2026 Dec 21 05:10:00 LOG-NX %ETHPORT-5-IF_DOWN_SUSPENDED_BY_MODE: Interface Ethernet1/51 is down (Suspended due to incompatible mode)
+2026 Dec 21 05:12:00 LOG-NX %ETHPORT-5-IF_DOWN_SUSPENDED_BY_MODE: Interface Ethernet1/51 is down (Suspended due to incompatible mode)
+2026 Dec 21 05:20:00 LOG-NX %ETHPORT-5-IF_DOWN_PORT_CHANNEL_MEMBERS_DOWN: Interface port-channel10 is down (No operational members)
 2026 Dec 21 06:00:00 LOG-NX %EIGRP-5-NBRCHANGE_DUAL: eigrp-100 [4049] (default-base) IP-EIGRP(0) 100: Neighbor 192.0.2.92 (Vlan100) is down: holding time expired
 LOG-NX# exit

@@ -50,18 +50,34 @@ class TestParsing(unittest.TestCase):
 class TestClassify(unittest.TestCase):
     def test_interfaces(self):
         self.assertEqual(classify("%LINK-3-UPDOWN: Interface GigabitEthernet1/0/48, changed state to down"),
-                         ((cla.LC_FLAP, "Gi1/0/48"), {"down": True, "proto": False}))
+                         ((cla.LC_FLAP, "Gi1/0/48"), {"down": True, "proto": False, "why": ""}))
         self.assertEqual(classify("%LINEPROTO-5-UPDOWN: Line protocol on Interface Vlan2, changed state to down")[0],
                          (cla.EV_LOGICAL, "Vlan2"))
         self.assertEqual(classify("%LINK-5-CHANGED: Interface Gi1/0/3, changed state to administratively down")[0],
                          (cla.EV_ADMIN, "Gi1/0/3"))
         self.assertEqual(classify("%ETHPORT-5-IF_DOWN_LINK_FAILURE: Interface Ethernet1/5 is down (Link failure)"),
-                         ((cla.LC_FLAP, "Eth1/5"), {"down": True, "proto": False}))
+                         ((cla.LC_FLAP, "Eth1/5"), {"down": True, "proto": False, "why": "Link failure"}))
         self.assertEqual(classify("%ETHPORT-5-IF_UP: Interface Ethernet1/36 is up in mode trunk")[1]["down"], False)
         self.assertEqual(classify("%ETHPORT-5-IF_DOWN_PORT_CHANNEL_MEMBERS_DOWN: Interface port-channel100 is down "
                                   "(No operational members)")[0], (cla.LC_FLAP, "Po100"))
         self.assertEqual(classify("%PM-4-ERR_DISABLE: bpduguard error detected on Gi1/0/12, putting Gi1/0/12 in "
                                   "err-disable state"), ((cla.LC_ERRDIS, "Gi1/0/12"), {"reason": "bpduguard"}))
+
+    def test_nxos_down_reasons(self):
+        """%ETHPORT-5-IF_DOWN_<原因> 依 Cisco NX-OS System Messages Reference 分流。"""
+        nx = lambda mn, why, port="Ethernet1/7": classify(f"%ETHPORT-5-IF_DOWN_{mn}: Interface {port} is down ({why})")
+        self.assertEqual(nx("ADMIN_DOWN", "Administratively down")[0], (cla.EV_ADMIN, "Eth1/7"))
+        self.assertEqual(nx("CHANNEL_ADMIN_DOWN", "Channel admin down")[0], (cla.EV_ADMIN, "Eth1/7"))
+        self.assertEqual(nx("INITIALIZING", "Initializing")[0], (cla.EV_SYSTEM, "Eth1/7"))
+        self.assertEqual(nx("MODULE_REMOVED", "module removed")[0], (cla.EV_SYSTEM, "Eth1/7"))
+        self.assertEqual(nx("SUSPENDED_BY_MODE", "Suspended due to incompatible mode"),
+                         ((cla.LC_PCSUSPEND, "Eth1/7"), {"why": "Suspended due to incompatible mode"}))
+        self.assertEqual(nx("NONE", "Transceiver Absent")[1], {"down": True, "proto": False, "why": "Transceiver Absent"})
+        self.assertEqual(nx("HW_FAILURE", "Hardware Failure")[0], (cla.LC_FLAP, "Eth1/7"))
+        self.assertEqual(nx("EPP_FAILURE", "Error Disabled - EPP Failure"),
+                         ((cla.LC_ERRDIS, "Eth1/7"), {"reason": "EPP Failure"}))
+        key, data = classify("%ETHPORT-4-IF_SFP_WARNING: Interface Ethernet1/49, Low Rx Power Warning")
+        self.assertEqual((key[0], data["port"], data["kind"], data["value"]), (cla.LC_OPTIC, "Eth1/49", "warning", None))
 
     def test_l2_and_routing(self):
         key, data = classify("%SW_MATM-4-MACFLAP_NOTIF: Host 0011.2233.4455 in vlan 10 is flapping between port "
@@ -134,7 +150,7 @@ class TestScenario(unittest.TestCase):
         self.fail(f"找不到 {host} {cat} {obj_start}")
 
     def test_counts(self):
-        self.assertEqual(self.log.counts(), {"嚴重": 6, "警告": 13, "注意": 7})
+        self.assertEqual(self.log.counts(), {"嚴重": 6, "警告": 14, "注意": 8})
         self.assertEqual([r.level for r in self.log.rows], sorted((r.level for r in self.log.rows), reverse=True))
 
     def test_both_ends_flap_with_crc(self):
@@ -174,6 +190,28 @@ class TestScenario(unittest.TestCase):
         self.assertFalse(any(x.host == "LOG-ACC" and x.obj == "Gi1/0/30" for x in self.log.rows))
         self.assertIn("一般 port 上下線 2 次未列入（多為終端開關機）", self.dev["LOG-ACC"].notes)
 
+    def test_noise_filters(self):
+        """shutdown 本身、重開機時的中斷、對端重開機、NX-OS 系統狀態都不單獨列，統計頁記次數。"""
+        objs = {(r.host, r.cat, r.obj) for r in self.log.rows}
+        self.assertNotIn(("LOG-ACC", cla.LC_FLAP, "Gi1/0/6"), objs)          # shutdown 後的 line protocol down
+        self.assertNotIn(("LOG-ACC", cla.LC_FLAP, "Gi1/0/5"), objs)          # 重開機時的 AP port 中斷
+        self.assertNotIn(("LOG-CORE", cla.LC_FLAP, "Te1/1/3"), objs)         # LOG-ACC 重開機造成
+        self.assertIn("重開機 / Stack 成員異動時的介面中斷 1 次已併入「重開機 / Stack / HA」", self.dev["LOG-ACC"].notes)
+        self.assertIn("對端重開機造成的介面中斷 1 次未列入（見對端的重開機列）", self.dev["LOG-CORE"].notes)
+        self.assertIn("系統 / 模組狀態造成的 down 3 筆未列入（Initializing、module removed 等，NX-OS）",
+                      self.dev["LOG-NX"].notes)
+        self.assertIn("重開機前後的介面中斷 1 次已併入", self.find("LOG-ACC", cla.LC_RESTART, "整台設備").evidence)
+
+    def test_nxos_rows(self):
+        eth = self.find("LOG-NX", cla.LC_FLAP, "Eth1/49")
+        self.assertEqual((eth.level, eth.count), (cla.LV_WARN, 6))
+        self.assertIn("中斷原因：Link failure ×5、Transceiver Absent", eth.evidence)
+        po = self.find("LOG-NX", cla.LC_FLAP, "Po10")
+        self.assertEqual((po.level, po.judgment), (cla.LV_NOTE, "Port-channel 全部成員都斷線"))
+        sus = self.find("LOG-NX", cla.LC_PCSUSPEND, "Eth1/51")
+        self.assertEqual((sus.level, sus.count, sus.judgment), (cla.LV_WARN, 2, "兩端 Port-channel 模式不一致（incompatible mode）"))
+        self.assertFalse(any(r.host == "LOG-NX" and r.obj in ("Eth1/1", "Eth1/20") for r in self.log.rows))
+
     def test_optics_errdisable_env_restart(self):
         self.assertEqual(self.find("LOG-ACC", cla.LC_OPTIC, "Te1/1/1").level, cla.LV_WARN)
         spare = self.find("LOG-ACC", cla.LC_OPTIC, "Te1/1/4")
@@ -202,7 +240,7 @@ class TestScenario(unittest.TestCase):
         self.assertTrue(any(x.startswith("設備時間不可信") for x in dist.notes))
         self.assertEqual(self.dev["LOG-CORE"].info.sync, "")
         self.assertEqual(self.dev["LOG-NX"].info.sync, "nx")
-        self.assertEqual(self.dev["LOG-CORE"].info.first, datetime(2026, 12, 15, 5, 47, 30))
+        self.assertEqual(self.dev["LOG-CORE"].info.first, datetime(2026, 12, 14, 3, 0, 20))
 
     def test_excel(self):
         with tempfile.TemporaryDirectory() as d:
@@ -213,7 +251,7 @@ class TestScenario(unittest.TestCase):
             self.assertEqual(wb.sheetnames, list(cla.HEALTH_SHEETS))
             ws = wb["Log 事件"]
             self.assertEqual([c.value for c in ws[1]], cla.LOG_EVENT_COLS)
-            self.assertEqual(ws.max_row, 26 + 1)
+            self.assertEqual(ws.max_row, 28 + 1)
             self.assertEqual(ws["A2"].value, "嚴重")
             self.assertEqual(wb["Log 事件統計"].max_row, 4 + 1)
             self.assertEqual(wb["Log 事件規則"].max_row, len(cla.LOG_RULES) + 1)

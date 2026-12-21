@@ -5940,15 +5940,27 @@ DOC_OSPF_DOWN = "https://www.cisco.com/c/ja_jp/support/docs/ip/ip-routing/ospf-n
 DOC_POE = ("https://www.cisco.com/c/en/us/support/docs/switches/catalyst-9200-series-switches/"
            "215636-troubleshooting-power-over-ethernet-poe.html")
 DOC_CLOCK = "https://www.cisco.com/E-Learning/bulk/public/tac/cim/cib/using_cisco_ios_software/cmdrefs/show_clock.htm"
+DOC_NX_SYSMSG = ("https://www.cisco.com/c/en/us/td/docs/switches/datacenter/nexus9000/sw/102x/system-messages/"
+                 "n9k-syslogs-10-2-3-f.html")
 
 LC_FLAP, LC_ERRDIS, LC_MACFLAP = "介面反覆 Up/Down", "err-disable", "MAC flapping"
 LC_NATIVE, LC_DUPLEX, LC_ROUTE = "Native VLAN 不一致", "Duplex 不一致", "路由鄰居中斷"
 LC_HSRP, LC_STP, LC_OPTIC = "HSRP 閘道切換", "STP Root 變更 / Guard", "光模組告警"
 LC_ENV, LC_RESTART, LC_CPU = "電源 / 風扇 / 溫度", "重開機 / Stack / HA", "CPU / 記憶體"
 LC_POE, LC_AUTH, LC_OTHER = "PoE 供電異常", "登入 / SNMP 認證失敗", "其他事件"
-LOG_CAT_ORDER = [LC_ENV, LC_RESTART, LC_FLAP, LC_ERRDIS, LC_MACFLAP, LC_ROUTE, LC_HSRP, LC_STP, LC_NATIVE,
+LC_PCSUSPEND = "Port-channel 成員暫停"
+LOG_CAT_ORDER = [LC_ENV, LC_RESTART, LC_FLAP, LC_ERRDIS, LC_PCSUSPEND, LC_MACFLAP, LC_ROUTE, LC_HSRP, LC_STP, LC_NATIVE,
                  LC_DUPLEX, LC_OPTIC, LC_POE, LC_CPU, LC_AUTH, LC_OTHER]
 EV_ADMIN, EV_CONFIG, EV_RECOVER, EV_LOGICAL = "_admin", "_config", "_recover", "_logical"   # 只當證據，不單獨列
+EV_SYSTEM = "_system"              # NX-OS 系統 / 模組狀態造成的 down（Initializing、module removed…）：只計數
+# NX-OS %ETHPORT-5-IF_DOWN_<原因>（Cisco Nexus 9000 NX-OS System Messages Reference）依原因分流：
+#   實體斷線才算介面中斷；管理 / 設定造成的當作人為操作；Port-channel 成員暫停另列；其他系統狀態只計數
+NX_DOWN_COUNT = {"LINK_FAILURE", "HW_FAILURE", "SOFTWARE_FAILURE", "NONE", "PORT_CHANNEL_MEMBERS_DOWN"}
+NX_DOWN_ADMIN = {"ADMIN_DOWN", "CHANNEL_ADMIN_DOWN", "PARENT_ADMIN_DOWN", "CHANNEL_MEMBERSHIP_UPDATE_IN_PROGRESS",
+                 "CFG_CHANGE", "INTERFACE_REMOVED", "VRF_UNUSABLE"}
+NX_DOWN_SUSPEND = {"SUSPENDED", "SUSPENDED_BY_MODE", "SUSPENDED_BY_SPEED", "SUSPENDED_BY_WWN"}
+LOG_ADMIN_SECONDS = 5              # shutdown 後 5 秒內的 line protocol down 是同一件事，不算中斷
+LOG_PEER_BOOT_SECONDS = 300        # 對端重開機 / Stack 異動前後 5 分鐘內的中斷 → 對端重開機造成
 
 LOG_MSG_RE = re.compile(r"%([A-Z][A-Z0-9_]*)-([0-7])-([A-Z0-9_]+)\s*:\s?(.*)")
 LOG_TS_NX_RE = re.compile(r"\b(\d{4})\s+([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{1,2}):(\d{2}):(\d{2})")
@@ -5968,6 +5980,7 @@ LOG_RE = {k: re.compile(v) for k, v in {                     # classify_log 用�
     "eigrp": r"Neighbor (\S+) \((\S+?)\) is (\w+):?\s*(.*)",
     "hsrp": r"(\S+) Grp (\d+) state (\w+) -> (\w+)",
     "sff": r"^(\S+?):\s*(.+?)\s+(alarm|warning);\s*Operating value:\s*([-\d.]+)",
+    "nx_sfp": r"Interface (\S+?),\s*(.+)",
     "login_src": r"\[Source:\s*([^\]\s]+)",
     "login_user": r"\[user:\s*([^\]]*)\]",
 }.items()}
@@ -6135,21 +6148,37 @@ def classify_log(ln: LogLine) -> Optional[Tuple[str, str, Dict]]:
             return None
         down = m.group(2).lower() == "down"
         if _log_iface_ok(m.group(1)):
-            return LC_FLAP, _log_ifname(m.group(1)), {"down": down, "proto": f == "LINEPROTO"}
+            return LC_FLAP, _log_ifname(m.group(1)), {"down": down, "proto": f == "LINEPROTO", "why": ""}
         return EV_LOGICAL, _log_ifname(m.group(1)), {"down": down}
     if f == "LINK" and mn == "CHANGED":
         m = LOG_RE["admin"].search(msg)
         return (EV_ADMIN, _log_ifname(m.group(1)), {}) if m else None
+    if f == "ETHPORT" and re.match(r"IF_(?:SFP|XCVR)_(ALARM|WARNING|ERROR)$", mn):
+        m = LOG_RE["nx_sfp"].search(msg)
+        if m:
+            port = _log_ifname(m.group(1))
+            return LC_OPTIC, f"{port} {m.group(2).strip()}", {"port": port, "param": m.group(2).strip(),
+                                                               "kind": mn.rsplit("_", 1)[1].lower(), "value": None}
+        return None
     if f == "ETHPORT" and mn.startswith("IF_"):
         m = LOG_RE["ethport"].search(msg)
         if not m or not _log_iface_ok(m.group(1)):
             return None
-        name, why = _log_ifname(m.group(1)), m.group(3) or ""
-        if "administratively" in why.lower():
+        name, why = _log_ifname(m.group(1)), (m.group(3) or "").strip()
+        if m.group(2) == "up":
+            return LC_FLAP, name, {"down": False, "proto": False, "why": ""}
+        kind = mn[len("IF_DOWN_"):] if mn.startswith("IF_DOWN_") else ""
+        if kind in NX_DOWN_ADMIN or "administratively" in why.lower():
             return EV_ADMIN, name, {}
         if re.search(r"err\w*[\s-]?disabled", why, re.I):
-            return LC_ERRDIS, name, {"reason": rsearch(r"Reason:\s*([\w-]+)", why, default="") or "error-disabled"}
-        return LC_FLAP, name, {"down": m.group(2) == "down", "proto": False}
+            reason = rsearch(r"Reason:\s*([\w-]+)", why, default="") or why.split("-", 1)[-1].strip(" .") or \
+                "error-disabled"
+            return LC_ERRDIS, name, {"reason": reason}
+        if kind in NX_DOWN_SUSPEND:
+            return LC_PCSUSPEND, name, {"why": why or kind}
+        if kind in NX_DOWN_COUNT or not kind:
+            return LC_FLAP, name, {"down": True, "proto": False, "why": why}
+        return EV_SYSTEM, name, {"why": why or kind}
     if f == "PM" and mn == "ERR_DISABLE":
         m = LOG_RE["errdis"].search(msg)
         return (LC_ERRDIS, _log_ifname(m.group(2)), {"reason": m.group(1)}) if m else None
@@ -6322,6 +6351,7 @@ class _LogCtx:
         self.hrows: Dict[Tuple[str, str], "IfaceRow"] = {}
         self.flap_down: Dict[Tuple[str, str], List[datetime]] = {}
         self.skipped_edge = 0
+        self.skipped_peer_boot = 0
 
     def add(self, r: "FileResult"):
         self.sources.append(r.source)
@@ -6382,7 +6412,10 @@ def _ev_flap(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> Optiona
     key = iface_key(obj)
     link = [ln for ln in lines if not ln.data["proto"]]
     use = link if any(ln.data["down"] for ln in link) else lines        # 有 LINK 用 LINK，否則用 LINEPROTO
-    downs = [ln for ln in use if ln.data["down"]]
+    admin_ts = world["admin"].get((c.host, key), [])
+    downs = [ln for ln in use if ln.data["down"] and not (       # shutdown 本身造成的 line protocol down 不算
+        ln.ts and any(0 <= (ln.ts - t).total_seconds() <= LOG_ADMIN_SECONDS for t in admin_ts))]
+    downs = [ln for ln in downs if id(ln) not in world["folded_ids"]]      # 本機重開機 / Stack 異動時的中斷已併入
     if not downs:
         return None
     n, row, peer = len(downs), c.hrows.get(key), c.nbr(key)
@@ -6390,16 +6423,19 @@ def _ev_flap(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> Optiona
     if not infra and not _burst(downs, *LOG_EDGE_BURST):
         c.skipped_edge += n
         return None
-    human_ts = world["config"].get(c.host, []) + world["admin"].get((c.host, key), [])
+    human_ts = world["config"].get(c.host, []) + admin_ts
     human = all(ln.ts and any(0 <= (ln.ts - t).total_seconds() <= LOG_HUMAN_SECONDS for t in human_ts)
                 for ln in downs)
     bad = [x for x in (row.findings if row else []) if "err-disabled" not in x.title]
     ev = [f"對端：{_role_text(peer)}"] if peer else []
+    whys = Counter(ln.data.get("why", "") for ln in downs if ln.data.get("why"))
+    if whys:
+        ev.append("中斷原因：" + "、".join(f"{k} ×{v}" if v > 1 else k for k, v in whys.most_common(3)))
     if row is not None and row.status and row.status != "connected":
         ev.append(f"目前狀態：{row.status}")
     if bad:
         ev.append("介面健康：" + "；".join(x.title for x in bad))
-    matched, peer_downs, peer_bad = 0, None, []
+    matched, peer_downs, peer_bad, peer_boot = 0, None, [], 0
     if peer:
         pctx = next((world["ctx"][k] for k in _host_keys(peer[1]) if k in world["ctx"]), None)
         prow = pctx.hrows.get(iface_key(peer[2])) if pctx and pctx is not c else None
@@ -6407,6 +6443,10 @@ def _ev_flap(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> Optiona
         if peer_bad:
             ev.append("對端介面健康：" + "；".join(x.title for x in peer_bad))
         if pctx and pctx is not c and pctx.info and pctx.info.supported:
+            boots = [x.ts for x in pctx.events if x.cat == LC_RESTART and x.ts]
+            peer_boot = sum(1 for ln in downs if _near(ln.ts, boots, LOG_PEER_BOOT_SECONDS))
+            if peer_boot:
+                ev.append(f"{peer_boot} 次中斷時對端 {pctx.host} 正在重開機 / Stack 異動")
             peer_downs = pctx.flap_down.get(iface_key(peer[2]), [])
             matched = sum(1 for ln in downs if _near(ln.ts, peer_downs, LOG_PEER_SECONDS))
             if peer_downs:
@@ -6418,11 +6458,16 @@ def _ev_flap(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> Optiona
             ev.append(f"對端 {peer[1]} 的 Log 未放入，無法比對")
     if human:
         ev.append("每次中斷前 5 分鐘內都有設定變更或 shutdown")
+    if peer_boot == n and not human and not bad:            # 全部是對端重開機造成：不列，統計頁記次數
+        c.skipped_peer_boot += n
+        return None
     health_bad = any(x.level >= LV_WARN for x in bad + peer_bad)          # 同一條線：任一端有錯誤都算
     level = LV_WARN if n >= LOG_FLAP_WARN else LV_NOTE
     phys = "清潔或更換跳線與光模組、檢查配線；處理後 clear counters，下次維護比對是否還在增加"
     if human:
         level, judge, adv = LV_NOTE, "人為操作：設定變更或 shutdown 後重新啟用介面", "確認為維護作業即可"
+    elif key[0] == "po" and any("operational members" in w.lower() for w in whys):
+        judge, adv = "Port-channel 全部成員都斷線", "看各成員介面的中斷原因（同一台的其他列）"
     elif n >= LOG_FLAP_WARN and health_bad:
         level, judge, adv = LV_CRIT, "實體層問題：" + ("兩端同時中斷，" if matched else "") + "並有錯誤計數 / 光功率異常", phys
     elif health_bad:
@@ -6450,6 +6495,25 @@ def _ev_errdis(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> LogEv
                                                        "依原因排除後 shutdown → no shutdown；可設定 errdisable recovery"))
     return c.row(LV_CRIT if now else LV_NOTE, LC_ERRDIS, f"{obj}（{'、'.join(reasons)}）", len(lines), lines, ev,
                  judge + ("，目前仍關閉" if now else "，目前已恢復"), adv)
+
+
+def _ev_pcsuspend(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> LogEventRow:
+    whys = Counter(ln.data["why"] for ln in lines)
+    why = whys.most_common(1)[0][0].lower()
+    ev = ["原因：" + "、".join(f"{k} ×{v}" if v > 1 else k for k, v in whys.most_common(3))]
+    peer = c.nbr(iface_key(obj))
+    if peer:
+        ev.append(f"對端：{_role_text(peer)}")
+    if "mode" in why:
+        judge = "兩端 Port-channel 模式不一致（incompatible mode）"
+    elif "speed" in why:
+        judge = "成員速度與 Port-channel 不一致（incompatible speed）"
+    elif "wwn" in why:
+        judge = "成員接到不同的對端交換器（incompatible remote switch WWN）"
+    else:
+        judge = "成員啟用時發生錯誤，被 Port-channel 暫停"
+    return c.row(LV_WARN, LC_PCSUSPEND, obj, len(lines), lines, ev, judge,
+                 "比對兩端 channel-group mode、速度與接線；修正後 shutdown → no shutdown")
 
 
 def _ev_macflap(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> LogEventRow:
@@ -6577,10 +6641,14 @@ def _ev_stp(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> LogEvent
 def _ev_optic(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> LogEventRow:
     d = lines[-1].data
     row = c.hrows.get(iface_key(d["port"]))
-    vals = [ln.data["value"] for ln in lines]
+    vals = [ln.data["value"] for ln in lines if ln.data["value"] is not None]
     kinds = {ln.data["kind"] for ln in lines}
-    rng = f"{min(vals):g}" if min(vals) == max(vals) else f"{min(vals):g} ～ {max(vals):g}"
-    ev = [f"Log 讀值 {rng}（{'alarm' if 'alarm' in kinds else 'warning'}）"]
+    worst = "alarm" if "alarm" in kinds else ("error" if "error" in kinds else "warning")
+    if vals:
+        rng = f"{min(vals):g}" if min(vals) == max(vals) else f"{min(vals):g} ～ {max(vals):g}"
+        ev = [f"Log 讀值 {rng}（{worst}）"]
+    else:
+        ev = [f"Log：{d['param']}（{worst}）"]
     param = "rx" if d["param"].lower().startswith("rx") else ("tx" if d["param"].lower().startswith("tx") else "")
     dom_f = [x for x in (row.findings if row else []) if x.title.startswith("光模組")]
     if row is not None:
@@ -6588,7 +6656,7 @@ def _ev_optic(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> LogEve
                                                if param and row.dom_value(param) is not None else ""))
     if dom_f:
         level, judge, adv = max(x.level for x in dom_f), "目前仍超出門檻（光模組檢查）", dom_f[0].advice
-    elif row is not None and row.status != "connected" and min(vals) <= -30:
+    elif row is not None and row.status != "connected" and vals and min(vals) <= -30:
         level, judge, adv = (LV_NOTE, "未連線的 port 沒有收到光（讀值 ≤ -30 dBm）",
                              "未使用的 port 可 shutdown，避免持續告警")
     else:
@@ -6622,7 +6690,9 @@ def _ev_restart(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> Opti
         folded = world["folded"].get(c.host, 0)
         ev = base + ([f"重開前有 reload 指令（by {reloads[-1].data['by']}）"] if reloads and reloads[-1].data["by"]
                      else ["重開前有 reload 指令"] if reloads else []) + \
-            ([f"開機時的 Stack 成員訊息 {folded} 筆已併入"] if folded else [])
+            ([f"開機時的 Stack 成員訊息 {folded} 筆已併入"] if folded else []) + \
+            ([f"重開機前後的介面中斷 {world['folded_flaps'].get(c.host, 0)} 次已併入"]
+             if world["folded_flaps"].get(c.host) else [])
         if reloads:
             return c.row(LV_NOTE, LC_RESTART, obj, max(len(restarts), 1), lines, ev, "人為重開機（reload 指令）",
                          "確認是否為計畫性維護")
@@ -6669,7 +6739,8 @@ def _ev_auth(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> Optiona
     return c.row(LV_NOTE, LC_AUTH, obj, len(lines), lines, ev, judge, adv)
 
 
-LOG_HANDLERS = {LC_FLAP: _ev_flap, LC_ERRDIS: _ev_errdis, LC_MACFLAP: _ev_macflap, LC_NATIVE: _ev_cdp,
+LOG_HANDLERS = {LC_FLAP: _ev_flap, LC_ERRDIS: _ev_errdis, LC_PCSUSPEND: _ev_pcsuspend, LC_MACFLAP: _ev_macflap,
+                LC_NATIVE: _ev_cdp,
                 LC_DUPLEX: _ev_cdp, LC_ROUTE: _ev_route, LC_HSRP: _ev_hsrp, LC_STP: _ev_stp, LC_OPTIC: _ev_optic,
                 LC_ENV: _ev_env, LC_RESTART: _ev_restart, LC_CPU: _ev_cpu, LC_POE: _ev_poe, LC_AUTH: _ev_auth}
 
@@ -6705,7 +6776,8 @@ def build_log_events(results: List["FileResult"], devices: List["HealthDevice"])
     for d in devices:
         if d.host in ctxs:
             ctxs[d.host].hrows = {iface_key(x.name): x for x in d.rows}
-    world: Dict = {"ctx": {}, "config": {}, "admin": {}, "recover": {}, "logical": {}, "folded": {}}
+    world: Dict = {"ctx": {}, "config": {}, "admin": {}, "recover": {}, "logical": {}, "folded": {},
+                   "folded_flaps": {}, "folded_ids": set(), "system": {}}
     for c in ctxs.values():
         for k in _host_keys(c.host):
             world["ctx"].setdefault(k, c)
@@ -6720,6 +6792,8 @@ def build_log_events(results: List["FileResult"], devices: List["HealthDevice"])
                 world["recover"].setdefault((c.host, iface_key(ln.obj)), []).append(ln.ts)
             elif ln.cat == EV_LOGICAL and ln.data["down"] and ln.ts:
                 world["logical"].setdefault((c.host, ln.obj.lower()), []).append(ln.ts)
+            elif ln.cat == EV_SYSTEM:
+                world["system"][c.host] = world["system"].get(c.host, 0) + 1
         if not any(c.flap_down.values()):                   # 只有 LINEPROTO（沒有 LINK 訊息）的平台
             for ln in c.events:
                 if ln.cat == LC_FLAP and ln.data["down"] and ln.ts:
@@ -6747,17 +6821,26 @@ def build_log_events(results: List["FileResult"], devices: List["HealthDevice"])
         dev = LogDevice(c.host, c.ip, c.dev_type, "、".join(c.sources), c.info)
         if c.info and c.info.supported:
             boots = [ln.ts for ln in c.events if ln.cat == LC_RESTART and ln.data["kind"] == "RESTART" and ln.ts]
+            members = [(ln.ts, ln.obj.split()[-1]) for ln in c.events
+                       if ln.cat == LC_RESTART and ln.data["kind"] == "stack" and ln.ts and ln.obj[-1:].isdigit()]
             groups: Dict[Tuple[str, str], List[LogLine]] = {}
-            folded = 0
+            folded = folded_flaps = 0
             for ln in c.events:
                 if ln.cat not in LOG_HANDLERS:
                     continue
+                if ln.cat == LC_FLAP and ln.data["down"] and ln.ts and (
+                        any(-120 <= (ln.ts - t).total_seconds() <= LOG_BOOT_SECONDS for t in boots) or
+                        any(abs((ln.ts - t).total_seconds()) <= 120 and iface_key(ln.obj)[1].split("/")[0] == sw
+                            for t, sw in members)):
+                    world["folded_ids"].add(id(ln))               # 本機重開機 / 該 Stack 成員異動時的介面中斷
+                    folded_flaps += 1
                 if ln.cat == LC_RESTART and ln.data["kind"] == "stack" and ln.ts and \
                         any(0 <= (ln.ts - t).total_seconds() <= LOG_BOOT_SECONDS for t in boots):
                     folded += 1
                     continue
                 groups.setdefault((ln.cat, ln.obj), []).append(ln)
             world["folded"][c.host] = folded
+            world["folded_flaps"][c.host] = folded_flaps
             rows = [r for (cat, obj), lines in groups.items()
                     for r in [LOG_HANDLERS[cat](c, obj, lines, world)] if r is not None]
             dev.rows = _cap_rows(sorted(rows, key=_log_sort_key))
@@ -6780,6 +6863,13 @@ def build_log_events(results: List["FileResult"], devices: List["HealthDevice"])
                 dev.notes.append(f"最近一次設定變更：{_fmt_time(configs[-1])} by {configs[-1].data['by']}")
             if c.skipped_edge:
                 dev.notes.append(f"一般 port 上下線 {c.skipped_edge} 次未列入（多為終端開關機）")
+            if c.skipped_peer_boot:
+                dev.notes.append(f"對端重開機造成的介面中斷 {c.skipped_peer_boot} 次未列入（見對端的重開機列）")
+            if folded_flaps:
+                dev.notes.append(f"重開機 / Stack 成員異動時的介面中斷 {folded_flaps} 次已併入「重開機 / Stack / HA」")
+            if world["system"].get(c.host):
+                dev.notes.append(f"系統 / 模組狀態造成的 down {world['system'][c.host]} 筆未列入"
+                                 "（Initializing、module removed 等，NX-OS）")
         elif c.info and c.info.error:
             dev.notes.append(f"Log 事件解析失敗：{c.info.error}")
         else:
@@ -6800,13 +6890,26 @@ LOG_RULE_COLS = ["事件類型", "比對的訊息", "等級（工具預設值）
 LOG_SYNC_TEXT = {"": "已同步", "*": "未同步（時間戳記前有 *）", ".": "NTP 未同步（時間戳記前有 .）",
                  "nx": "—（NX-OS 不標示）", "uptime": "—（只有開機時間）"}
 LOG_RULES = [
-    (LC_FLAP, "%LINK-*-UPDOWN、%LINEPROTO-*-UPDOWN（IOS）、%ETHPORT-*-IF_DOWN_* / IF_UP（NX-OS）",
-     "1～4 次 → 注意；≥ 5 次 → 警告（Cisco link-flap 預設 10 秒 5 次會 err-disable）；≥ 5 次且介面健康有警告以上 → 嚴重；"
-     "中斷前 5 分鐘內有設定變更 / shutdown → 注意（人為操作）。一般 port（沒有交換器 / AP 等鄰居、不是 trunk）"
-     "只在 10 分鐘內 down ≥ 3 次才列",
-     "介面健康（CRC、errors、光功率、目前狀態）、CDP / LLDP 對端同時間是否也 down（≤ 3 秒）、"
+    (LC_FLAP, "IOS：%LINK-*-UPDOWN 為主；同一個 port 沒有 LINK 訊息時才用 %LINEPROTO-*-UPDOWN（同一次中斷兩個訊息"
+     "只算一次）；Vlan / Loopback 的 LINEPROTO 只當證據。NX-OS：%ETHPORT-5-IF_DOWN_LINK_FAILURE、HW_FAILURE、"
+     "SOFTWARE_FAILURE、NONE（原因寫在括號內，例 Transceiver Absent）、PORT_CHANNEL_MEMBERS_DOWN",
+     "1～4 次 → 注意；≥ 5 次 → 警告（Cisco link-flap 預設 10 秒 5 次會 err-disable）；≥ 5 次且兩端任一端介面健康有警告以上"
+     " → 嚴重；中斷前 5 分鐘內有設定變更 / shutdown → 注意（人為操作）。不列：一般 port（沒有交換器 / AP 等鄰居、不是 trunk）"
+     "10 分鐘內 down 未達 3 次、shutdown 後 5 秒內的 line protocol down、本機重開機 / 該 Stack 成員異動時的中斷、"
+     "全部發生在對端重開機時的中斷（都在「Log 事件統計」記次數）",
+     "介面健康（CRC、errors、光功率、目前狀態）、CDP / LLDP 對端同時間是否也 down（≤ 3 秒）、對端是否正在重開機、"
      "%SYS-5-CONFIG_I、%LINK-5-CHANGED administratively down",
      "兩端同時中斷 + 錯誤計數 → 實體層；只有本端 → 本端模組 / 線材；設定變更後 → 人為操作", DOC_FLAP),
+    ("NX-OS 介面 down 原因分流", "%ETHPORT-5-IF_DOWN_<原因>（Cisco Nexus 9000 NX-OS System Messages Reference）",
+     "LINK_FAILURE / HW_FAILURE / SOFTWARE_FAILURE / NONE / PORT_CHANNEL_MEMBERS_DOWN → 介面中斷；"
+     "ADMIN_DOWN / CHANNEL_ADMIN_DOWN / PARENT_ADMIN_DOWN / CHANNEL_MEMBERSHIP_UPDATE_IN_PROGRESS / CFG_CHANGE / "
+     "INTERFACE_REMOVED / VRF_UNUSABLE → 人為操作（只當證據）；SUSPENDED* → Port-channel 成員暫停；"
+     "原因為 Error disabled → err-disable；其他（INITIALIZING、MODULE_REMOVED、OFFLINE、UPGRADE_IN_PROGRESS、"
+     "PARENT_DOWN、FC / FCIP 相關）→ 系統狀態，只計數",
+     "", "依官方說明：Link failure = 實體連線中斷；Initializing = 介面正在啟動；No operational members = "
+     "Port-channel 成員全部 down", DOC_NX_SYSMSG),
+    (LC_PCSUSPEND, "%ETHPORT-5-IF_DOWN_SUSPENDED、SUSPENDED_BY_MODE、SUSPENDED_BY_SPEED、SUSPENDED_BY_WWN（NX-OS）", "警告",
+     "該 port 的 CDP / LLDP 鄰居", "incompatible mode → 兩端模式不一致；incompatible speed → 速度不一致", DOC_NX_SYSMSG),
     (LC_ERRDIS, "%PM-*-ERR_DISABLE、%PM-*-ERR_RECOVER（IOS）、%ETHPORT-*-IF_DOWN_*（Error disabled，NX-OS）",
      "目前仍 err-disabled → 嚴重；已恢復 → 注意（與介面健康檢查一致）", "介面健康檢查的目前狀態、對端鄰居",
      "依原因（bpduguard、link-flap、psecure-violation、udld…）給建議", DOC_ERRDISABLE),
@@ -6823,7 +6926,7 @@ LOG_RULES = [
      "切換前後 60 秒內是否有介面中斷", "有介面中斷 → 介面造成；沒有 → 另一台重開 / priority / Hello 遺失", ""),
     (LC_STP, "%SPANTREE-*-ROOTCHANGE、%SPANTREE-*-LOOPGUARD_BLOCK、%SPANTREE-*-ROOTGUARD_BLOCK", "警告",
      "變更前後 60 秒內是否有介面中斷", "Root 變更代表拓撲重新收斂", ""),
-    (LC_OPTIC, "%SFF8472-*-THRESHOLD_VIOLATION", "目前仍超出門檻 → 依光模組檢查等級；未連線且讀值 ≤ -30 dBm → 注意；"
+    (LC_OPTIC, "%SFF8472-*-THRESHOLD_VIOLATION（IOS）、%ETHPORT-*-IF_SFP_ / IF_XCVR_ ALARM / WARNING / ERROR（NX-OS）", "目前仍超出門檻 → 依光模組檢查等級；未連線且讀值 ≤ -30 dBm → 注意；"
      "已恢復 → 注意", "光模組檢查的目前讀值與狀態", "區分「仍異常」「曾經異常」「未接線」", DOC_DOM),
     (LC_ENV, "%PLATFORM*-*、%ENVMON-*、%IOSXE_PEM-*（電源 / 風扇 / 溫度，嚴重度 0～4 或 removed / fail）",
      "目前仍異常 → 嚴重；目前正常 → 注意；無法比對 → 警告", "維護報表 Power Status / Fan Status", "", ""),

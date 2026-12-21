@@ -4,14 +4,18 @@
 
   LOG-CORE Te1/1/1 ═ LOG-ACC Te1/1/1：兩端同時 down 6 次，ACC 端 CRC 與 Rx 光功率偏低 → 嚴重（實體層）
   LOG-CORE Te1/1/2 ═ LOG-DIST Te1/1/1：兩端 Native VLAN 不一致（兩端 Log 都有，拓樸也判定）
+  LOG-CORE Te1/1/3 ═ LOG-ACC Te1/1/2：LOG-ACC 重開機時斷一次 → 對端重開機造成
   LOG-CORE：EIGRP 鄰居（LOG-DIST）Hold time 逾時、介面沒斷、CPU 85% → Hello 逾時；HSRP 失去 Active；
             STP Root 變更（與 Te1/1/1 中斷同時）；電源 B 異常；Stack 成員 3 重新加入；SNMP 認證失敗 12 次；CPUHOG
   LOG-ACC：Gi1/0/12 bpduguard 仍 err-disabled；Gi1/0/5 ↔ Gi1/0/6（都接 AP）MAC flapping；Gi1/0/7 PoE 被拒；
            Gi1/0/20 設定變更後重新啟用（人為）；Gi1/0/30 電腦開關機（不列）；Te1/1/4 未接線光模組告警；
-           登入失敗 15 次；reload 指令後重開機（開機時的 Stack 訊息併入）
+           Gi1/0/6 shutdown（line protocol down 不算中斷）；登入失敗 15 次；
+           reload 指令後重開機（開機時的 Stack 訊息與 AP port 中斷併入）
   LOG-DIST（時間未同步、緩衝區已覆蓋）：Gi1/0/10 ↔ Gi1/0/11（都接交換器）MAC flapping 150 次 → 嚴重；
            Gi1/0/48 斷線造成 OSPF 鄰居中斷
-  LOG-NX（NX-OS）：Ethernet1/49 10 分鐘內斷 5 次並造成 OSPF 中斷；EIGRP Hold time 逾時；電源 2 異常
+  LOG-NX（NX-OS）：Ethernet1/49 10 分鐘內斷 5 次（Link failure）+ 光模組拔除 1 次並造成 OSPF 中斷；EIGRP Hold time 逾時；
+           電源 2 異常；%ETHPORT-5-IF_DOWN_* 依原因分流：Initializing（不列）、Administratively down（人為）、
+           Suspended due to incompatible mode（Port-channel 成員暫停）、No operational members（port-channel10）
 修改情境後執行：python tests/make_logevent_fixtures.py
 """
 import os
@@ -83,12 +87,17 @@ def ios_device(host, ip, tag, ifaces, stat, logging, cdp_text="", dom="", cpu5=N
 def core_log():
     ten = dict(duplex="Full-duplex, 10Gb/s")
     ifaces = [ios_iface("TenGigabitEthernet1/1/1", "up", "TO-LOG-ACC", **ten),
-              ios_iface("TenGigabitEthernet1/1/2", "up", "TO-LOG-DIST", **ten)]
+              ios_iface("TenGigabitEthernet1/1/2", "up", "TO-LOG-DIST", **ten),
+              ios_iface("TenGigabitEthernet1/1/3", "up", "TO-LOG-ACC-B", **ten)]
     stat = status([("Te1/1/1", "TO-LOG-ACC", "connected", "trunk", "full", "10G", "SFP-10GBase-LR"),
-                   ("Te1/1/2", "TO-LOG-DIST", "connected", "trunk", "full", "10G", "SFP-10GBase-LR")])
+                   ("Te1/1/2", "TO-LOG-DIST", "connected", "trunk", "full", "10G", "SFP-10GBase-LR"),
+                   ("Te1/1/3", "TO-LOG-ACC-B", "connected", "trunk", "full", "10G", "SFP-10GBase-LR")])
     nbr = (cdp("LOG-ACC.example.com", "192.0.2.72", "TenGigabitEthernet1/1/1", "TenGigabitEthernet1/1/1", vlan=1)
-           + cdp("LOG-DIST", "192.0.2.73", "TenGigabitEthernet1/1/2", "TenGigabitEthernet1/1/1", vlan=10))
-    ev = []
+           + cdp("LOG-DIST", "192.0.2.73", "TenGigabitEthernet1/1/2", "TenGigabitEthernet1/1/1", vlan=10)
+           + cdp("LOG-ACC.example.com", "192.0.2.72", "TenGigabitEthernet1/1/3", "TenGigabitEthernet1/1/2", vlan=1))
+    acc_boot = datetime(2026, 12, 14, 3, 0, 20)                         # LOG-ACC 重開機（acc_log 的 boot）時斷線
+    ev = [(acc_boot, "%LINK-3-UPDOWN: Interface TenGigabitEthernet1/1/3, changed state to down"),
+          (acc_boot + timedelta(minutes=3), "%LINK-3-UPDOWN: Interface TenGigabitEthernet1/1/3, changed state to up")]
     for t in FLAPS:
         ev += [(t, "%LINK-3-UPDOWN: Interface TenGigabitEthernet1/1/1, changed state to down"),
                (t + timedelta(seconds=5), "%LINK-3-UPDOWN: Interface TenGigabitEthernet1/1/1, changed state to up")]
@@ -177,7 +186,13 @@ def acc_log():
            (boot + timedelta(minutes=3), "%STACKMGR-6-SWITCH_ADDED: Switch 2 R0/0: stack_mgr: Switch 2 has been "
                                          "added to the stack."),
            (boot + timedelta(minutes=3), "%STACKMGR-6-SWITCH_ADDED: Switch 3 R0/0: stack_mgr: Switch 3 has been "
-                                         "added to the stack.")]
+                                         "added to the stack."),
+           (boot + timedelta(minutes=4), "%LINK-3-UPDOWN: Interface GigabitEthernet1/0/5, changed state to down"),
+           (boot + timedelta(minutes=4, seconds=3), "%LINK-3-UPDOWN: Interface GigabitEthernet1/0/5, changed state to up")]
+    t = datetime(2026, 12, 21, 9, 30, 0)
+    ev += [(t, "%LINK-5-CHANGED: Interface GigabitEthernet1/0/6, changed state to administratively down"),
+           (t + timedelta(seconds=1), "%LINEPROTO-5-UPDOWN: Line protocol on Interface GigabitEthernet1/0/6, "
+                                      "changed state to down")]
     return ios_device("LOG-ACC", "192.0.2.72", "LA1", ifaces, stat, ios_lines(ev), cdp_text=nbr, dom=dom,
                       clock="10:30:00.000 TW Mon Dec 21 2026")
 
@@ -225,6 +240,18 @@ def nx_log():
         d = t + timedelta(seconds=110 * i)
         ev += [(d, "%ETHPORT-5-IF_DOWN_LINK_FAILURE: Interface Ethernet1/49 is down (Link failure)"),
                (d + timedelta(seconds=4), "%ETHPORT-5-IF_UP: Interface Ethernet1/49 is up in mode routed")]
+    ev += [(t + timedelta(seconds=600), "%ETHPORT-5-IF_DOWN_NONE: Interface Ethernet1/49 is down (Transceiver Absent)")]
+    boot = datetime(2026, 12, 20, 23, 0, 0)
+    ev += [(boot + timedelta(seconds=i), f"%ETHPORT-5-IF_DOWN_INITIALIZING: Interface Ethernet1/{i} is down "
+                                         "(Initializing)") for i in range(1, 4)]
+    ev += [(datetime(2026, 12, 21, 5, 0, 0), "%ETHPORT-5-IF_DOWN_ADMIN_DOWN: Interface Ethernet1/20 is down "
+                                             "(Administratively down)"),
+           (datetime(2026, 12, 21, 5, 10, 0), "%ETHPORT-5-IF_DOWN_SUSPENDED_BY_MODE: Interface Ethernet1/51 is down "
+                                              "(Suspended due to incompatible mode)"),
+           (datetime(2026, 12, 21, 5, 12, 0), "%ETHPORT-5-IF_DOWN_SUSPENDED_BY_MODE: Interface Ethernet1/51 is down "
+                                              "(Suspended due to incompatible mode)"),
+           (datetime(2026, 12, 21, 5, 20, 0), "%ETHPORT-5-IF_DOWN_PORT_CHANNEL_MEMBERS_DOWN: Interface port-channel10 "
+                                              "is down (No operational members)")]
     ev += [(t + timedelta(seconds=1), "%OSPF-5-ADJCHANGE: ospf-1 [3236] Nbr 192.0.2.91 on Ethernet1/49 went DOWN"),
            (t + timedelta(seconds=30), "%OSPF-5-ADJCHANGE: ospf-1 [3236] Nbr 192.0.2.91 on Ethernet1/49 went FULL"),
            (datetime(2026, 12, 21, 6, 0, 0), "%EIGRP-5-NBRCHANGE_DUAL: eigrp-100 [4049] (default-base) IP-EIGRP(0) "

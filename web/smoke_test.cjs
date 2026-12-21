@@ -301,7 +301,7 @@ async function main() {
     context.onmessage({ data: { type: "health", files: logFiles } });
     const lh = await waitFor((m) => m.type === "health-done" && !seen.has(m), "Log 事件");
     const e = lh.logEvents || {};
-    if (e["嚴重"] !== 6 || e["警告"] !== 13 || e["注意"] !== 7) fail(`Log 事件數量不符：${JSON.stringify(e)}`);
+    if (e["嚴重"] !== 6 || e["警告"] !== 14 || e["注意"] !== 8) fail(`Log 事件數量不符：${JSON.stringify(e)}`);
     console.log(`✓ Log 事件：嚴重 ${e["嚴重"]}、警告 ${e["警告"]}、注意 ${e["注意"]}（介面 / 路由 / HSRP / MAC flapping 交叉比對）`);
   }
   clearTimeout(timer);

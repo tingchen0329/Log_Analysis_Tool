@@ -312,7 +312,12 @@ V28 起，介面健康檢查報表多三個分頁：**Log 事件**、**Log 事�
 | Native VLAN / Duplex 不一致 | 拓樸解析、對端 Log | 兩端 Log 都有、拓樸也判定 |
 | 重開機 / Stack / HA | show version uptime、Last reload reason、reload 指令 | 有 reload 指令 → 人為；開機時的 Stack 訊息併入重開機 |
 
-- **不會變成雜訊的設計**：一般 port（沒有交換器 / AP 等鄰居、不是 trunk）只在 10 分鐘內 down ≥ 3 次才列，電腦開關機造成的上下線只在統計頁記次數；認證失敗同一來源 ≥ 10 次才列。
+- **不會變成雜訊的設計**（不列的都在「Log 事件統計」記次數）：
+  - IOS 同一次斷線會同時出現 `%LINK-3-UPDOWN` 與 `%LINEPROTO-5-UPDOWN`：以 LINK 為主只算一次，該 port 沒有 LINK 訊息時才用 LINEPROTO；Vlan / Loopback 的 LINEPROTO 只當證據，不列。
+  - `shutdown` 後 5 秒內的 line protocol down 是同一件事，不算中斷；設定變更 / shutdown 後 5 分鐘內的中斷標「人為操作」。
+  - NX-OS `%ETHPORT-5-IF_DOWN_<原因>` 依 [Cisco Nexus 9000 NX-OS System Messages Reference](https://www.cisco.com/c/en/us/td/docs/switches/datacenter/nexus9000/sw/102x/system-messages/n9k-syslogs-10-2-3-f.html) 分流：只有 `LINK_FAILURE`（實體連線中斷）、`HW_FAILURE`、`SOFTWARE_FAILURE`、`NONE`（原因在括號內，例 Transceiver Absent）、`PORT_CHANNEL_MEMBERS_DOWN` 算介面中斷；`ADMIN_DOWN` 等管理 / 設定造成的當人為操作；`SUSPENDED*` 另列「Port-channel 成員暫停」；`INITIALIZING`（介面正在啟動）、`MODULE_REMOVED`、`OFFLINE` 等系統狀態只計數。
+  - 本機重開機、該 Stack 成員異動時的中斷併入「重開機 / Stack / HA」；全部發生在對端重開機時的中斷不列。
+  - 一般 port（沒有交換器 / AP 等鄰居、不是 trunk）只在 10 分鐘內 down ≥ 3 次才列，電腦開關機造成的上下線不列；認證失敗同一來源 ≥ 10 次才列。
 - **Log 事件統計**（每台一列）：Log 時間範圍、時間同步（時間戳記前的 `*` = 時間不可信、`.` = NTP 未同步，見 [show clock](https://www.cisco.com/E-Learning/bulk/public/tac/cim/cib/using_cisco_ios_software/cmdrefs/show_clock.htm)；未同步時跨設備的「同時發生」只作參考）、**緩衝區是否已覆蓋**（`Buffer logging: … N messages logged` 大於緩衝區剩下的行數 → 較早的事件看不到，建議加大 `logging buffered` 或送 Syslog Server）、設定變更次數。
 - **支援平台**：Cisco IOS / IOS-XE（含 C9800）與 NX-OS；AireOS、C1300、Aruba、FortiGate 在統計頁標示「此平台第一版先不解析」。IOS 預設沒有年份，請一併收 `show clock`（年份與跨年判斷）。
 - 門檻（5 次、10 分鐘 3 次、3 秒、60 秒、100 次、10 次）是本工具的預設值，集中在程式常數 `LOG_*`，報表「Log 事件規則」分頁有完整規則與官方文件連結。

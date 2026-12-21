@@ -17,7 +17,11 @@
   - err-disable / 光模組 / 電源：與介面健康檢查、維護報表的目前狀態比對（仍異常 / 已恢復 / 未接線）
   - Native VLAN / Duplex 不一致：拓樸解析與對端 Log
   - 重開機 / Stack / HA：show version uptime、Last reload reason、reload 指令；開機時的 Stack 訊息併入重開機
-- 雜訊控制：一般 port 只在 10 分鐘內 down ≥ 3 次才列（電腦開關機只在統計頁記次數）；認證失敗同一來源 ≥ 10 次才列
+- 雜訊控制（不列的都在統計頁記次數）：
+  - IOS 同一次斷線的 `%LINK-3-UPDOWN` 與 `%LINEPROTO-5-UPDOWN` 只算一次；Vlan / Loopback 的 LINEPROTO 只當證據；shutdown 後 5 秒內的 line protocol down 不算
+  - NX-OS `%ETHPORT-5-IF_DOWN_<原因>` 依 Cisco NX-OS System Messages Reference 分流：LINK_FAILURE 等實體斷線才算介面中斷、ADMIN_DOWN 等算人為操作、SUSPENDED* 另列「Port-channel 成員暫停」、INITIALIZING / MODULE_REMOVED 等系統狀態只計數；NX-OS 光模組 `IF_SFP_*` / `IF_XCVR_*` 訊息併入光模組告警
+  - 本機重開機 / Stack 成員異動時的中斷併入重開機列；全部發生在對端重開機時的中斷不列
+  - 一般 port 只在 10 分鐘內 down ≥ 3 次才列（電腦開關機不列）；認證失敗同一來源 ≥ 10 次才列
 - Log 事件統計：Log 時間範圍、時間同步（`*` / `.` 前綴）、緩衝區是否已覆蓋（`Buffer logging: … messages logged`）、設定變更次數
 - IOS 沒有年份時以 `show clock` 的年份推算（含跨年）；收集指令加入 `show clock`
 - 第一版支援 Cisco IOS / IOS-XE（含 C9800）與 NX-OS；其他平台在統計頁標示
@@ -25,7 +29,7 @@
 
 測試
 
-- 新增 `tests/make_logevent_fixtures.py` 與 4 份合成 Log（IOS-XE ×3、NX-OS）、19 個 Log 事件測試（130 → 149 個測試）；網頁版煙霧測試涵蓋 Log 事件
+- 新增 `tests/make_logevent_fixtures.py` 與 4 份合成 Log（IOS-XE ×3、NX-OS）、22 個 Log 事件測試（130 → 152 個測試）；網頁版煙霧測試涵蓋 Log 事件
 
 ## V27
 

@@ -501,87 +501,91 @@ Duplex: full
 Total cdp entries displayed : 3
 LOG-ACC#show logging
 Syslog logging: enabled (0 messages dropped, 0 flushes, 0 overruns, xml disabled)
-    Buffer logging:  level debugging, 80 messages logged, xml disabled,
+    Buffer logging:  level debugging, 84 messages logged, xml disabled,
 Log Buffer (102400 bytes):
 
 001001: Dec 14 02:58:00.000 TW: %SYS-5-RELOAD: Reload requested by admin on vty0 (192.0.2.50). Reload Reason: Reload Command.
 001002: Dec 14 03:00:00.000 TW: %SYS-5-RESTART: System restarted --
 001003: Dec 14 03:03:00.000 TW: %STACKMGR-6-SWITCH_ADDED: Switch 2 R0/0: stack_mgr: Switch 2 has been added to the stack.
 001004: Dec 14 03:03:00.000 TW: %STACKMGR-6-SWITCH_ADDED: Switch 3 R0/0: stack_mgr: Switch 3 has been added to the stack.
-001005: Dec 18 09:00:00.000 TW: %SFF8472-5-THRESHOLD_VIOLATION: Te1/1/4: Rx power low alarm; Operating value: -40.0 dBm, Threshold value: -13.9 dBm.
-001006: Dec 18 09:10:00.000 TW: %SFF8472-5-THRESHOLD_VIOLATION: Te1/1/4: Rx power low alarm; Operating value: -40.0 dBm, Threshold value: -13.9 dBm.
-001007: Dec 19 10:15:20.000 TW: %PM-4-ERR_DISABLE: bpduguard error detected on Gi1/0/12, putting Gi1/0/12 in err-disable state
-001008: Dec 19 18:30:00.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/30, changed state to down
-001009: Dec 20 02:11:06.000 TW: %LINK-3-UPDOWN: Interface TenGigabitEthernet1/1/1, changed state to down
-001010: Dec 20 02:11:11.000 TW: %LINK-3-UPDOWN: Interface TenGigabitEthernet1/1/1, changed state to up
-001011: Dec 20 02:11:35.000 TW: %SFF8472-5-THRESHOLD_VIOLATION: Te1/1/1: Rx power low warning; Operating value: -10.6 dBm, Threshold value: -9.9 dBm.
-001012: Dec 20 02:21:06.000 TW: %LINK-3-UPDOWN: Interface TenGigabitEthernet1/1/1, changed state to down
-001013: Dec 20 02:21:11.000 TW: %LINK-3-UPDOWN: Interface TenGigabitEthernet1/1/1, changed state to up
-001014: Dec 20 02:31:06.000 TW: %LINK-3-UPDOWN: Interface TenGigabitEthernet1/1/1, changed state to down
-001015: Dec 20 02:31:11.000 TW: %LINK-3-UPDOWN: Interface TenGigabitEthernet1/1/1, changed state to up
-001016: Dec 20 02:31:35.000 TW: %SFF8472-5-THRESHOLD_VIOLATION: Te1/1/1: Rx power low warning; Operating value: -10.6 dBm, Threshold value: -9.9 dBm.
-001017: Dec 20 02:41:06.000 TW: %LINK-3-UPDOWN: Interface TenGigabitEthernet1/1/1, changed state to down
-001018: Dec 20 02:41:11.000 TW: %LINK-3-UPDOWN: Interface TenGigabitEthernet1/1/1, changed state to up
-001019: Dec 20 02:51:06.000 TW: %LINK-3-UPDOWN: Interface TenGigabitEthernet1/1/1, changed state to down
-001020: Dec 20 02:51:11.000 TW: %LINK-3-UPDOWN: Interface TenGigabitEthernet1/1/1, changed state to up
-001021: Dec 20 02:51:35.000 TW: %SFF8472-5-THRESHOLD_VIOLATION: Te1/1/1: Rx power low warning; Operating value: -10.6 dBm, Threshold value: -9.9 dBm.
-001022: Dec 20 03:01:06.000 TW: %LINK-3-UPDOWN: Interface TenGigabitEthernet1/1/1, changed state to down
-001023: Dec 20 03:01:11.000 TW: %LINK-3-UPDOWN: Interface TenGigabitEthernet1/1/1, changed state to up
-001024: Dec 20 07:55:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0456 in vlan 30 is flapping between port Gi1/0/5 and port Gi1/0/6
-001025: Dec 20 08:10:00.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/30, changed state to up
-001026: Dec 20 08:15:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0457 in vlan 30 is flapping between port Gi1/0/6 and port Gi1/0/5
-001027: Dec 20 08:35:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0458 in vlan 30 is flapping between port Gi1/0/5 and port Gi1/0/6
-001028: Dec 20 08:55:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0456 in vlan 30 is flapping between port Gi1/0/6 and port Gi1/0/5
-001029: Dec 20 09:15:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0457 in vlan 30 is flapping between port Gi1/0/5 and port Gi1/0/6
-001030: Dec 20 09:35:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0458 in vlan 30 is flapping between port Gi1/0/6 and port Gi1/0/5
-001031: Dec 20 09:55:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0456 in vlan 30 is flapping between port Gi1/0/5 and port Gi1/0/6
-001032: Dec 20 10:15:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0457 in vlan 30 is flapping between port Gi1/0/6 and port Gi1/0/5
-001033: Dec 20 10:35:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0458 in vlan 30 is flapping between port Gi1/0/5 and port Gi1/0/6
-001034: Dec 20 10:55:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0456 in vlan 30 is flapping between port Gi1/0/6 and port Gi1/0/5
-001035: Dec 20 11:00:00.000 TW: %ILPOWER-5-ILPOWER_POWER_DENY: Interface Gi1/0/7: inline power denied
-001036: Dec 20 11:15:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0457 in vlan 30 is flapping between port Gi1/0/5 and port Gi1/0/6
-001037: Dec 20 11:35:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0458 in vlan 30 is flapping between port Gi1/0/6 and port Gi1/0/5
-001038: Dec 20 11:55:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0456 in vlan 30 is flapping between port Gi1/0/5 and port Gi1/0/6
-001039: Dec 20 12:00:00.000 TW: %ILPOWER-5-ILPOWER_POWER_DENY: Interface Gi1/0/7: inline power denied
-001040: Dec 20 12:15:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0457 in vlan 30 is flapping between port Gi1/0/6 and port Gi1/0/5
-001041: Dec 20 12:35:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0458 in vlan 30 is flapping between port Gi1/0/5 and port Gi1/0/6
-001042: Dec 20 12:55:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0456 in vlan 30 is flapping between port Gi1/0/6 and port Gi1/0/5
-001043: Dec 20 13:15:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0457 in vlan 30 is flapping between port Gi1/0/5 and port Gi1/0/6
-001044: Dec 20 13:35:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0458 in vlan 30 is flapping between port Gi1/0/6 and port Gi1/0/5
-001045: Dec 20 13:55:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0456 in vlan 30 is flapping between port Gi1/0/5 and port Gi1/0/6
-001046: Dec 20 14:15:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0457 in vlan 30 is flapping between port Gi1/0/6 and port Gi1/0/5
-001047: Dec 20 14:35:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0458 in vlan 30 is flapping between port Gi1/0/5 and port Gi1/0/6
-001048: Dec 20 14:55:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0456 in vlan 30 is flapping between port Gi1/0/6 and port Gi1/0/5
-001049: Dec 20 15:15:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0457 in vlan 30 is flapping between port Gi1/0/5 and port Gi1/0/6
-001050: Dec 20 15:35:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0458 in vlan 30 is flapping between port Gi1/0/6 and port Gi1/0/5
-001051: Dec 20 15:55:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0456 in vlan 30 is flapping between port Gi1/0/5 and port Gi1/0/6
-001052: Dec 20 16:15:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0457 in vlan 30 is flapping between port Gi1/0/6 and port Gi1/0/5
-001053: Dec 20 16:35:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0458 in vlan 30 is flapping between port Gi1/0/5 and port Gi1/0/6
-001054: Dec 20 16:55:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0456 in vlan 30 is flapping between port Gi1/0/6 and port Gi1/0/5
-001055: Dec 20 17:15:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0457 in vlan 30 is flapping between port Gi1/0/5 and port Gi1/0/6
-001056: Dec 20 17:35:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0458 in vlan 30 is flapping between port Gi1/0/6 and port Gi1/0/5
-001057: Dec 20 18:30:00.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/30, changed state to down
-001058: Dec 21 01:12:40.000 TW: %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: root] [Source: 198.51.100.23] [localport: 22] [Reason: Login Authentication Failed] at 01:12:40 TW Mon Dec 21 2026
-001059: Dec 21 01:13:55.000 TW: %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: admin] [Source: 198.51.100.23] [localport: 22] [Reason: Login Authentication Failed] at 01:12:40 TW Mon Dec 21 2026
-001060: Dec 21 01:15:10.000 TW: %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: root] [Source: 198.51.100.23] [localport: 22] [Reason: Login Authentication Failed] at 01:12:40 TW Mon Dec 21 2026
-001061: Dec 21 01:16:25.000 TW: %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: admin] [Source: 198.51.100.23] [localport: 22] [Reason: Login Authentication Failed] at 01:12:40 TW Mon Dec 21 2026
-001062: Dec 21 01:17:40.000 TW: %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: root] [Source: 198.51.100.23] [localport: 22] [Reason: Login Authentication Failed] at 01:12:40 TW Mon Dec 21 2026
-001063: Dec 21 01:18:55.000 TW: %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: admin] [Source: 198.51.100.23] [localport: 22] [Reason: Login Authentication Failed] at 01:12:40 TW Mon Dec 21 2026
-001064: Dec 21 01:20:10.000 TW: %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: root] [Source: 198.51.100.23] [localport: 22] [Reason: Login Authentication Failed] at 01:12:40 TW Mon Dec 21 2026
-001065: Dec 21 01:21:25.000 TW: %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: admin] [Source: 198.51.100.23] [localport: 22] [Reason: Login Authentication Failed] at 01:12:40 TW Mon Dec 21 2026
-001066: Dec 21 01:22:40.000 TW: %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: root] [Source: 198.51.100.23] [localport: 22] [Reason: Login Authentication Failed] at 01:12:40 TW Mon Dec 21 2026
-001067: Dec 21 01:23:55.000 TW: %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: admin] [Source: 198.51.100.23] [localport: 22] [Reason: Login Authentication Failed] at 01:12:40 TW Mon Dec 21 2026
-001068: Dec 21 01:25:10.000 TW: %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: root] [Source: 198.51.100.23] [localport: 22] [Reason: Login Authentication Failed] at 01:12:40 TW Mon Dec 21 2026
-001069: Dec 21 01:26:25.000 TW: %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: admin] [Source: 198.51.100.23] [localport: 22] [Reason: Login Authentication Failed] at 01:12:40 TW Mon Dec 21 2026
-001070: Dec 21 01:27:40.000 TW: %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: root] [Source: 198.51.100.23] [localport: 22] [Reason: Login Authentication Failed] at 01:12:40 TW Mon Dec 21 2026
-001071: Dec 21 01:28:55.000 TW: %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: admin] [Source: 198.51.100.23] [localport: 22] [Reason: Login Authentication Failed] at 01:12:40 TW Mon Dec 21 2026
-001072: Dec 21 01:30:10.000 TW: %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: root] [Source: 198.51.100.23] [localport: 22] [Reason: Login Authentication Failed] at 01:12:40 TW Mon Dec 21 2026
-001073: Dec 21 08:10:00.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/30, changed state to up
-001074: Dec 21 14:02:10.000 TW: %SYS-5-CONFIG_I: Configured from console by admin on vty0 (192.0.2.50)
-001075: Dec 21 14:03:10.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/20, changed state to down
-001076: Dec 21 14:03:15.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/20, changed state to up
-001077: Dec 21 14:03:42.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/20, changed state to down
-001078: Dec 21 14:03:47.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/20, changed state to up
-001079: Dec 21 14:04:00.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/20, changed state to down
-001080: Dec 21 14:04:05.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/20, changed state to up
+001005: Dec 14 03:04:00.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/5, changed state to down
+001006: Dec 14 03:04:03.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/5, changed state to up
+001007: Dec 18 09:00:00.000 TW: %SFF8472-5-THRESHOLD_VIOLATION: Te1/1/4: Rx power low alarm; Operating value: -40.0 dBm, Threshold value: -13.9 dBm.
+001008: Dec 18 09:10:00.000 TW: %SFF8472-5-THRESHOLD_VIOLATION: Te1/1/4: Rx power low alarm; Operating value: -40.0 dBm, Threshold value: -13.9 dBm.
+001009: Dec 19 10:15:20.000 TW: %PM-4-ERR_DISABLE: bpduguard error detected on Gi1/0/12, putting Gi1/0/12 in err-disable state
+001010: Dec 19 18:30:00.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/30, changed state to down
+001011: Dec 20 02:11:06.000 TW: %LINK-3-UPDOWN: Interface TenGigabitEthernet1/1/1, changed state to down
+001012: Dec 20 02:11:11.000 TW: %LINK-3-UPDOWN: Interface TenGigabitEthernet1/1/1, changed state to up
+001013: Dec 20 02:11:35.000 TW: %SFF8472-5-THRESHOLD_VIOLATION: Te1/1/1: Rx power low warning; Operating value: -10.6 dBm, Threshold value: -9.9 dBm.
+001014: Dec 20 02:21:06.000 TW: %LINK-3-UPDOWN: Interface TenGigabitEthernet1/1/1, changed state to down
+001015: Dec 20 02:21:11.000 TW: %LINK-3-UPDOWN: Interface TenGigabitEthernet1/1/1, changed state to up
+001016: Dec 20 02:31:06.000 TW: %LINK-3-UPDOWN: Interface TenGigabitEthernet1/1/1, changed state to down
+001017: Dec 20 02:31:11.000 TW: %LINK-3-UPDOWN: Interface TenGigabitEthernet1/1/1, changed state to up
+001018: Dec 20 02:31:35.000 TW: %SFF8472-5-THRESHOLD_VIOLATION: Te1/1/1: Rx power low warning; Operating value: -10.6 dBm, Threshold value: -9.9 dBm.
+001019: Dec 20 02:41:06.000 TW: %LINK-3-UPDOWN: Interface TenGigabitEthernet1/1/1, changed state to down
+001020: Dec 20 02:41:11.000 TW: %LINK-3-UPDOWN: Interface TenGigabitEthernet1/1/1, changed state to up
+001021: Dec 20 02:51:06.000 TW: %LINK-3-UPDOWN: Interface TenGigabitEthernet1/1/1, changed state to down
+001022: Dec 20 02:51:11.000 TW: %LINK-3-UPDOWN: Interface TenGigabitEthernet1/1/1, changed state to up
+001023: Dec 20 02:51:35.000 TW: %SFF8472-5-THRESHOLD_VIOLATION: Te1/1/1: Rx power low warning; Operating value: -10.6 dBm, Threshold value: -9.9 dBm.
+001024: Dec 20 03:01:06.000 TW: %LINK-3-UPDOWN: Interface TenGigabitEthernet1/1/1, changed state to down
+001025: Dec 20 03:01:11.000 TW: %LINK-3-UPDOWN: Interface TenGigabitEthernet1/1/1, changed state to up
+001026: Dec 20 07:55:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0456 in vlan 30 is flapping between port Gi1/0/5 and port Gi1/0/6
+001027: Dec 20 08:10:00.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/30, changed state to up
+001028: Dec 20 08:15:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0457 in vlan 30 is flapping between port Gi1/0/6 and port Gi1/0/5
+001029: Dec 20 08:35:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0458 in vlan 30 is flapping between port Gi1/0/5 and port Gi1/0/6
+001030: Dec 20 08:55:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0456 in vlan 30 is flapping between port Gi1/0/6 and port Gi1/0/5
+001031: Dec 20 09:15:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0457 in vlan 30 is flapping between port Gi1/0/5 and port Gi1/0/6
+001032: Dec 20 09:35:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0458 in vlan 30 is flapping between port Gi1/0/6 and port Gi1/0/5
+001033: Dec 20 09:55:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0456 in vlan 30 is flapping between port Gi1/0/5 and port Gi1/0/6
+001034: Dec 20 10:15:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0457 in vlan 30 is flapping between port Gi1/0/6 and port Gi1/0/5
+001035: Dec 20 10:35:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0458 in vlan 30 is flapping between port Gi1/0/5 and port Gi1/0/6
+001036: Dec 20 10:55:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0456 in vlan 30 is flapping between port Gi1/0/6 and port Gi1/0/5
+001037: Dec 20 11:00:00.000 TW: %ILPOWER-5-ILPOWER_POWER_DENY: Interface Gi1/0/7: inline power denied
+001038: Dec 20 11:15:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0457 in vlan 30 is flapping between port Gi1/0/5 and port Gi1/0/6
+001039: Dec 20 11:35:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0458 in vlan 30 is flapping between port Gi1/0/6 and port Gi1/0/5
+001040: Dec 20 11:55:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0456 in vlan 30 is flapping between port Gi1/0/5 and port Gi1/0/6
+001041: Dec 20 12:00:00.000 TW: %ILPOWER-5-ILPOWER_POWER_DENY: Interface Gi1/0/7: inline power denied
+001042: Dec 20 12:15:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0457 in vlan 30 is flapping between port Gi1/0/6 and port Gi1/0/5
+001043: Dec 20 12:35:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0458 in vlan 30 is flapping between port Gi1/0/5 and port Gi1/0/6
+001044: Dec 20 12:55:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0456 in vlan 30 is flapping between port Gi1/0/6 and port Gi1/0/5
+001045: Dec 20 13:15:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0457 in vlan 30 is flapping between port Gi1/0/5 and port Gi1/0/6
+001046: Dec 20 13:35:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0458 in vlan 30 is flapping between port Gi1/0/6 and port Gi1/0/5
+001047: Dec 20 13:55:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0456 in vlan 30 is flapping between port Gi1/0/5 and port Gi1/0/6
+001048: Dec 20 14:15:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0457 in vlan 30 is flapping between port Gi1/0/6 and port Gi1/0/5
+001049: Dec 20 14:35:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0458 in vlan 30 is flapping between port Gi1/0/5 and port Gi1/0/6
+001050: Dec 20 14:55:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0456 in vlan 30 is flapping between port Gi1/0/6 and port Gi1/0/5
+001051: Dec 20 15:15:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0457 in vlan 30 is flapping between port Gi1/0/5 and port Gi1/0/6
+001052: Dec 20 15:35:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0458 in vlan 30 is flapping between port Gi1/0/6 and port Gi1/0/5
+001053: Dec 20 15:55:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0456 in vlan 30 is flapping between port Gi1/0/5 and port Gi1/0/6
+001054: Dec 20 16:15:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0457 in vlan 30 is flapping between port Gi1/0/6 and port Gi1/0/5
+001055: Dec 20 16:35:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0458 in vlan 30 is flapping between port Gi1/0/5 and port Gi1/0/6
+001056: Dec 20 16:55:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0456 in vlan 30 is flapping between port Gi1/0/6 and port Gi1/0/5
+001057: Dec 20 17:15:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0457 in vlan 30 is flapping between port Gi1/0/5 and port Gi1/0/6
+001058: Dec 20 17:35:10.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0458 in vlan 30 is flapping between port Gi1/0/6 and port Gi1/0/5
+001059: Dec 20 18:30:00.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/30, changed state to down
+001060: Dec 21 01:12:40.000 TW: %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: root] [Source: 198.51.100.23] [localport: 22] [Reason: Login Authentication Failed] at 01:12:40 TW Mon Dec 21 2026
+001061: Dec 21 01:13:55.000 TW: %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: admin] [Source: 198.51.100.23] [localport: 22] [Reason: Login Authentication Failed] at 01:12:40 TW Mon Dec 21 2026
+001062: Dec 21 01:15:10.000 TW: %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: root] [Source: 198.51.100.23] [localport: 22] [Reason: Login Authentication Failed] at 01:12:40 TW Mon Dec 21 2026
+001063: Dec 21 01:16:25.000 TW: %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: admin] [Source: 198.51.100.23] [localport: 22] [Reason: Login Authentication Failed] at 01:12:40 TW Mon Dec 21 2026
+001064: Dec 21 01:17:40.000 TW: %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: root] [Source: 198.51.100.23] [localport: 22] [Reason: Login Authentication Failed] at 01:12:40 TW Mon Dec 21 2026
+001065: Dec 21 01:18:55.000 TW: %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: admin] [Source: 198.51.100.23] [localport: 22] [Reason: Login Authentication Failed] at 01:12:40 TW Mon Dec 21 2026
+001066: Dec 21 01:20:10.000 TW: %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: root] [Source: 198.51.100.23] [localport: 22] [Reason: Login Authentication Failed] at 01:12:40 TW Mon Dec 21 2026
+001067: Dec 21 01:21:25.000 TW: %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: admin] [Source: 198.51.100.23] [localport: 22] [Reason: Login Authentication Failed] at 01:12:40 TW Mon Dec 21 2026
+001068: Dec 21 01:22:40.000 TW: %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: root] [Source: 198.51.100.23] [localport: 22] [Reason: Login Authentication Failed] at 01:12:40 TW Mon Dec 21 2026
+001069: Dec 21 01:23:55.000 TW: %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: admin] [Source: 198.51.100.23] [localport: 22] [Reason: Login Authentication Failed] at 01:12:40 TW Mon Dec 21 2026
+001070: Dec 21 01:25:10.000 TW: %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: root] [Source: 198.51.100.23] [localport: 22] [Reason: Login Authentication Failed] at 01:12:40 TW Mon Dec 21 2026
+001071: Dec 21 01:26:25.000 TW: %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: admin] [Source: 198.51.100.23] [localport: 22] [Reason: Login Authentication Failed] at 01:12:40 TW Mon Dec 21 2026
+001072: Dec 21 01:27:40.000 TW: %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: root] [Source: 198.51.100.23] [localport: 22] [Reason: Login Authentication Failed] at 01:12:40 TW Mon Dec 21 2026
+001073: Dec 21 01:28:55.000 TW: %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: admin] [Source: 198.51.100.23] [localport: 22] [Reason: Login Authentication Failed] at 01:12:40 TW Mon Dec 21 2026
+001074: Dec 21 01:30:10.000 TW: %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: root] [Source: 198.51.100.23] [localport: 22] [Reason: Login Authentication Failed] at 01:12:40 TW Mon Dec 21 2026
+001075: Dec 21 08:10:00.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/30, changed state to up
+001076: Dec 21 09:30:00.000 TW: %LINK-5-CHANGED: Interface GigabitEthernet1/0/6, changed state to administratively down
+001077: Dec 21 09:30:01.000 TW: %LINEPROTO-5-UPDOWN: Line protocol on Interface GigabitEthernet1/0/6, changed state to down
+001078: Dec 21 14:02:10.000 TW: %SYS-5-CONFIG_I: Configured from console by admin on vty0 (192.0.2.50)
+001079: Dec 21 14:03:10.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/20, changed state to down
+001080: Dec 21 14:03:15.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/20, changed state to up
+001081: Dec 21 14:03:42.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/20, changed state to down
+001082: Dec 21 14:03:47.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/20, changed state to up
+001083: Dec 21 14:04:00.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/20, changed state to down
+001084: Dec 21 14:04:05.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/20, changed state to up
 LOG-ACC#exit
