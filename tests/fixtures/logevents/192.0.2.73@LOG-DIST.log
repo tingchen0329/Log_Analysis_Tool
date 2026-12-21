@@ -1,0 +1,528 @@
+LOG-DIST#terminal length 0
+LOG-DIST#show version
+Cisco IOS XE Software, Version 17.09.05
+Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.9.5, RELEASE SOFTWARE (fc1)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2024 by Cisco Systems, Inc.
+Compiled Wed 20-Mar-24 12:00 by mcpre
+
+
+Cisco IOS-XE software, Copyright (c) 2005-2024 by cisco Systems, Inc.
+
+ROM: IOS-XE ROMMON
+BOOTLDR: System Bootstrap, Version 17.12.1r, RELEASE SOFTWARE (P)
+
+LOG-DIST uptime is 10 weeks, 1 day, 2 hours, 3 minutes
+Uptime for this control processor is 10 weeks, 1 day, 2 hours, 5 minutes
+System returned to ROM by Reload Command
+System image file is "flash:packages.conf"
+Last reload reason: Reload Command
+
+cisco C9300-48P (X86) processor with 1392780K/6147K bytes of memory.
+Processor board ID FOC0000LD11
+1 Virtual Ethernet interface
+136 Gigabit Ethernet interfaces
+12 Ten Gigabit Ethernet interfaces
+2048K bytes of non-volatile configuration memory.
+8388608K bytes of physical memory.
+
+Base Ethernet MAC Address          : aa:bb:cc:d1:01:00
+Motherboard Assembly Number        : 73-00000-01
+Motherboard Serial Number          : FOC0000MB01
+Model Revision Number              : B0
+Motherboard Revision Number        : A0
+Model Number                       : C9300-48P
+System Serial Number               : FOC0000LD11
+CLEI Code Number                   :
+
+
+Switch Ports Model              SW Version        SW Image              Mode
+------ ----- -----              ----------        ----------            ----
+*    1 65    C9300-48P          17.09.05          CAT9K_IOSXE           INSTALL
+     2 65    C9300-48P          17.09.05          CAT9K_IOSXE           INSTALL
+     3 41    C9300-24P          17.09.05          CAT9K_IOSXE           INSTALL
+
+
+Switch 02
+---------
+Switch uptime                      : 10 weeks, 1 day, 2 hours, 1 minute
+Base Ethernet MAC Address          : aa:bb:cc:d1:02:00
+Motherboard Assembly Number        : 73-00000-01
+Motherboard Serial Number          : FOC0000MB02
+Model Revision Number              : B0
+Motherboard Revision Number        : A0
+Model Number                       : C9300-48P
+System Serial Number               : FOC0000LD12
+Last reload reason                 : Reload Command
+
+Switch 03
+---------
+Switch uptime                      : 3 days, 4 hours, 5 minutes
+Base Ethernet MAC Address          : aa:bb:cc:d1:03:00
+Motherboard Assembly Number        : 73-00000-02
+Motherboard Serial Number          : FOC0000MB03
+Model Revision Number              : B0
+Motherboard Revision Number        : A0
+Model Number                       : C9300-24P
+System Serial Number               : FOC0000LD13
+Last reload reason                 : stack merge
+
+Configuration register is 0x102
+
+LOG-DIST#show inventory
+NAME: "c93xx Stack", DESCR: "c93xx Stack"
+PID: C9300-48P         , VID: V02  , SN: FOC0000LD11
+
+NAME: "Switch 1", DESCR: "C9300-48P"
+PID: C9300-48P         , VID: V02  , SN: FOC0000LD11
+
+NAME: "Switch 1 - Power Supply A", DESCR: "Switch 1 - Power Supply A"
+PID: PWR-C1-715WAC     , VID: V02  , SN: DCB0000PS1A
+
+NAME: "Switch 2", DESCR: "C9300-48P"
+PID: C9300-48P         , VID: V02  , SN: FOC0000LD12
+
+NAME: "Switch 2 - Power Supply A", DESCR: "Switch 2 - Power Supply A"
+PID: PWR-C1-715WAC     , VID: V02  , SN: DCB0000PS2A
+
+NAME: "Switch 3", DESCR: "C9300-24P"
+PID: C9300-24P         , VID: V03  , SN: FOC0000LD13
+
+NAME: "Switch 3 - Power Supply A", DESCR: "Switch 3 - Power Supply A"
+PID: PWR-C1-715WAC     , VID: V02  , SN: DCB0000PS3A
+
+NAME: "Switch 3 - Power Supply B", DESCR: "Switch 3 - Power Supply B"
+PID: PWR-C1-715WAC     , VID: V02  , SN: DCB0000PS3B
+
+LOG-DIST#show env all
+Switch 1 FAN 1 is OK
+Switch 1 FAN 2 is OK
+Switch 1 FAN 3 is OK
+FAN PS-1 is OK
+FAN PS-2 is NOT PRESENT
+Switch 2 FAN 1 is OK
+Switch 2 FAN 2 is OK
+Switch 2 FAN 3 is OK
+FAN PS-1 is OK
+FAN PS-2 is NOT PRESENT
+Switch 3 FAN 1 is OK
+Switch 3 FAN 2 is OK
+Switch 3 FAN 3 is OK
+FAN PS-1 is OK
+FAN PS-2 is OK
+Switch 1: SYSTEM TEMPERATURE is OK
+Inlet Temperature Value: 29 Degree Celsius
+Temperature State: GREEN
+Yellow Threshold : 46 Degree Celsius
+Red Threshold    : 56 Degree Celsius
+
+Switch 2: SYSTEM TEMPERATURE is OK
+Inlet Temperature Value: 30 Degree Celsius
+Temperature State: GREEN
+Yellow Threshold : 46 Degree Celsius
+Red Threshold    : 56 Degree Celsius
+
+Switch 3: SYSTEM TEMPERATURE is OK
+Inlet Temperature Value: 31 Degree Celsius
+Temperature State: GREEN
+Yellow Threshold : 46 Degree Celsius
+Red Threshold    : 56 Degree Celsius
+
+SW  PID                 Serial#     Status           Sys Pwr  PoE Pwr  Watts
+--  ------------------  ----------  ---------------  -------  -------  -----
+1A  PWR-C1-715WAC       DCB0000PS1A  OK              Good     Good     715
+1B  Not Present
+2A  PWR-C1-715WAC       DCB0000PS2A  OK              Good     Good     715
+2B  Not Present
+3A  PWR-C1-715WAC       DCB0000PS3A  OK              Good     Good     715
+3B  PWR-C1-715WAC       DCB0000PS3B  No Input Power  Bad      Bad      715
+
+LOG-DIST#show processes cpu sorted | i CPU
+CPU utilization for five seconds: 9%/1%; one minute: 8%; five minutes: 99%
+LOG-DIST#show processes cpu sorted
+CPU utilization for five seconds: 5%/1%; one minute: 6%; five minutes: 7%
+ PID Runtime(ms)     Invoked      uSecs   5Sec   1Min   5Min TTY Process
+ 109    11111111   222222222        50  1.27%  1.21%  1.20%   0 IOSD ipc task
+LOG-DIST#show processes memory platform sorted
+System memory: 7869044K total, 3627520K used, 4241524K free,
+Lowest: 4206596K
+   Pid    Text      Data   Stack   Dynamic       RSS              Name
+--------------------------------------------------------------------
+ 22337  414008   1093856     136       344   1093856   linux_iosd-imag
+LOG-DIST#show running-config
+Building configuration...
+
+Current configuration : 4096 bytes
+!
+version 17.9
+hostname LOG-DIST
+!
+vrf definition Mgmt-vrf
+ address-family ipv4
+ exit-address-family
+!
+interface GigabitEthernet0/0
+ vrf forwarding Mgmt-vrf
+ ip address 192.0.2.73 255.255.255.0
+ negotiation auto
+!
+interface Vlan1
+ no ip address
+ shutdown
+!
+interface Vlan10
+ ip address 198.51.100.1 255.255.255.0
+!
+ip route vrf Mgmt-vrf 0.0.0.0 0.0.0.0 192.0.2.254
+!
+end
+
+LOG-DIST#show clock
+*10:30:00.000 TW Mon Dec 21 2026
+LOG-DIST#show interfaces
+GigabitEthernet1/0/10 is up, line protocol is up (connected) 
+  Hardware is Gigabit Ethernet, address is aabb.cc00.0000 (bia aabb.cc00.0000)
+  Description: TO-LOG-ACC-2
+  MTU 1500 bytes, BW 1000000 Kbit/sec, DLY 10 usec, 
+     reliability 255/255, txload 1/255, rxload 1/255
+  Encapsulation ARPA, loopback not set
+  Keepalive set (10 sec)
+  Full-duplex, 1000Mb/s, media type is 10/100/1000BaseTX
+  input flow-control is on, output flow-control is unsupported 
+  ARP type: ARPA, ARP Timeout 04:00:00
+  Last input never, output 00:00:01, output hang never
+  Last clearing of "show interface" counters never
+  Input queue: 0/2000/0/0 (size/max/drops/flushes); Total output drops: 0
+  Queueing strategy: fifo
+  Output queue: 0/40 (size/max)
+  5 minute input rate 1000 bits/sec, 1 packets/sec
+  5 minute output rate 2000 bits/sec, 2 packets/sec
+     1000000 packets input, 900000000 bytes, 0 no buffer
+     Received 1234 broadcasts (1000 multicasts)
+     0 runts, 0 giants, 0 throttles 
+     0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored
+     0 watchdog, 1000 multicast, 0 pause input
+     0 input packets with dribble condition detected
+     2000000 packets output, 1800000000 bytes, 0 underruns
+     Output 0 broadcasts (0 multicasts)
+     0 output errors, 0 collisions, 1 interface resets
+     0 unknown protocol drops
+     0 babbles, 0 late collision, 0 deferred
+     0 lost carrier, 0 no carrier, 0 pause output
+     0 output buffer failures, 0 output buffers swapped out
+GigabitEthernet1/0/11 is up, line protocol is up (connected) 
+  Hardware is Gigabit Ethernet, address is aabb.cc00.0000 (bia aabb.cc00.0000)
+  Description: TO-LOG-ACC-3
+  MTU 1500 bytes, BW 1000000 Kbit/sec, DLY 10 usec, 
+     reliability 255/255, txload 1/255, rxload 1/255
+  Encapsulation ARPA, loopback not set
+  Keepalive set (10 sec)
+  Full-duplex, 1000Mb/s, media type is 10/100/1000BaseTX
+  input flow-control is on, output flow-control is unsupported 
+  ARP type: ARPA, ARP Timeout 04:00:00
+  Last input never, output 00:00:01, output hang never
+  Last clearing of "show interface" counters never
+  Input queue: 0/2000/0/0 (size/max/drops/flushes); Total output drops: 0
+  Queueing strategy: fifo
+  Output queue: 0/40 (size/max)
+  5 minute input rate 1000 bits/sec, 1 packets/sec
+  5 minute output rate 2000 bits/sec, 2 packets/sec
+     1000000 packets input, 900000000 bytes, 0 no buffer
+     Received 1234 broadcasts (1000 multicasts)
+     0 runts, 0 giants, 0 throttles 
+     0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored
+     0 watchdog, 1000 multicast, 0 pause input
+     0 input packets with dribble condition detected
+     2000000 packets output, 1800000000 bytes, 0 underruns
+     Output 0 broadcasts (0 multicasts)
+     0 output errors, 0 collisions, 1 interface resets
+     0 unknown protocol drops
+     0 babbles, 0 late collision, 0 deferred
+     0 lost carrier, 0 no carrier, 0 pause output
+     0 output buffer failures, 0 output buffers swapped out
+GigabitEthernet1/0/48 is up, line protocol is up (connected) 
+  Hardware is Gigabit Ethernet, address is aabb.cc00.0000 (bia aabb.cc00.0000)
+  Description: TO-LOG-WAN
+  MTU 1500 bytes, BW 1000000 Kbit/sec, DLY 10 usec, 
+     reliability 255/255, txload 1/255, rxload 1/255
+  Encapsulation ARPA, loopback not set
+  Keepalive set (10 sec)
+  Full-duplex, 1000Mb/s, media type is 10/100/1000BaseTX
+  input flow-control is on, output flow-control is unsupported 
+  ARP type: ARPA, ARP Timeout 04:00:00
+  Last input never, output 00:00:01, output hang never
+  Last clearing of "show interface" counters never
+  Input queue: 0/2000/0/0 (size/max/drops/flushes); Total output drops: 0
+  Queueing strategy: fifo
+  Output queue: 0/40 (size/max)
+  5 minute input rate 1000 bits/sec, 1 packets/sec
+  5 minute output rate 2000 bits/sec, 2 packets/sec
+     1000000 packets input, 900000000 bytes, 0 no buffer
+     Received 1234 broadcasts (1000 multicasts)
+     0 runts, 0 giants, 0 throttles 
+     0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored
+     0 watchdog, 1000 multicast, 0 pause input
+     0 input packets with dribble condition detected
+     2000000 packets output, 1800000000 bytes, 0 underruns
+     Output 0 broadcasts (0 multicasts)
+     0 output errors, 0 collisions, 1 interface resets
+     0 unknown protocol drops
+     0 babbles, 0 late collision, 0 deferred
+     0 lost carrier, 0 no carrier, 0 pause output
+     0 output buffer failures, 0 output buffers swapped out
+TenGigabitEthernet1/1/1 is up, line protocol is up (connected) 
+  Hardware is Gigabit Ethernet, address is aabb.cc00.0000 (bia aabb.cc00.0000)
+  Description: TO-LOG-CORE
+  MTU 1500 bytes, BW 1000000 Kbit/sec, DLY 10 usec, 
+     reliability 255/255, txload 1/255, rxload 1/255
+  Encapsulation ARPA, loopback not set
+  Keepalive set (10 sec)
+  Full-duplex, 10Gb/s, media type is 10/100/1000BaseTX
+  input flow-control is on, output flow-control is unsupported 
+  ARP type: ARPA, ARP Timeout 04:00:00
+  Last input never, output 00:00:01, output hang never
+  Last clearing of "show interface" counters never
+  Input queue: 0/2000/0/0 (size/max/drops/flushes); Total output drops: 0
+  Queueing strategy: fifo
+  Output queue: 0/40 (size/max)
+  5 minute input rate 1000 bits/sec, 1 packets/sec
+  5 minute output rate 2000 bits/sec, 2 packets/sec
+     1000000 packets input, 900000000 bytes, 0 no buffer
+     Received 1234 broadcasts (1000 multicasts)
+     0 runts, 0 giants, 0 throttles 
+     0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored
+     0 watchdog, 1000 multicast, 0 pause input
+     0 input packets with dribble condition detected
+     2000000 packets output, 1800000000 bytes, 0 underruns
+     Output 0 broadcasts (0 multicasts)
+     0 output errors, 0 collisions, 1 interface resets
+     0 unknown protocol drops
+     0 babbles, 0 late collision, 0 deferred
+     0 lost carrier, 0 no carrier, 0 pause output
+     0 output buffer failures, 0 output buffers swapped out
+LOG-DIST#show interfaces status
+
+Port         Name               Status       Vlan       Duplex  Speed Type 
+Gi1/0/10     TO-LOG-ACC-2       connected    trunk      a-full a-1000 10/100/1000BaseTX
+Gi1/0/11     TO-LOG-ACC-3       connected    trunk      a-full a-1000 10/100/1000BaseTX
+Gi1/0/48     TO-LOG-WAN         connected    routed     a-full a-1000 10/100/1000BaseTX
+Te1/1/1      TO-LOG-CORE        connected    trunk        full    10G SFP-10GBase-LR
+
+LOG-DIST#show cdp neighbors detail
+-------------------------
+Device ID: LOG-CORE
+Entry address(es):
+  IP address: 192.0.2.71
+Platform: cisco C9300-48P,  Capabilities: Router Switch IGMP
+Interface: TenGigabitEthernet1/1/1,  Port ID (outgoing port): TenGigabitEthernet1/1/2
+Holdtime : 150 sec
+
+Version :
+Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.9.4, RELEASE SOFTWARE (fc5)
+
+advertisement version: 2
+Native VLAN: 1
+Duplex: full
+-------------------------
+Device ID: LOG-ACC-2
+Entry address(es):
+  IP address: 192.0.2.74
+Platform: cisco C9200L-48P,  Capabilities: Router Switch IGMP
+Interface: GigabitEthernet1/0/10,  Port ID (outgoing port): GigabitEthernet1/0/52
+Holdtime : 150 sec
+
+Version :
+Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.9.4, RELEASE SOFTWARE (fc5)
+
+advertisement version: 2
+Duplex: full
+-------------------------
+Device ID: LOG-ACC-3
+Entry address(es):
+  IP address: 192.0.2.75
+Platform: cisco C9200L-48P,  Capabilities: Router Switch IGMP
+Interface: GigabitEthernet1/0/11,  Port ID (outgoing port): GigabitEthernet1/0/52
+Holdtime : 150 sec
+
+Version :
+Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.9.4, RELEASE SOFTWARE (fc5)
+
+advertisement version: 2
+Duplex: full
+-------------------------
+Device ID: LOG-WAN
+Entry address(es):
+  IP address: 192.0.2.80
+Platform: cisco ISR4331/K9,  Capabilities: Router IGMP
+Interface: GigabitEthernet1/0/48,  Port ID (outgoing port): GigabitEthernet0/0/1
+Holdtime : 150 sec
+
+Version :
+Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.9.4, RELEASE SOFTWARE (fc5)
+
+advertisement version: 2
+Duplex: full
+
+Total cdp entries displayed : 4
+LOG-DIST#show logging
+Syslog logging: enabled (0 messages dropped, 0 flushes, 0 overruns, xml disabled)
+    Buffer logging:  level debugging, 9000 messages logged, xml disabled,
+Log Buffer (102400 bytes):
+
+001001: *Dec 20 21:00:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0120 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001002: *Dec 20 21:00:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0121 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001003: *Dec 20 21:00:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0122 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001004: *Dec 20 21:01:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0123 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001005: *Dec 20 21:01:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0124 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001006: *Dec 20 21:01:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0125 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001007: *Dec 20 21:02:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0126 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001008: *Dec 20 21:02:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0127 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001009: *Dec 20 21:02:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0128 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001010: *Dec 20 21:03:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0129 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001011: *Dec 20 21:03:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.012a in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001012: *Dec 20 21:03:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.012b in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001013: *Dec 20 21:04:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0120 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001014: *Dec 20 21:04:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0121 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001015: *Dec 20 21:04:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0122 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001016: *Dec 20 21:05:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0123 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001017: *Dec 20 21:05:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0124 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001018: *Dec 20 21:05:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0125 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001019: *Dec 20 21:06:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0126 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001020: *Dec 20 21:06:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0127 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001021: *Dec 20 21:06:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0128 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001022: *Dec 20 21:07:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0129 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001023: *Dec 20 21:07:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.012a in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001024: *Dec 20 21:07:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.012b in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001025: *Dec 20 21:08:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0120 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001026: *Dec 20 21:08:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0121 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001027: *Dec 20 21:08:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0122 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001028: *Dec 20 21:09:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0123 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001029: *Dec 20 21:09:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0124 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001030: *Dec 20 21:09:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0125 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001031: *Dec 20 21:10:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0126 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001032: *Dec 20 21:10:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0127 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001033: *Dec 20 21:10:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0128 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001034: *Dec 20 21:11:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0129 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001035: *Dec 20 21:11:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.012a in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001036: *Dec 20 21:11:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.012b in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001037: *Dec 20 21:12:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0120 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001038: *Dec 20 21:12:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0121 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001039: *Dec 20 21:12:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0122 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001040: *Dec 20 21:13:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0123 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001041: *Dec 20 21:13:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0124 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001042: *Dec 20 21:13:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0125 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001043: *Dec 20 21:14:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0126 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001044: *Dec 20 21:14:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0127 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001045: *Dec 20 21:14:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0128 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001046: *Dec 20 21:15:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0129 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001047: *Dec 20 21:15:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.012a in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001048: *Dec 20 21:15:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.012b in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001049: *Dec 20 21:16:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0120 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001050: *Dec 20 21:16:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0121 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001051: *Dec 20 21:16:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0122 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001052: *Dec 20 21:17:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0123 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001053: *Dec 20 21:17:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0124 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001054: *Dec 20 21:17:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0125 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001055: *Dec 20 21:18:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0126 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001056: *Dec 20 21:18:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0127 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001057: *Dec 20 21:18:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0128 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001058: *Dec 20 21:19:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0129 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001059: *Dec 20 21:19:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.012a in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001060: *Dec 20 21:19:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.012b in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001061: *Dec 20 21:20:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0120 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001062: *Dec 20 21:20:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0121 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001063: *Dec 20 21:20:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0122 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001064: *Dec 20 21:21:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0123 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001065: *Dec 20 21:21:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0124 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001066: *Dec 20 21:21:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0125 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001067: *Dec 20 21:22:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0126 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001068: *Dec 20 21:22:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0127 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001069: *Dec 20 21:22:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0128 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001070: *Dec 20 21:23:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0129 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001071: *Dec 20 21:23:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.012a in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001072: *Dec 20 21:23:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.012b in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001073: *Dec 20 21:24:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0120 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001074: *Dec 20 21:24:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0121 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001075: *Dec 20 21:24:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0122 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001076: *Dec 20 21:25:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0123 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001077: *Dec 20 21:25:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0124 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001078: *Dec 20 21:25:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0125 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001079: *Dec 20 21:26:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0126 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001080: *Dec 20 21:26:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0127 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001081: *Dec 20 21:26:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0128 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001082: *Dec 20 21:27:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0129 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001083: *Dec 20 21:27:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.012a in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001084: *Dec 20 21:27:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.012b in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001085: *Dec 20 21:28:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0120 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001086: *Dec 20 21:28:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0121 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001087: *Dec 20 21:28:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0122 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001088: *Dec 20 21:29:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0123 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001089: *Dec 20 21:29:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0124 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001090: *Dec 20 21:29:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0125 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001091: *Dec 20 21:30:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0126 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001092: *Dec 20 21:30:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0127 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001093: *Dec 20 21:30:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0128 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001094: *Dec 20 21:31:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0129 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001095: *Dec 20 21:31:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.012a in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001096: *Dec 20 21:31:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.012b in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001097: *Dec 20 21:32:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0120 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001098: *Dec 20 21:32:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0121 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001099: *Dec 20 21:32:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0122 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001100: *Dec 20 21:33:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0123 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001101: *Dec 20 21:33:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0124 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001102: *Dec 20 21:33:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0125 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001103: *Dec 20 21:34:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0126 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001104: *Dec 20 21:34:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0127 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001105: *Dec 20 21:34:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0128 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001106: *Dec 20 21:35:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0129 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001107: *Dec 20 21:35:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.012a in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001108: *Dec 20 21:35:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.012b in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001109: *Dec 20 21:36:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0120 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001110: *Dec 20 21:36:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0121 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001111: *Dec 20 21:36:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0122 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001112: *Dec 20 21:37:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0123 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001113: *Dec 20 21:37:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0124 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001114: *Dec 20 21:37:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0125 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001115: *Dec 20 21:38:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0126 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001116: *Dec 20 21:38:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0127 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001117: *Dec 20 21:38:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0128 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001118: *Dec 20 21:39:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0129 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001119: *Dec 20 21:39:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.012a in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001120: *Dec 20 21:39:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.012b in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001121: *Dec 20 21:40:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0120 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001122: *Dec 20 21:40:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0121 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001123: *Dec 20 21:40:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0122 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001124: *Dec 20 21:41:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0123 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001125: *Dec 20 21:41:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0124 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001126: *Dec 20 21:41:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0125 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001127: *Dec 20 21:42:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0126 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001128: *Dec 20 21:42:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0127 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001129: *Dec 20 21:42:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0128 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001130: *Dec 20 21:43:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0129 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001131: *Dec 20 21:43:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.012a in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001132: *Dec 20 21:43:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.012b in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001133: *Dec 20 21:44:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0120 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001134: *Dec 20 21:44:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0121 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001135: *Dec 20 21:44:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0122 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001136: *Dec 20 21:45:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0123 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001137: *Dec 20 21:45:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0124 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001138: *Dec 20 21:45:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0125 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001139: *Dec 20 21:46:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0126 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001140: *Dec 20 21:46:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0127 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001141: *Dec 20 21:46:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0128 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001142: *Dec 20 21:47:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0129 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001143: *Dec 20 21:47:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.012a in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001144: *Dec 20 21:47:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.012b in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001145: *Dec 20 21:48:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0120 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001146: *Dec 20 21:48:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0121 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001147: *Dec 20 21:48:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0122 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001148: *Dec 20 21:49:00.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0123 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001149: *Dec 20 21:49:20.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0124 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001150: *Dec 20 21:49:40.000 TW: %SW_MATM-4-MACFLAP_NOTIF: Host aabb.cc00.0125 in vlan 20 is flapping between port Gi1/0/10 and port Gi1/0/11
+001151: *Dec 21 00:30:00.000 TW: %CDP-4-NATIVE_VLAN_MISMATCH: Native VLAN mismatch discovered on TenGigabitEthernet1/1/1 (10), with LOG-CORE TenGigabitEthernet1/1/2 (1).
+001152: *Dec 21 00:31:00.000 TW: %CDP-4-NATIVE_VLAN_MISMATCH: Native VLAN mismatch discovered on TenGigabitEthernet1/1/1 (10), with LOG-CORE TenGigabitEthernet1/1/2 (1).
+001153: *Dec 21 03:00:00.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/48, changed state to down
+001154: *Dec 21 03:00:01.000 TW: %OSPF-5-ADJCHG: Process 1, Nbr 192.0.2.80 on GigabitEthernet1/0/48 from FULL to DOWN, Neighbor Down: Interface down or detached
+001155: *Dec 21 03:00:20.000 TW: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/48, changed state to up
+001156: *Dec 21 03:01:00.000 TW: %OSPF-5-ADJCHG: Process 1, Nbr 192.0.2.80 on GigabitEthernet1/0/48 from LOADING to FULL, Loading Done
+LOG-DIST#exit

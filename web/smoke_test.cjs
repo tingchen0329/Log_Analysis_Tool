@@ -289,6 +289,21 @@ async function main() {
     console.log(`✓ 拓樸解析：${topo.stats.managed} 台設備、${topo.stats.links} 條連線、${topo.stats.warn} 條需注意；` +
                 "分析 / 健康檢查 / 拓樸共用同一次解析");
   }
+  // Log 事件（V28）：logevents/ 子資料夾 → 健康檢查結果帶 logEvents，報表多三個 Log 分頁
+  const LFX = path.join(LOGS, "logevents");
+  if (fs.existsSync(LFX)) {
+    const logFiles = fs.readdirSync(LFX).filter((n) => LOG_EXTS.includes(path.extname(n).toLowerCase()))
+      .map((name) => {
+        const buf = fs.readFileSync(path.join(LFX, name));
+        return { name, data: buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) };
+      });
+    const seen = new Set(messages.filter((m) => m.type === "health-done"));
+    context.onmessage({ data: { type: "health", files: logFiles } });
+    const lh = await waitFor((m) => m.type === "health-done" && !seen.has(m), "Log 事件");
+    const e = lh.logEvents || {};
+    if (e["嚴重"] !== 6 || e["警告"] !== 13 || e["注意"] !== 7) fail(`Log 事件數量不符：${JSON.stringify(e)}`);
+    console.log(`✓ Log 事件：嚴重 ${e["嚴重"]}、警告 ${e["警告"]}、注意 ${e["注意"]}（介面 / 路由 / HSRP / MAC flapping 交叉比對）`);
+  }
   clearTimeout(timer);
   console.log("✓ 網頁版煙霧測試通過");
 }

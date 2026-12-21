@@ -49,7 +49,8 @@ def _health(out_path, log):
     for line in cla.health_log_lines(hr):
         log(line)
     cla.write_health_excel(out_path, hr)
-    return {"stats": hr.stats(), "devices": cla.health_items(hr), "fileName": cla.default_health_name()}
+    return {"stats": hr.stats(), "devices": cla.health_items(hr), "fileName": cla.default_health_name(),
+            "logEvents": hr.log.counts() if hr.log else None}
 
 def run_web(out_path, health_out, log):
     devices, aps, results = _cache["devices"], _cache["aps"], _cache["results"]

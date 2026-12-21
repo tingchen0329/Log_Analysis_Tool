@@ -5,7 +5,8 @@
 # 功能：讀取 Cisco / Aruba / FortiGate 設備 Log 檔案，解析設備資訊並彙整輸出成 Excel 報表；
 #       並可比對上季 / 本季兩份維護報表，列出新增、移除、換機與欄位異動（維護設備比對）；
 #       以及依各家官方文件判斷每個實體介面與光模組是否有問題（介面健康檢查），兩季健康檢查報表可相減找出
-#       仍在增加的錯誤（介面健康比對）；依 CDP / LLDP 鄰居畫出網路拓樸圖（拓樸解析）。
+#       仍在增加的錯誤（介面健康比對）；依 CDP / LLDP 鄰居畫出網路拓樸圖（拓樸解析）；
+#       show logging 與介面健康 / 光模組 / 對端 Log / 拓樸 / 設備狀態交叉分析（Log 事件，放在介面健康檢查報表）。
 #
 # 支援設備：
 #   - Cisco C9800 WLC / EWC（IOS-XE，含 HA SSO 雙機判定）
@@ -41,11 +42,17 @@
 #   15-1. 介面健康檢查      analyze_health / write_health_excel（各平台介面計數器、光模組 → 統一規則 → 問題介面）
 #   15-2. 介面健康比對      compare_health_reports（兩季計數器相減）；compare_any 自動判斷報表種類
 #   15-3. 拓樸解析          build_topology / topology_html（CDP / LLDP 鄰居 → 節點與連線 → 單一 HTML 互動拓樸圖）
+#   15-4. Log 事件          collect_log_info（解析 show logging）/ build_log_events（交叉比對）/ build_log_sheets
 #   16. GUI（Tkinter）      分析 Log / 維護設備比對 / 介面健康檢查 / 拓樸解析四種模式；背景執行緒解析，
 #                           同一批檔案沒變動時沿用上次解析結果；Tk 只在主執行緒
 #   17. 程式進入點          無參數開 GUI；帶參數為 CLI
 #
 # 版本：見 APP_VERSION；V19 起的完整版本紀錄見 CHANGELOG.md
+# V28 重點：
+#   - Log 事件：show logging 依訊息代碼歸類（不看嚴重度數字，所以等級 5 的介面 / 路由鄰居 / HSRP / STP Root / 光模組 /
+#     重開機也會收），再與介面健康、光模組、CDP / LLDP 對端同時間的 Log、拓樸、CPU / 電源、設定變更交叉比對；
+#     一列 = 一台設備 × 一種事件 × 一個對象，放在介面健康檢查報表「Log 事件」「Log 事件統計」「Log 事件規則」分頁
+#   - 第一版支援 Cisco IOS / IOS-XE（含 C9800）與 NX-OS；維護報表不變
 # V27 重點：
 #   - 拓樸解析：依 CDP / LLDP 鄰居（IOS / IOS-XE / NX-OS / C9800 / AireOS / C1300 / AOS-CX）畫出網路拓樸圖
 #     （單一 HTML、不連外），點設備顯示型號 / 序號 / 版本 / 管理 IP，點連線顯示兩端 port；
@@ -82,7 +89,8 @@ import threading
 import time
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime
+from functools import lru_cache
+from datetime import datetime, timedelta
 from html import escape as html_escape
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
@@ -103,7 +111,7 @@ except ImportError:                                   # pragma: no cover
 # 1. 全域常數
 # ==============================================================================
 
-APP_VERSION = "V27"
+APP_VERSION = "V28"
 MARK = "○"                       # Stack / HA 非首列「與首列共用」標記
 
 # ── Syslog：擷取等級 0~4（保留時間戳記），並排除雜訊 ─────────────────────────
@@ -1822,6 +1830,7 @@ class FileResult:
     health: Optional["HealthDevice"] = None      # 介面健康檢查（V24）；未解析的檔案為 None
     topo: Optional["TopoInfo"] = None            # 拓樸解析（V27）：設備節點資訊
     neighbors: List["Neighbor"] = field(default_factory=list)   # CDP / LLDP 鄰居
+    logs: Optional["LogInfo"] = None             # Log 事件（V28）：show logging 規則內的事件與摘要
 
 
 def analyze_file(path: str) -> FileResult:
@@ -1843,6 +1852,10 @@ def analyze_file(path: str) -> FileResult:
             layout = "HA" if parser.info.is_ha else ("Stack" if parser.info.is_stack else "Single")
             res.topo = topo_info(res.rows, res.dev_type, content, fname, layout)   # finalize 前（成員列仍是原值）
             res.neighbors = collect_neighbors(parser, res.dev_type)
+            try:
+                res.logs = collect_log_info(parser, res.dev_type)
+            except Exception as e:                           # Log 事件解析失敗不影響其他功能
+                res.logs = LogInfo(False, error=f"{type(e).__name__}: {e}")
             res.summary = f"{res.dev_type} | {layout} | {len(res.rows)} 台"
     except Exception as e:                                   # 單檔失敗不影響其他檔案
         res.error = f"{type(e).__name__}: {e}"
@@ -2815,7 +2828,7 @@ HEALTH_RULES = [
 # (平台, 收集指令, 欄位對應, 官方文件)：報表「平台與指令」分頁
 HEALTH_PLATFORMS = [
     ("Cisco IOS / IOS-XE / C9800", "show interfaces\nshow interfaces status\nshow interfaces counters errors\n"
-     "show interfaces status err-disabled\nshow errdisable recovery\nshow logging\n"
+     "show interfaces status err-disabled\nshow errdisable recovery\nshow logging\nshow clock\n"
      "show interfaces transceiver detail\nshow cdp neighbors detail\nshow lldp neighbors detail",
      "CRC、runts、giants、collisions、late collision、overrun、ignored、no buffer、output errors、"
      "Total output drops（C9000 以 bytes 計）；FCS-Err / Align-Err / Single-Col… 由 counters errors 補；"
@@ -4144,6 +4157,7 @@ class FiberLink:
 class HealthResult:
     devices: List[HealthDevice]
     links: List[FiberLink] = field(default_factory=list)
+    log: Optional["LogEventResult"] = None        # Log 事件（V28）
 
     def stats(self) -> Dict[str, int]:
         out = {"嚴重": 0, "警告": 0, "注意": 0, "正常": 0, "無介面資料": 0, "此平台未支援": 0}
@@ -4179,7 +4193,7 @@ def build_health(results: List["FileResult"]) -> HealthResult:
     order = {"此平台未支援": -2, "無介面資料": -1}
     devices.sort(key=lambda d: (-(d.level if d.has_data else order.get(d.result, -1)) if d.supported else 2,
                                 ip_sort_key(d.ip), d.host))
-    return HealthResult(devices, links)
+    return HealthResult(devices, links, build_log_events(results, devices))
 
 
 def _host_keys(name: str) -> List[str]:
@@ -4276,6 +4290,8 @@ def health_log_lines(hr: HealthResult) -> List[str]:
                      f"{sum(1 for r in d.rows if r.level)}" + (f"｜{d.top_issue()}" if d.level else ""))
     s = hr.stats()
     lines.append("｜".join(f"{k} {v} 台" for k, v in s.items() if v or k in ("嚴重", "警告", "注意", "正常")))
+    if hr.log is not None:
+        lines.append("Log 事件：" + "｜".join(f"{k} {v} 項" for k, v in hr.log.counts().items()))
     return lines
 
 
@@ -4295,7 +4311,8 @@ def health_items(hr: HealthResult) -> List[Dict]:
     return items
 
 
-HEALTH_SHEETS = ("摘要", "問題介面", "光纖鏈路", "介面明細", "判斷規則", "平台與指令")
+HEALTH_SHEETS = ("摘要", "問題介面", "光纖鏈路", "介面明細", "Log 事件", "Log 事件統計", "判斷規則", "平台與指令",
+                 "Log 事件規則")
 HEALTH_SUMMARY_COLS = ["Hostname", "OOB IP", "Model", "Serial Number", "類型", "結果", "嚴重", "警告", "注意",
                        "實體介面", "已連線", "計數器清除", "最主要問題", "Source File"]
 HEALTH_PROBLEM_COLS = ["等級", "Hostname", "介面", "Description", "狀態", "雙工", "速度", "問題", "建議",
@@ -4379,8 +4396,10 @@ def build_health_sheets(hr: HealthResult) -> Dict[str, Sheet]:
                     [["無（需光模組指令與 CDP / LLDP 鄰居資料；兩端 Log 都放入才算得出損耗）"]
                      + [""] * (len(HEALTH_LINK_COLS) - 1)]),
         "介面明細": (HEALTH_DETAIL_COLS, detail or none(HEALTH_DETAIL_COLS)),
+        **build_log_sheets(hr.log),
         "判斷規則": (HEALTH_RULE_COLS, [list(r) for r in HEALTH_RULES]),
         "平台與指令": (HEALTH_PLATFORM_COLS, [list(r) for r in HEALTH_PLATFORMS]),
+        "Log 事件規則": (LOG_RULE_COLS, [list(r) for r in LOG_RULES]),
     }
 
 
@@ -4398,6 +4417,12 @@ def _decorate_health(hr: HealthResult):
     def decorate(name: str, ws):
         header = [c.value for c in ws[1]]
         col = {h: i + 1 for i, h in enumerate(header)}
+        if name.startswith("Log 事件"):
+            ws.freeze_panes = "A2" if name == "Log 事件規則" else "C2"
+            if name != "Log 事件規則" and ws.max_row > 1:
+                ws.auto_filter.ref = f"A1:{get_column_letter(len(header))}{ws.max_row}"
+            _decorate_log(name, ws, col, name_fill)
+            return
         reference = name in ("判斷規則", "平台與指令")
         ws.freeze_panes = "A2" if reference else "B2"
         if not reference and ws.max_row > 1:
@@ -5873,6 +5898,1014 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
 </body>
 </html>
 """
+
+
+# ==============================================================================
+# 15-4. Log 事件（V28）：show logging 交叉分析
+# ==============================================================================
+#
+# show logging 依「訊息代碼」歸類，再和其他資料交叉比對；結果放在介面健康檢查報表的
+# 「Log 事件」「Log 事件統計」「Log 事件規則」三個分頁（維護報表不變）：
+#   - 一列 = 一台設備 × 一種事件 × 一個對象（介面 / 鄰居 / 成員…）；同類 Log 合併成次數與第一次 / 最後一次
+#   - 依訊息代碼比對、不看嚴重度數字（同一訊息在不同版本嚴重度不同：HSRP-5 / HSRP-6、SFF8472-3 / -5），
+#     所以等級 5（notification）的重要訊息也會收：介面 up/down、路由鄰居、HSRP、STP Root、光模組、重開機
+#   - 交叉比對：介面健康（CRC / 光功率 / 目前狀態）、CDP / LLDP 對端同時間的 Log、拓樸解析、
+#     維護報表（CPU / 電源 / 風扇）、show version（uptime / reload reason）、事件前的設定變更 / shutdown
+#   - 一般 port（接電腦等終端）只在 10 分鐘內反覆斷線才列，電腦開關機造成的上下線不列；每台最多 LOG_MAX_ROWS 列
+# 第一版支援 Cisco IOS / IOS-XE（含 C9800）與 NX-OS，其他平台在「Log 事件統計」標示。
+# 時間：IOS 預設沒有年份，以 show clock 的年份（沒有就用今天）由新往舊推算跨年；
+#       時間戳記前的 * = 時間不可信、. = NTP 未同步（Cisco show clock），跨設備的「同時發生」只作參考。
+
+LOG_SUPPORTED = ("Switch", "WLC", "NX-OS")
+LOG_CMDS = ("show logging", "show logging logfile", "show logging last")
+LOG_MAX_ROWS = 20                  # 每台設備最多列數，超過的併成「其他」一列
+LOG_FLAP_WARN = 5                  # 介面 down ≥ 5 次 → 警告（Cisco link-flap 預設 10 秒 5 次會 err-disable）
+LOG_EDGE_BURST = (3, 600)          # 一般 port：10 分鐘內 down ≥ 3 次才列
+LOG_PEER_SECONDS = 3               # 兩端 down 時間差 ≤ 3 秒視為同時
+LOG_NEAR_SECONDS = 60              # 路由鄰居 / HSRP / STP 與介面 down 的關聯時間窗
+LOG_HUMAN_SECONDS = 300            # 設定變更 / shutdown 後 5 分鐘內的 down 視為人為操作
+LOG_BOOT_SECONDS = 900             # 重開機後 15 分鐘內的 Stack 成員訊息併入重開機
+LOG_MACFLAP_CRIT = 100             # 兩個 port 都接交換器且 ≥ 100 次 → 嚴重
+LOG_AUTH_MIN = 10                  # 同一來源認證失敗 ≥ 10 次才列
+LOG_CPU_HIGH = 80                  # CPU ≥ 80% 時在判斷中提到
+LOG_INFRA_ROLES = {"switch", "router", "wlc", "firewall", "ap"}
+
+DOC_NX_FLAP = ("https://www.cisco.com/c/en/us/support/docs/switches/nexus-9000-series-switches/"
+               "221572-troubleshoot-link-flap-issue-on-nexus-90.html")
+DOC_MACFLAP = "https://www.cisco.com/c/en/us/support/docs/ip/syslog/221140-troubleshoot-mac-address-flap-notificati.html"
+DOC_MACLOOP = ("https://www.cisco.com/c/en/us/support/docs/lan-switching/spanning-tree-protocol-stp-8021d/"
+               "221722-troubleshoot-mac-flaps-loop-on-cisco-cat.html")
+DOC_EIGRP_DOWN = "https://www.cisco.com/c/ja_jp/support/docs/ip/ip-routing/eigrp-neighbor-down.html"
+DOC_OSPF_DOWN = "https://www.cisco.com/c/ja_jp/support/docs/ip/ip-routing/ospf-neighbor-down.html"
+DOC_POE = ("https://www.cisco.com/c/en/us/support/docs/switches/catalyst-9200-series-switches/"
+           "215636-troubleshooting-power-over-ethernet-poe.html")
+DOC_CLOCK = "https://www.cisco.com/E-Learning/bulk/public/tac/cim/cib/using_cisco_ios_software/cmdrefs/show_clock.htm"
+
+LC_FLAP, LC_ERRDIS, LC_MACFLAP = "介面反覆 Up/Down", "err-disable", "MAC flapping"
+LC_NATIVE, LC_DUPLEX, LC_ROUTE = "Native VLAN 不一致", "Duplex 不一致", "路由鄰居中斷"
+LC_HSRP, LC_STP, LC_OPTIC = "HSRP 閘道切換", "STP Root 變更 / Guard", "光模組告警"
+LC_ENV, LC_RESTART, LC_CPU = "電源 / 風扇 / 溫度", "重開機 / Stack / HA", "CPU / 記憶體"
+LC_POE, LC_AUTH, LC_OTHER = "PoE 供電異常", "登入 / SNMP 認證失敗", "其他事件"
+LOG_CAT_ORDER = [LC_ENV, LC_RESTART, LC_FLAP, LC_ERRDIS, LC_MACFLAP, LC_ROUTE, LC_HSRP, LC_STP, LC_NATIVE,
+                 LC_DUPLEX, LC_OPTIC, LC_POE, LC_CPU, LC_AUTH, LC_OTHER]
+EV_ADMIN, EV_CONFIG, EV_RECOVER, EV_LOGICAL = "_admin", "_config", "_recover", "_logical"   # 只當證據，不單獨列
+
+LOG_MSG_RE = re.compile(r"%([A-Z][A-Z0-9_]*)-([0-7])-([A-Z0-9_]+)\s*:\s?(.*)")
+LOG_TS_NX_RE = re.compile(r"\b(\d{4})\s+([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{1,2}):(\d{2}):(\d{2})")
+LOG_TS_IOS_RE = re.compile(r"([*.]?)\b([A-Z][a-z]{2})\s+(\d{1,2})\s+(?:(\d{4})\s+)?(\d{1,2}):(\d{2}):(\d{2})")
+LOG_BUFFER_RE = re.compile(r"Buffer logging:\s+level \w+,\s+(\d+) messages logged", re.I)
+LOG_MONTHS = {m: i for i, m in enumerate("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(), 1)}
+LOG_ENV_RE = re.compile(r"(?:^|[_\s])(?:PS|PWR|POWER|PEM|FAN|TEMP|THERM)", re.I)
+LOG_SEQ_RE = re.compile(r"^\d+:\s*")
+LOG_RE = {k: re.compile(v) for k, v in {                     # classify_log 用（先編譯，大量 Log 時較快）
+    "updown": r"Interface (\S+?), changed state to (\w+)",
+    "admin": r"Interface (\S+?), changed state to administratively down",
+    "ethport": r"Interface (\S+?) is (down|up)\b(?:[^(]*\(([^)]*)\))?",
+    "errdis": r"(\S+) error detected on (\S+?)[,\s]",
+    "macflap": r"Host (\S+) in vlan (\d+) is flapping between port (\S+) and port (\S+)",
+    "cdp": r"discovered on (\S+) \(([^)]*)\),? with (\S+) (\S+) \(([^)]*)\)",
+    "ospf": r"Nbr (\S+) on (\S+?),? (?:from \S+ to (\w+)(?:,\s*(.*))?|went (\w+))",
+    "eigrp": r"Neighbor (\S+) \((\S+?)\) is (\w+):?\s*(.*)",
+    "hsrp": r"(\S+) Grp (\d+) state (\w+) -> (\w+)",
+    "sff": r"^(\S+?):\s*(.+?)\s+(alarm|warning);\s*Operating value:\s*([-\d.]+)",
+    "login_src": r"\[Source:\s*([^\]\s]+)",
+    "login_user": r"\[user:\s*([^\]]*)\]",
+}.items()}
+
+ERRDIS_TEXT = {      # err-disable 原因 → (判斷, 建議)；原因名稱見 Cisco 69980
+    "bpduguard": ("port 收到 BPDU（使用者端接了交換器或形成迴圈），被 BPDU Guard 關閉",
+                  "移除使用者端的交換器 / 迴圈後 shutdown → no shutdown；不要關閉 BPDU Guard"),
+    "link-flap": ("短時間內反覆斷線（Cisco 預設 10 秒 5 次）", "檢查線材、光模組與對端網卡"),
+    "psecure-violation": ("違反 port security（MAC 數量超過或不是允許的 MAC）", "確認接入的設備；處理後 shutdown → no shutdown"),
+    "udld": ("UDLD 偵測到單向連線", "檢查光纖兩芯（Tx / Rx）是否接反或斷芯"),
+    "loopback": ("偵測到迴圈（keepalive 回到自己）", "檢查下游是否形成迴圈"),
+    "channel-misconfig": ("EtherChannel 兩端設定不一致", "比對兩端 channel-group mode 與成員設定"),
+    "storm-control": ("廣播 / 群播流量超過 storm-control 門檻", "找出產生大量廣播的設備或迴圈"),
+    "dhcp-rate-limit": ("DHCP 封包超過 DHCP snooping 速率限制", "找出大量送 DHCP 的設備，或調整速率限制"),
+    "arp-inspection": ("ARP 封包超過 Dynamic ARP Inspection 速率限制", "找出大量送 ARP 的設備，或調整速率限制"),
+    "security-violation": ("802.1X 安全違規", "確認接入設備與認證設定"),
+    "inline-power": ("PoE 供電錯誤", "檢查受電設備與線材"),
+}
+
+
+@dataclass
+class LogLine:
+    stamp: tuple                     # (年或 None, 月, 日, 時, 分, 秒)；只有開機時間的 Log 為 ()
+    sync: str                        # IOS 時間戳記前綴：* 時間不可信 / . NTP 未同步 / 空白 已同步
+    fac: str
+    sev: int
+    mn: str
+    msg: str
+    text: str                        # 原始一行（去掉 IOS 序號），顯示用
+    ts: Optional[datetime] = None
+    cat: str = ""
+    obj: str = ""
+    data: Dict = field(default_factory=dict)
+
+
+@dataclass
+class LogInfo:
+    """一份 Log 的 show logging 摘要與規則內的事件（analyze_file 時收集）。"""
+    supported: bool
+    events: List[LogLine] = field(default_factory=list)
+    total: int = 0                   # Log 行數（去重後）
+    logged: Optional[int] = None     # show logging 標頭「Buffer logging: … N messages logged」
+    first: Optional[datetime] = None
+    last: Optional[datetime] = None
+    sync: str = ""                   # * / . / 空白 / nx（NX-OS 不標示）/ uptime（只有開機時間）
+    uptime: str = ""
+    reload_reason: str = ""
+    error: str = ""                  # 解析失敗的原因（不影響其他功能）
+
+
+@dataclass
+class LogEventRow:
+    level: int
+    host: str
+    ip: str
+    cat: str
+    obj: str
+    count: int
+    first: str
+    last: str
+    evidence: List[str]
+    judgment: str
+    advice: str
+    sample: str
+    source: str
+
+
+@dataclass
+class LogDevice:
+    host: str
+    ip: str
+    dev_type: str
+    source: str
+    info: Optional[LogInfo]
+    rows: List[LogEventRow] = field(default_factory=list)
+    configs: int = 0
+    notes: List[str] = field(default_factory=list)
+
+
+@dataclass
+class LogEventResult:
+    rows: List[LogEventRow]
+    devices: List[LogDevice]
+
+    def counts(self) -> Dict[str, int]:
+        out = {"嚴重": 0, "警告": 0, "注意": 0}
+        for r in self.rows:
+            out[LEVEL_NAME[r.level]] += 1
+        return out
+
+
+# ── 解析 ─────────────────────────────────────────────────────────────────────
+
+def _log_stamp(prefix: str) -> Tuple[tuple, str]:
+    m = LOG_TS_NX_RE.search(prefix) if prefix[:4].isdigit() and prefix[4:5] == " " else None   # NX-OS：年份開頭
+    if m and m.group(2) in LOG_MONTHS:
+        return (int(m.group(1)), LOG_MONTHS[m.group(2)], *map(int, m.group(3, 4, 5, 6))), ""
+    m = LOG_TS_IOS_RE.search(prefix)
+    if m and m.group(2) in LOG_MONTHS:
+        year = int(m.group(4)) if m.group(4) else None
+        return (year, LOG_MONTHS[m.group(2)], *map(int, m.group(3, 5, 6, 7))), m.group(1)
+    return (), ""
+
+
+def parse_log_lines(text: str) -> List[LogLine]:
+    """Log 文字 → LogLine（舊 → 新）；同一行出現兩次只算一次（例：show logging 與 show tech 都有）。"""
+    out, seen = [], set()
+    for raw in text.splitlines():
+        if "%" not in raw:
+            continue
+        m = LOG_MSG_RE.search(raw)
+        if not m:
+            continue
+        line = LOG_SEQ_RE.sub("", (NXOS_VDC_TAG_RE.sub("", raw) if "%$" in raw else raw).strip())
+        if line in seen:
+            continue
+        seen.add(line)
+        stamp, sync = _log_stamp(raw[:m.start()])
+        out.append(LogLine(stamp, sync, m.group(1), int(m.group(2)), m.group(3), m.group(4).strip(), line))
+    return out
+
+
+def _assign_years(lines: List[LogLine], base_year: int):
+    """IOS 沒有年份：由新往舊，月份往回跳超過半年（1 月 → 12 月）就是前一年。"""
+    year, newer_month = base_year, None
+    for ln in reversed(lines):
+        if not ln.stamp:
+            continue
+        y, mon, day, hh, mm, ss = ln.stamp
+        if y:
+            year = y
+        elif newer_month is not None and mon - newer_month >= 6:
+            year -= 1
+        newer_month = mon
+        try:
+            ln.ts = datetime(y or year, mon, day, hh, mm, ss)
+        except ValueError:
+            ln.ts = None
+
+
+@lru_cache(maxsize=4096)
+def _log_ifname(name: str) -> str:
+    code, num = iface_key(name)
+    return f"{IFACE_SHORT[code]}{num}" if code in IFACE_SHORT and num else name.strip()
+
+
+@lru_cache(maxsize=4096)
+def _log_pair(a: str, b: str) -> Tuple[str, str]:
+    return tuple(sorted((_log_ifname(a), _log_ifname(b)), key=natural_key))
+
+
+@lru_cache(maxsize=4096)
+def _log_iface_ok(name: str) -> bool:
+    """實體 port 與 Port-channel 才算介面中斷（SVI / Loopback 只當證據）。"""
+    code = iface_key(name)[0]
+    return code in PHYSICAL_FAMILIES or code == "po"
+
+
+def classify_log(ln: LogLine) -> Optional[Tuple[str, str, Dict]]:
+    """一行 Log → (事件類型, 對象, 細節)；不在規則內回傳 None。規則與來源見 LOG_RULES。"""
+    f, mn, msg = ln.fac, ln.mn, ln.msg
+    if f in ("LINK", "LINEPROTO") and mn == "UPDOWN":
+        m = LOG_RE["updown"].search(msg)
+        if not m:
+            return None
+        down = m.group(2).lower() == "down"
+        if _log_iface_ok(m.group(1)):
+            return LC_FLAP, _log_ifname(m.group(1)), {"down": down, "proto": f == "LINEPROTO"}
+        return EV_LOGICAL, _log_ifname(m.group(1)), {"down": down}
+    if f == "LINK" and mn == "CHANGED":
+        m = LOG_RE["admin"].search(msg)
+        return (EV_ADMIN, _log_ifname(m.group(1)), {}) if m else None
+    if f == "ETHPORT" and mn.startswith("IF_"):
+        m = LOG_RE["ethport"].search(msg)
+        if not m or not _log_iface_ok(m.group(1)):
+            return None
+        name, why = _log_ifname(m.group(1)), m.group(3) or ""
+        if "administratively" in why.lower():
+            return EV_ADMIN, name, {}
+        if re.search(r"err\w*[\s-]?disabled", why, re.I):
+            return LC_ERRDIS, name, {"reason": rsearch(r"Reason:\s*([\w-]+)", why, default="") or "error-disabled"}
+        return LC_FLAP, name, {"down": m.group(2) == "down", "proto": False}
+    if f == "PM" and mn == "ERR_DISABLE":
+        m = LOG_RE["errdis"].search(msg)
+        return (LC_ERRDIS, _log_ifname(m.group(2)), {"reason": m.group(1)}) if m else None
+    if f == "PM" and mn == "ERR_RECOVER":
+        m = re.search(r"\bon (\S+?)\.?\s*$", msg)
+        return (EV_RECOVER, _log_ifname(m.group(1)), {}) if m else None
+    if f == "SW_MATM" and mn == "MACFLAP_NOTIF":
+        m = LOG_RE["macflap"].search(msg)
+        if m:
+            a, b = _log_pair(m.group(3), m.group(4))
+            return LC_MACFLAP, f"VLAN {m.group(2)}：{a} ↔ {b}", {"mac": m.group(1).lower(), "ports": (a, b)}
+        return None
+    if f == "CDP" and mn in ("NATIVE_VLAN_MISMATCH", "DUPLEX_MISMATCH"):
+        m = LOG_RE["cdp"].search(msg)
+        if m:
+            local, peer, pport = _log_ifname(m.group(1)), neighbor_name(m.group(3)), _log_ifname(m.group(4))
+            return (LC_NATIVE if mn.startswith("NATIVE") else LC_DUPLEX, f"{local} ↔ {peer} {pport}",
+                    {"local": local, "mine": m.group(2), "peer": peer, "pport": pport, "theirs": m.group(5)})
+        return None
+    if f in ("OSPF", "OSPFV3") and mn in ("ADJCHG", "ADJCHANGE"):
+        m = LOG_RE["ospf"].search(msg)
+        if m:
+            proto = "OSPFv3" if f.endswith("V3") else "OSPF"
+            return LC_ROUTE, f"{proto} {m.group(1)}", {
+                "proto": proto, "nbr": m.group(1), "iface": _log_ifname(m.group(2)),
+                "down": (m.group(3) or m.group(5) or "").upper() == "DOWN", "why": (m.group(4) or "").strip()}
+        return None
+    if (f == "DUAL" and mn == "NBRCHANGE") or (f == "EIGRP" and mn == "NBRCHANGE_DUAL"):
+        m = LOG_RE["eigrp"].search(msg)
+        if m:
+            return LC_ROUTE, f"EIGRP {m.group(1)}", {"proto": "EIGRP", "nbr": m.group(1), "iface": _log_ifname(m.group(2)),
+                                                     "down": m.group(3).lower() == "down", "why": m.group(4).strip()}
+        return None
+    if f == "BGP" and mn == "ADJCHANGE":
+        m = re.search(r"neighbor (\S+)(?:\s+vpn vrf \S+)?\s+(Up|Down)\b\W*(.*)", msg, re.I)
+        if m:
+            return LC_ROUTE, f"BGP {m.group(1)}", {"proto": "BGP", "nbr": m.group(1), "iface": "",
+                                                   "down": m.group(2).lower() == "down", "why": m.group(3).strip()}
+        return None
+    if f == "HSRP" and mn == "STATECHANGE":
+        m = LOG_RE["hsrp"].search(msg)
+        if m:
+            return LC_HSRP, f"{_log_ifname(m.group(1))} Grp {m.group(2)}", {"from": m.group(3), "to": m.group(4)}
+        return None
+    if f == "SPANTREE" and mn == "ROOTCHANGE":
+        m = re.search(r"Root Changed for vlan (\d+): New Root Port is ([^.]+)", msg, re.I)
+        return (LC_STP, "Root 變更", {"vlan": m.group(1), "port": m.group(2).strip()}) if m else None
+    if f == "SPANTREE" and mn in ("LOOPGUARD_BLOCK", "ROOTGUARD_BLOCK"):
+        m = re.search(r"port (\S+?) on (\S+?)\.?\s*$", msg)
+        kind = "Loop guard" if mn.startswith("LOOP") else "Root guard"
+        return (LC_STP, f"{kind} 阻擋 {_log_ifname(m.group(1))}", {"vlan": m.group(2)}) if m else None
+    if f == "SFF8472" and mn == "THRESHOLD_VIOLATION":
+        m = LOG_RE["sff"].search(msg)
+        if m:
+            port = _log_ifname(m.group(1))
+            return LC_OPTIC, f"{port} {m.group(2)}", {"port": port, "param": m.group(2), "kind": m.group(3),
+                                                      "value": float(m.group(4))}
+        return None
+    if (f.startswith("PLATFORM") or f in ("ENVMON", "IOSXE_PEM")) and LOG_ENV_RE.search(f"{mn} {msg}") \
+            and (ln.sev <= 4 or re.search(r"remov|fail|fault|absent|shut", msg, re.I)):
+        text = f"{mn} {msg}"
+        kind = "電源" if re.search(r"(?:^|[_\s])(?:PS|PWR|POWER|PEM)", text, re.I) else \
+            "風扇" if re.search(r"FAN", text, re.I) else "溫度"
+        member = rsearch(r"\bSwitch (\d+)", msg, default="")
+        return LC_ENV, kind + (f"（成員 {member}）" if member else ""), {"kind": kind, "member": member}
+    if f == "SYS" and mn in ("RESTART", "RELOAD"):
+        return LC_RESTART, "整台設備", {"kind": mn, "by": rsearch(r"requested by (\S+)", msg, default="")}
+    if f == "STACKMGR":
+        member = rsearch(r"\bSwitch (\d+)", msg, default="")
+        return LC_RESTART, f"Stack 成員 {member}" if member else "Stack", {"kind": "stack"}
+    if f == "REDUNDANCY":
+        return LC_RESTART, "HA", {"kind": "ha"}
+    if f == "SYS" and mn in ("CPUHOG", "MALLOCFAIL", "CPURISINGTHRESHOLD"):
+        name = {"CPUHOG": "CPU 長時間占用（CPUHOG）", "MALLOCFAIL": "記憶體配置失敗（MALLOCFAIL）",
+                "CPURISINGTHRESHOLD": "CPU 超過門檻"}[mn]
+        return LC_CPU, name, {}
+    if f == "ILPOWER" and re.search(r"DENY|DENIED|ERR|OVERDRAWN|FAULT", mn):
+        port = rsearch(r"Interface (\S+?):", msg, default="")
+        return LC_POE, _log_ifname(port) if port else mn, {"mn": mn}
+    if f == "SEC_LOGIN" and mn == "LOGIN_FAILED":
+        src, user = LOG_RE["login_src"].search(msg), LOG_RE["login_user"].search(msg)
+        src = src.group(1) if src else "?"
+        return LC_AUTH, f"登入失敗　來源 {src}", {"src": src, "user": user.group(1).strip() if user else ""}
+    if f == "SNMP" and mn == "AUTHFAIL":
+        src = rsearch(r"from host (\S+)", msg, default="?")
+        return LC_AUTH, f"SNMP 認證失敗　來源 {src}", {"src": src, "snmp": True}
+    if f == "DAEMON" and mn == "SYSTEM_MSG":
+        m = re.search(r"Authentication failure for (?:illegal )?user (\S+) from (\S+)", msg)
+        return (LC_AUTH, f"登入失敗　來源 {m.group(2)}", {"src": m.group(2), "user": m.group(1)}) if m else None
+    if (f == "SYS" and mn == "CONFIG_I") or (f == "VSHD" and mn == "VSHD_SYSLOG_CONFIG_I"):
+        return EV_CONFIG, "", {"by": rsearch(r"\bby (\S+)", msg, default="")}
+    return None
+
+
+def collect_log_info(parser: "BaseParser", dev_type: str) -> LogInfo:
+    """analyze_file 時呼叫：解析 show logging、推算年份，只保留規則內的事件。"""
+    if dev_type not in LOG_SUPPORTED:
+        return LogInfo(False)
+    texts = [t for t in (parser.cmd(c) for c in LOG_CMDS) if t]
+    text = "\n".join(texts) or parser.content
+    lines = parse_log_lines(text)
+    clock_year = rsearch(r"\b((?:19|20)\d{2})\b", parser.cmd("show clock") or "", default="")
+    years = [ln.stamp[0] for ln in lines if ln.stamp and ln.stamp[0]]
+    now = datetime.now()
+    base = int(clock_year) if clock_year else (max(years) if years else now.year)
+    _assign_years(lines, base)
+    stamped = [ln.ts for ln in lines if ln.ts]
+    if stamped and not clock_year and not years and max(stamped) > now + timedelta(days=2):
+        _assign_years(lines, base - 1)                 # 一月收的 Log 只有十二月的紀錄：屬於去年
+        stamped = [ln.ts for ln in lines if ln.ts]
+    info = LogInfo(True, total=len(lines))
+    for ln in lines:
+        hit = classify_log(ln)
+        if hit:
+            ln.cat, ln.obj, ln.data = hit
+            info.events.append(ln)
+    logged = LOG_BUFFER_RE.search(text)
+    info.logged = int(logged.group(1)) if logged else None
+    if stamped:
+        info.first, info.last = min(stamped), max(stamped)
+    if dev_type == "NX-OS":
+        info.sync = "nx" if stamped else ("uptime" if lines else "")
+    elif not stamped:
+        info.sync = "uptime" if lines else ""
+    else:
+        recent = [ln.sync for ln in lines if ln.stamp][-20:]
+        info.sync = "*" if "*" in recent else ("." if "." in recent else "")
+    ver = parser.cmd("show version") or parser.content
+    info.uptime = rsearch(r"uptime is ([^\n]+)", ver, default="")
+    info.reload_reason = (rsearch(r"Last reload reason:\s*([^\n]+)", ver, default="")
+                          or rsearch(r"Last reset[^\n]*\n\s*Reason:\s*([^\n]+)", ver, default=""))
+    return info
+
+
+# ── 交叉比對 ─────────────────────────────────────────────────────────────────
+
+def _near(ts: Optional[datetime], others: List[datetime], seconds: float) -> bool:
+    return ts is not None and any(abs((ts - t).total_seconds()) <= seconds for t in others)
+
+
+def _burst(lines: List[LogLine], count: int, window: float) -> bool:
+    ts = sorted(ln.ts for ln in lines if ln.ts)
+    return any((ts[i + count - 1] - ts[i]).total_seconds() <= window for i in range(len(ts) - count + 1))
+
+
+def _span_text(a: datetime, b: datetime) -> str:
+    hours = (b - a).total_seconds() / 3600
+    if hours < 1:
+        return f"{max(1, round(hours * 60))} 分鐘"
+    return f"{hours:.1f} 小時" if hours < 48 else f"{hours / 24:.1f} 天"
+
+
+def _fmt_time(ln: LogLine) -> str:
+    if ln.ts:
+        return f"{ln.ts:%m-%d %H:%M:%S}"
+    return ln.text.split("%", 1)[0].strip(" :")
+
+
+class _LogCtx:
+    """一台設備（同 Hostname 的 Log 合併，例：HA 兩份）的事件與交叉比對資料。"""
+
+    def __init__(self, host: str, ip: str, dev_type: str):
+        self.host, self.ip, self.dev_type = host, ip, dev_type
+        self.sources: List[str] = []
+        self.info: Optional[LogInfo] = None
+        self.events: List[LogLine] = []
+        self.mrows: List[Dict] = []
+        self.nbrs: Dict[Tuple[str, str], Tuple[str, str, str]] = {}
+        self.nbr_ip: Dict[str, Tuple[str, str]] = {}
+        self.hrows: Dict[Tuple[str, str], "IfaceRow"] = {}
+        self.flap_down: Dict[Tuple[str, str], List[datetime]] = {}
+        self.skipped_edge = 0
+
+    def add(self, r: "FileResult"):
+        self.sources.append(r.source)
+        if self.info is None or (r.logs.total > self.info.total):
+            self.info = r.logs
+        seen = {ln.text for ln in self.events}
+        self.events.extend(ln for ln in r.logs.events if ln.text not in seen)
+        if not self.mrows:
+            self.mrows = [x for x in (r.rows or []) if x.get("_device_type")]
+        for n in r.neighbors:
+            peer = (neighbor_role(n), neighbor_name(n.name) or n.ip or n.chassis, _port_label(n.port))
+            self.nbrs.setdefault(iface_key(n.local), peer)
+            if n.ip:
+                self.nbr_ip.setdefault(n.ip, (iface_key(n.local), peer[1]))
+
+    @property
+    def synced(self) -> bool:
+        return bool(self.info) and self.info.sync in ("", "nx")
+
+    def nbr(self, key) -> Optional[Tuple[str, str, str]]:
+        if key in self.nbrs:
+            return self.nbrs[key]
+        row = self.hrows.get(key)
+        if row is not None and row.nbr_host:
+            return "other", neighbor_name(row.nbr_host), _port_label(row.nbr_port)
+        return None
+
+    def cpu(self) -> Optional[float]:
+        for r in self.mrows:
+            v = rsearch(r"(\d+(?:\.\d+)?)\s*%", str(r.get("CPU Usage", "")), default="")
+            if v:
+                return float(v)
+        return None
+
+    def env_status(self, col: str, member: str) -> str:
+        values = [str(r.get(col, "")) for r in sorted(self.mrows, key=lambda x: x.get("_order", (0, 0)))]
+        if member.isdigit() and len(values) >= int(member) > 0 and len(values) > 1:
+            return values[int(member) - 1]
+        bad = [v for v in values if v and v not in ("正常", "N/A") and not v.startswith("正常")]
+        return bad[0] if bad else next((v for v in values if v), "")
+
+    def row(self, level, cat, obj, count, lines, evidence, judgment, advice) -> LogEventRow:
+        stamped = [ln for ln in lines if ln.ts]
+        first = min(stamped, key=lambda x: x.ts) if stamped else lines[0]
+        last = max(stamped, key=lambda x: x.ts) if stamped else lines[-1]
+        return LogEventRow(level, self.host, self.ip, cat, obj, count, _fmt_time(first), _fmt_time(last),
+                           evidence, judgment, advice, last.text, "、".join(self.sources))
+
+
+def _role_text(peer: Optional[Tuple[str, str, str]]) -> str:
+    if not peer:
+        return "沒有 CDP / LLDP 鄰居"
+    role = TOPO_ROLE_NAME.get(peer[0], "") if peer[0] != "other" else ""
+    return f"{peer[1]} {peer[2]}" + (f"（{role}）" if role else "")
+
+
+def _ev_flap(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> Optional[LogEventRow]:
+    key = iface_key(obj)
+    link = [ln for ln in lines if not ln.data["proto"]]
+    use = link if any(ln.data["down"] for ln in link) else lines        # 有 LINK 用 LINK，否則用 LINEPROTO
+    downs = [ln for ln in use if ln.data["down"]]
+    if not downs:
+        return None
+    n, row, peer = len(downs), c.hrows.get(key), c.nbr(key)
+    infra = (peer and peer[0] in LOG_INFRA_ROLES) or (row is not None and row.vlan == "trunk") or key[0] == "po"
+    if not infra and not _burst(downs, *LOG_EDGE_BURST):
+        c.skipped_edge += n
+        return None
+    human_ts = world["config"].get(c.host, []) + world["admin"].get((c.host, key), [])
+    human = all(ln.ts and any(0 <= (ln.ts - t).total_seconds() <= LOG_HUMAN_SECONDS for t in human_ts)
+                for ln in downs)
+    bad = [x for x in (row.findings if row else []) if "err-disabled" not in x.title]
+    ev = [f"對端：{_role_text(peer)}"] if peer else []
+    if row is not None and row.status and row.status != "connected":
+        ev.append(f"目前狀態：{row.status}")
+    if bad:
+        ev.append("介面健康：" + "；".join(x.title for x in bad))
+    matched, peer_downs, peer_bad = 0, None, []
+    if peer:
+        pctx = next((world["ctx"][k] for k in _host_keys(peer[1]) if k in world["ctx"]), None)
+        prow = pctx.hrows.get(iface_key(peer[2])) if pctx and pctx is not c else None
+        peer_bad = [x for x in (prow.findings if prow else []) if "err-disabled" not in x.title]
+        if peer_bad:
+            ev.append("對端介面健康：" + "；".join(x.title for x in peer_bad))
+        if pctx and pctx is not c and pctx.info and pctx.info.supported:
+            peer_downs = pctx.flap_down.get(iface_key(peer[2]), [])
+            matched = sum(1 for ln in downs if _near(ln.ts, peer_downs, LOG_PEER_SECONDS))
+            if peer_downs:
+                ev.append(f"對端 {pctx.host} {peer[2]} 同時段 down {len(peer_downs)} 次，{matched} 次時間差 ≤ "
+                          f"{LOG_PEER_SECONDS} 秒" + ("" if c.synced and pctx.synced else "（設備時間未同步，只作參考）"))
+            else:
+                ev.append(f"對端 {pctx.host} {peer[2]} 的 Log 沒有中斷紀錄")
+        elif pctx is None:
+            ev.append(f"對端 {peer[1]} 的 Log 未放入，無法比對")
+    if human:
+        ev.append("每次中斷前 5 分鐘內都有設定變更或 shutdown")
+    health_bad = any(x.level >= LV_WARN for x in bad + peer_bad)          # 同一條線：任一端有錯誤都算
+    level = LV_WARN if n >= LOG_FLAP_WARN else LV_NOTE
+    phys = "清潔或更換跳線與光模組、檢查配線；處理後 clear counters，下次維護比對是否還在增加"
+    if human:
+        level, judge, adv = LV_NOTE, "人為操作：設定變更或 shutdown 後重新啟用介面", "確認為維護作業即可"
+    elif n >= LOG_FLAP_WARN and health_bad:
+        level, judge, adv = LV_CRIT, "實體層問題：" + ("兩端同時中斷，" if matched else "") + "並有錯誤計數 / 光功率異常", phys
+    elif health_bad:
+        judge, adv = "實體層問題可能性高：介面同時有錯誤計數 / 光功率異常", phys
+    elif matched:
+        judge, adv = "兩端同時中斷：線路、光纖或中間設備問題，或對端重開機", "檢查兩端之間的線路、跳線與配線架；對照對端同時間的 Log"
+    elif peer_downs == []:
+        judge, adv = "只有本端記錄到中斷", "檢查本端光模組 / 網卡與線材；對端 Log 若已被覆蓋則無法比對"
+    else:
+        judge = "介面反覆中斷" if n > 1 else "介面曾中斷"
+        adv = "依 Cisco 218397 檢查線材、光模組、對端設備與速度 / 雙工設定"
+    return c.row(level, LC_FLAP, obj, n, downs, ev, judge, adv)
+
+
+def _ev_errdis(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> LogEventRow:
+    key, reasons = iface_key(obj), list(dict.fromkeys(ln.data["reason"] for ln in lines))
+    row, peer = c.hrows.get(key), c.nbr(key)
+    now = row is not None and row.status == "err-disabled"
+    ev = [f"目前狀態：{row.status}（介面健康檢查）" if row is not None else "目前狀態：Log 沒有介面狀態"]
+    recover = len(world["recover"].get((c.host, key), []))
+    if recover:
+        ev.append(f"errdisable recovery 自動恢復 {recover} 次")
+    ev.append(f"對端：{_role_text(peer)}")
+    judge, adv = ERRDIS_TEXT.get(reasons[-1].lower(), (f"因 {reasons[-1]} 被 err-disable",
+                                                       "依原因排除後 shutdown → no shutdown；可設定 errdisable recovery"))
+    return c.row(LV_CRIT if now else LV_NOTE, LC_ERRDIS, f"{obj}（{'、'.join(reasons)}）", len(lines), lines, ev,
+                 judge + ("，目前仍關閉" if now else "，目前已恢復"), adv)
+
+
+def _ev_macflap(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> LogEventRow:
+    a, b = lines[0].data["ports"]
+    pa, pb = c.nbr(iface_key(a)), c.nbr(iface_key(b))
+    roles = {p[0] if p else "" for p in (pa, pb)}
+    macs = {ln.data["mac"] for ln in lines}
+    ev = [f"{a} 接 {_role_text(pa)}", f"{b} 接 {_role_text(pb)}", f"{len(macs)} 個 MAC"]
+    n = len(lines)
+    if "ap" in roles:
+        level, judge, adv = (LV_NOTE, "無線用戶端在 AP 之間漫遊，一般不影響網路（Cisco 221140）",
+                             "不需處理；次數異常多時確認 AP 沒有把兩個 port 橋接")
+    elif roles == {"switch"}:
+        level = LV_CRIT if n >= LOG_MACFLAP_CRIT else LV_WARN
+        judge = "疑似 L2 迴圈：兩個 port 都接交換器"
+        adv = "依 Cisco 221722 檢查 STP 狀態與實體接線（下游交換器之間是否被串接）；access port 開 BPDU Guard"
+    else:
+        level, judge, adv = (LV_WARN, "同一個 MAC 在兩個 port 之間移動",
+                             "依 Cisco 221140 確認是否為迴圈、LACP 未成功或兩張網卡橋接")
+    return c.row(level, LC_MACFLAP, obj, n, lines, ev, judge, adv)
+
+
+def _ev_cdp(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> LogEventRow:
+    d, cat = lines[-1].data, lines[-1].cat
+    ev = [f"本端 {d['local']}：{d['mine']}；對端 {d['peer']} {d['pport']}：{d['theirs']}"]
+    notes = world["topo_notes"]().get((c.host.lower(), _port_key(d["local"])), [])
+    if any(("Native VLAN" if cat == LC_NATIVE else "Duplex") in x for x in notes):
+        ev.append("拓樸解析同樣判定（兩端 CDP 宣告不同）")
+    pctx = next((world["ctx"][k] for k in _host_keys(d["peer"]) if k in world["ctx"]), None)
+    if pctx and any(x.cat == cat and _host_keys(x.data["peer"])[-1:] == _host_keys(c.host)[-1:] for x in pctx.events):
+        ev.append(f"對端 {pctx.host} 的 Log 也有同樣訊息")
+    if cat == LC_NATIVE:
+        judge, adv = "兩端 trunk 的 native VLAN 設定不同", "統一兩端 switchport trunk native vlan"
+    else:
+        judge, adv = "兩端雙工設定不同", "兩端都設 auto，或都固定相同的速度 / 雙工"
+    return c.row(LV_WARN, cat, obj, len(lines), lines, ev, judge, adv)
+
+
+def _ev_route(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> Optional[LogEventRow]:
+    downs = [ln for ln in lines if ln.data["down"]]
+    if not downs:
+        return None
+    d = downs[-1].data
+    reasons = Counter(ln.data["why"] for ln in downs if ln.data["why"])
+    port_key, peer_name = c.nbr_ip.get(d["nbr"], (None, ""))
+    if port_key is None and d["iface"] and _log_iface_ok(d["iface"]):
+        port_key = iface_key(d["iface"])
+    ev = ["原因：" + "、".join(f"{k} ×{v}" if v > 1 else k for k, v in reasons.most_common(3))] if reasons else []
+    linked = 0
+    if port_key:
+        pdowns = c.flap_down.get(port_key, [])
+        linked = sum(1 for ln in downs if _near(ln.ts, pdowns, LOG_NEAR_SECONDS))
+        pname = f"{IFACE_SHORT.get(port_key[0], port_key[0])}{port_key[1]}"
+        ev.append(f"同時間 {pname} {'有' if linked else '沒有'} down 紀錄" + (f"（{linked} 次）" if linked else ""))
+    svi = world["logical"].get((c.host, d["iface"].lower()), [])
+    svi_near = sum(1 for ln in downs if _near(ln.ts, svi, LOG_NEAR_SECONDS))
+    if svi_near:
+        ev.append(f"同時間 {d['iface']} line protocol down {svi_near} 次")
+    cpu = c.cpu()
+    why = " ".join(reasons).lower()
+    high = cpu is not None and cpu >= LOG_CPU_HIGH
+    by_iface = bool(linked or svi_near or re.search(r"interface down|detached", why))
+    if cpu is not None and not by_iface:
+        ev.append(f"CPU {cpu:g}%（維護報表）")
+    if by_iface:
+        judge, adv = "介面中斷造成鄰居中斷", "先處理同時間的介面中斷（見同一台的「介面反覆 Up/Down」）"
+    elif re.search(r"hold|dead timer", why):
+        judge = "不是介面中斷造成：Hello / Hold time 逾時" + ("，CPU 偏高" if high else "")
+        adv = "檢查 CPU、介面 input / output drops 與兩端之間的封包遺失（Cisco EIGRP / OSPF Neighbor Down 文件）"
+    elif re.search(r"peer restart|goodbye|termination", why):
+        judge, adv = "對端重啟或對端設定變更", "確認對端同時間是否有設定變更或重開機"
+    elif "retry limit" in why:
+        judge, adv = "對端沒有回應可靠封包（retry limit exceeded）", "檢查兩端之間的單向通訊、MTU 與封包遺失"
+    else:
+        judge, adv = "路由鄰居中斷", "對照對端同時間的 Log 與介面狀態"
+    label = f"{d['proto']} {d['nbr']}" + (f"（{d['iface']}）" if d["iface"] else "") + (
+        f"\n{peer_name}" if peer_name else "")
+    return c.row(LV_WARN, LC_ROUTE, label, len(downs), downs, ev, judge, adv)
+
+
+def _ev_hsrp(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> Optional[LogEventRow]:
+    lost = [ln for ln in lines if ln.data["from"].lower() == "active"]
+    gained = [ln for ln in lines if ln.data["to"].lower() == "active"]
+    if not lost and not gained:
+        return None
+    changes = sorted(lost + gained, key=lambda x: x.ts or datetime.min)
+    downs = [t for k, v in c.flap_down.items() for t in v]
+    near = sum(1 for ln in changes if _near(ln.ts, downs, LOG_NEAR_SECONDS))
+    routes = [x for x in c.events if x.cat == LC_ROUTE and x.data["down"] and x.ts]
+    route_near = list(dict.fromkeys(f"{x.data['proto']} {x.data['nbr']}" for x in routes
+                                    if _near(x.ts, [y.ts for y in changes if y.ts], LOG_NEAR_SECONDS)))
+    ev = [f"成為 Active {len(gained)} 次、失去 Active {len(lost)} 次"]
+    if near:
+        ev.append(f"{near} 次切換的前後 1 分鐘內有介面中斷")
+    if route_near:
+        ev.append("同時間路由鄰居中斷：" + "、".join(route_near[:3]))
+    if near:
+        judge = "介面中斷造成閘道切換"
+    elif route_near:
+        judge = "與路由鄰居中斷同時發生：兩台之間的 Hello 遺失（查 CPU 與兩台之間的連線）"
+    else:
+        judge = "閘道曾切換：另一台 HSRP 路由器重開、priority 變化或 Hello 遺失"
+    return c.row(LV_WARN if lost else LV_NOTE, LC_HSRP, obj, len(changes), changes, ev, judge,
+                 "確認 HSRP priority / preempt / track 設定，與兩台之間的連線")
+
+
+def _ev_stp(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> LogEventRow:
+    vlans = sorted({ln.data["vlan"] for ln in lines}, key=natural_key)
+    ev = [f"VLAN {', '.join(vlans[:10])}" + (f" 等 {len(vlans)} 個" if len(vlans) > 10 else "")]
+    if obj == "Root 變更":
+        ports = list(dict.fromkeys(ln.data["port"] for ln in lines))
+        ev.append("新的 Root Port：" + "、".join(ports[:3]))
+        judge = "STP Root 變更：拓撲重新收斂，期間可能短暫中斷"
+        adv = "確認 Root Bridge 優先權設定（核心交換器應固定為 Root），並查同時間的介面中斷"
+    else:
+        judge = f"{obj.split(' 阻擋')[0]} 阻擋 port"
+        adv = "Loop guard：檢查單向連線（UDLD）；Root guard：下游送出更優先的 BPDU，檢查下游交換器設定"
+    downs = [t for v in c.flap_down.values() for t in v]
+    near = sum(1 for ln in lines if _near(ln.ts, downs, LOG_NEAR_SECONDS))
+    if near:
+        ev.append(f"{near} 次變更的前後 1 分鐘內有介面中斷")
+    return c.row(LV_WARN, LC_STP, obj, len(lines), lines, ev, judge, adv)
+
+
+def _ev_optic(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> LogEventRow:
+    d = lines[-1].data
+    row = c.hrows.get(iface_key(d["port"]))
+    vals = [ln.data["value"] for ln in lines]
+    kinds = {ln.data["kind"] for ln in lines}
+    rng = f"{min(vals):g}" if min(vals) == max(vals) else f"{min(vals):g} ～ {max(vals):g}"
+    ev = [f"Log 讀值 {rng}（{'alarm' if 'alarm' in kinds else 'warning'}）"]
+    param = "rx" if d["param"].lower().startswith("rx") else ("tx" if d["param"].lower().startswith("tx") else "")
+    dom_f = [x for x in (row.findings if row else []) if x.title.startswith("光模組")]
+    if row is not None:
+        ev.append(f"目前狀態：{row.status}" + (f"，{DOM_LABEL[param][0]} {row.dom_value(param):.2f} dBm"
+                                               if param and row.dom_value(param) is not None else ""))
+    if dom_f:
+        level, judge, adv = max(x.level for x in dom_f), "目前仍超出門檻（光模組檢查）", dom_f[0].advice
+    elif row is not None and row.status != "connected" and min(vals) <= -30:
+        level, judge, adv = (LV_NOTE, "未連線的 port 沒有收到光（讀值 ≤ -30 dBm）",
+                             "未使用的 port 可 shutdown，避免持續告警")
+    else:
+        level, judge, adv = LV_NOTE, "曾超出門檻，目前已恢復", "下次維護再比對；若再出現就清潔接頭、檢查光纖"
+    return c.row(level, LC_OPTIC, obj, len(lines), lines, ev, judge, adv)
+
+
+def _ev_env(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> LogEventRow:
+    d = lines[-1].data
+    col = {"電源": "Power Status", "風扇": "Fan Status"}.get(d["kind"], "")
+    status = c.env_status(col, d["member"]) if col else ""
+    ev = [f"目前{d['kind']}狀態：{status}（維護報表 {col}）"] if status else []
+    fix = {"電源": "檢查電源線與 PDU；仍異常時更換電源模組", "風扇": "檢查風扇模組與機櫃散熱；仍異常時更換",
+           "溫度": "檢查機房溫度與通風"}[d["kind"]]
+    if status and status != "N/A" and not status.startswith("正常"):
+        level, judge, adv = LV_CRIT, f"{d['kind']}目前仍異常", fix
+    elif status.startswith("正常"):
+        level, judge, adv = LV_NOTE, f"{d['kind']}曾告警，目前正常", "確認當時是否有斷電或維護作業"
+    else:
+        level, judge, adv = LV_WARN, f"{d['kind']}告警（Log 沒有目前狀態可比對）", fix
+    return c.row(level, LC_ENV, obj, len(lines), lines, ev, judge, adv)
+
+
+def _ev_restart(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> Optional[LogEventRow]:
+    info = c.info
+    base = ([f"uptime：{info.uptime}"] if info and info.uptime else []) + \
+        ([f"Last reload reason：{info.reload_reason}"] if info and info.reload_reason else [])
+    if obj == "整台設備":
+        restarts = [ln for ln in lines if ln.data["kind"] == "RESTART"]
+        reloads = [ln for ln in lines if ln.data["kind"] == "RELOAD"]
+        folded = world["folded"].get(c.host, 0)
+        ev = base + ([f"重開前有 reload 指令（by {reloads[-1].data['by']}）"] if reloads and reloads[-1].data["by"]
+                     else ["重開前有 reload 指令"] if reloads else []) + \
+            ([f"開機時的 Stack 成員訊息 {folded} 筆已併入"] if folded else [])
+        if reloads:
+            return c.row(LV_NOTE, LC_RESTART, obj, max(len(restarts), 1), lines, ev, "人為重開機（reload 指令）",
+                         "確認是否為計畫性維護")
+        return c.row(LV_WARN, LC_RESTART, obj, len(restarts), lines, ev, "設備曾重開機",
+                     "確認 reload reason（斷電 / crash）；必要時收集 show logging onboard、crashinfo")
+    mns = list(dict.fromkeys(ln.mn for ln in lines))
+    ev = base + ["訊息：" + "、".join(mns[:4])]
+    if obj == "HA":
+        return c.row(LV_WARN, LC_RESTART, obj, len(lines), lines, ev, "HA 狀態變化 / 切換",
+                     "以 show redundancy switchover history 確認切換原因")
+    return c.row(LV_WARN, LC_RESTART, obj, len(lines), lines, ev, "Stack 成員異動（加入 / 移除 / stack port 變化）",
+                 "確認電源與 stack cable；以 show switch、show logging onboard 查原因")
+
+
+def _ev_cpu(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> LogEventRow:
+    cpu = c.cpu()
+    mem = next((str(r.get("Memory Usage")) for r in c.mrows if r.get("Memory Usage") not in (None, "", MARK)), "")
+    ev = ([f"CPU {cpu:g}%（維護報表）"] if cpu is not None else []) + ([f"Memory：{mem}"] if mem else [])
+    return c.row(LV_WARN, LC_CPU, obj, len(lines), lines, ev, obj.split("（")[0],
+                 "以 show processes cpu sorted / show processes memory sorted 找出占用的程序")
+
+
+def _ev_poe(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> LogEventRow:
+    peer = c.nbr(iface_key(obj))
+    ev = [f"接 {_role_text(peer)}"] if peer else []
+    ev.append("訊息：" + "、".join(dict.fromkeys(ln.mn for ln in lines)))
+    return c.row(LV_WARN, LC_POE, obj, len(lines), lines, ev, "PoE 供電被拒或供電錯誤",
+                 "以 show power inline 檢查剩餘功率與該 port 的等級；必要時調整供電或分散設備（Cisco 215636）")
+
+
+def _ev_auth(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> Optional[LogEventRow]:
+    if len(lines) < LOG_AUTH_MIN:
+        return None
+    stamped = sorted(ln.ts for ln in lines if ln.ts)
+    ev = [f"{len(lines)} 次" + (f"，{_span_text(stamped[0], stamped[-1])}內" if len(stamped) > 1 else "")]
+    users = [u for u in dict.fromkeys(ln.data.get("user", "") for ln in lines) if u]
+    if users:
+        ev.append("帳號：" + "、".join(users[:3]) + (f" 等 {len(users)} 個" if len(users) > 3 else ""))
+    if lines[0].data.get("snmp"):
+        judge = "SNMP community / 帳號不符：多為監控系統設定錯誤"
+        adv = "確認監控系統使用的 community / SNMPv3 帳號與設備設定一致；限制 SNMP 來源"
+    else:
+        judge, adv = "多次登入失敗：密碼錯誤或暴力嘗試", "確認來源；限制管理存取（ACL、login block-for）"
+    return c.row(LV_NOTE, LC_AUTH, obj, len(lines), lines, ev, judge, adv)
+
+
+LOG_HANDLERS = {LC_FLAP: _ev_flap, LC_ERRDIS: _ev_errdis, LC_MACFLAP: _ev_macflap, LC_NATIVE: _ev_cdp,
+                LC_DUPLEX: _ev_cdp, LC_ROUTE: _ev_route, LC_HSRP: _ev_hsrp, LC_STP: _ev_stp, LC_OPTIC: _ev_optic,
+                LC_ENV: _ev_env, LC_RESTART: _ev_restart, LC_CPU: _ev_cpu, LC_POE: _ev_poe, LC_AUTH: _ev_auth}
+
+
+def _log_sort_key(r: LogEventRow):
+    return -r.level, LOG_CAT_ORDER.index(r.cat), natural_key(r.obj)
+
+
+def _cap_rows(rows: List[LogEventRow]) -> List[LogEventRow]:
+    """每台最多 LOG_MAX_ROWS 列：其餘併成一列「其他事件」。"""
+    if len(rows) <= LOG_MAX_ROWS:
+        return rows
+    keep, rest = rows[:LOG_MAX_ROWS - 1], rows[LOG_MAX_ROWS - 1:]
+    r0 = rest[0]
+    other = LogEventRow(max(r.level for r in rest), r0.host, r0.ip, LC_OTHER, f"另外 {len(rest)} 項",
+                        sum(r.count for r in rest), "", "",
+                        [f"{r.cat} {r.obj.splitlines()[0]} ×{r.count}" for r in rest[:8]] +
+                        ([f"…等 {len(rest)} 項"] if len(rest) > 8 else []),
+                        "每台最多列 20 項，其餘併在這一列", "依序處理上面的項目後，下次維護再比對", "", r0.source)
+    return keep + [other]
+
+
+def build_log_events(results: List["FileResult"], devices: List["HealthDevice"]) -> LogEventResult:
+    """各檔結果 + 介面健康檢查結果 → Log 事件（build_health 時呼叫）。"""
+    ctxs: Dict[str, _LogCtx] = {}
+    for r in results:
+        if r.error or r.logs is None or (r.health is None and r.topo is None):
+            continue
+        host = r.health.host if r.health else r.topo.host
+        ip = (r.health.ip if r.health else "") or (r.topo.oob_ip if r.topo else "")
+        c = ctxs.setdefault(host, _LogCtx(host, ip, r.dev_type))
+        c.add(r)
+    for d in devices:
+        if d.host in ctxs:
+            ctxs[d.host].hrows = {iface_key(x.name): x for x in d.rows}
+    world: Dict = {"ctx": {}, "config": {}, "admin": {}, "recover": {}, "logical": {}, "folded": {}}
+    for c in ctxs.values():
+        for k in _host_keys(c.host):
+            world["ctx"].setdefault(k, c)
+        for ln in c.events:
+            if ln.cat == LC_FLAP and ln.data["down"] and ln.ts and not ln.data["proto"]:
+                c.flap_down.setdefault(iface_key(ln.obj), []).append(ln.ts)
+            elif ln.cat == EV_CONFIG and ln.ts:
+                world["config"].setdefault(c.host, []).append(ln.ts)
+            elif ln.cat == EV_ADMIN and ln.ts:
+                world["admin"].setdefault((c.host, iface_key(ln.obj)), []).append(ln.ts)
+            elif ln.cat == EV_RECOVER:
+                world["recover"].setdefault((c.host, iface_key(ln.obj)), []).append(ln.ts)
+            elif ln.cat == EV_LOGICAL and ln.data["down"] and ln.ts:
+                world["logical"].setdefault((c.host, ln.obj.lower()), []).append(ln.ts)
+        if not any(c.flap_down.values()):                   # 只有 LINEPROTO（沒有 LINK 訊息）的平台
+            for ln in c.events:
+                if ln.cat == LC_FLAP and ln.data["down"] and ln.ts:
+                    c.flap_down.setdefault(iface_key(ln.obj), []).append(ln.ts)
+
+    topo_cache: Dict = {}
+
+    def topo_notes() -> Dict:
+        if "map" not in topo_cache:
+            topo = build_topology(results)
+            labels = {n["id"]: n["label"].lower() for n in topo["nodes"]}
+            notes: Dict = {}
+            for link in topo["links"]:
+                for p in link["ports"]:
+                    notes.setdefault((labels[link["a"]], _port_key(p["a"])), []).extend(p["notes"])
+                    notes.setdefault((labels[link["b"]], _port_key(p["b"])), []).extend(p["notes"])
+            topo_cache["map"] = notes
+        return topo_cache["map"]
+
+    world["topo_notes"] = topo_notes
+    all_rows: List[LogEventRow] = []
+    out_devices: List[LogDevice] = []
+    order = {d.host: i for i, d in enumerate(devices)}
+    for c in sorted(ctxs.values(), key=lambda x: (order.get(x.host, len(order)), x.host)):
+        dev = LogDevice(c.host, c.ip, c.dev_type, "、".join(c.sources), c.info)
+        if c.info and c.info.supported:
+            boots = [ln.ts for ln in c.events if ln.cat == LC_RESTART and ln.data["kind"] == "RESTART" and ln.ts]
+            groups: Dict[Tuple[str, str], List[LogLine]] = {}
+            folded = 0
+            for ln in c.events:
+                if ln.cat not in LOG_HANDLERS:
+                    continue
+                if ln.cat == LC_RESTART and ln.data["kind"] == "stack" and ln.ts and \
+                        any(0 <= (ln.ts - t).total_seconds() <= LOG_BOOT_SECONDS for t in boots):
+                    folded += 1
+                    continue
+                groups.setdefault((ln.cat, ln.obj), []).append(ln)
+            world["folded"][c.host] = folded
+            rows = [r for (cat, obj), lines in groups.items()
+                    for r in [LOG_HANDLERS[cat](c, obj, lines, world)] if r is not None]
+            dev.rows = _cap_rows(sorted(rows, key=_log_sort_key))
+            configs = [ln for ln in c.events if ln.cat == EV_CONFIG]
+            dev.configs = len(configs)
+            info = c.info
+            if not info.total:
+                dev.notes.append("沒有 show logging 內容（收集指令見「平台與指令」）")
+            if info.logged and info.logged > info.total:
+                span = f"（涵蓋 {_span_text(info.first, info.last)}）" if info.first and info.last else ""
+                dev.notes.append(f"緩衝區已覆蓋：共記錄 {info.logged:,} 筆，只剩最近 {info.total:,} 筆{span}；"
+                                 "建議加大 logging buffered 或送 Syslog Server")
+            if info.sync == "*":
+                dev.notes.append("設備時間不可信（時間戳記前有 *）：建議設定 NTP；跨設備的「同時發生」只作參考")
+            elif info.sync == ".":
+                dev.notes.append("NTP 未同步（時間戳記前有 .）：跨設備的「同時發生」只作參考")
+            elif info.sync == "uptime":
+                dev.notes.append("Log 只有開機時間、沒有日期，無法比對時間：建議 service timestamps log datetime msec")
+            if configs and configs[-1].data["by"]:
+                dev.notes.append(f"最近一次設定變更：{_fmt_time(configs[-1])} by {configs[-1].data['by']}")
+            if c.skipped_edge:
+                dev.notes.append(f"一般 port 上下線 {c.skipped_edge} 次未列入（多為終端開關機）")
+        elif c.info and c.info.error:
+            dev.notes.append(f"Log 事件解析失敗：{c.info.error}")
+        else:
+            dev.notes.append("此平台第一版先不解析 Log 事件")
+        all_rows.extend(dev.rows)
+        out_devices.append(dev)
+    all_rows.sort(key=lambda r: (_log_sort_key(r)[0], order.get(r.host, len(order)), r.host, *_log_sort_key(r)[1:]))
+    return LogEventResult(all_rows, out_devices)
+
+
+# ── 報表 ─────────────────────────────────────────────────────────────────────
+
+LOG_EVENT_COLS = ["等級", "Hostname", "OOB IP", "事件類型", "對象", "次數", "第一次", "最後一次", "交叉比對", "判斷",
+                  "建議", "最近一筆 Log", "Source File"]
+LOG_STAT_COLS = ["Hostname", "OOB IP", "類型", "Log 時間範圍", "時間同步", "Log 筆數", "嚴重", "警告", "注意", "設定變更",
+                 "主要事件", "說明", "Source File"]
+LOG_RULE_COLS = ["事件類型", "比對的訊息", "等級（工具預設值）", "交叉比對", "判斷方式", "官方文件"]
+LOG_SYNC_TEXT = {"": "已同步", "*": "未同步（時間戳記前有 *）", ".": "NTP 未同步（時間戳記前有 .）",
+                 "nx": "—（NX-OS 不標示）", "uptime": "—（只有開機時間）"}
+LOG_RULES = [
+    (LC_FLAP, "%LINK-*-UPDOWN、%LINEPROTO-*-UPDOWN（IOS）、%ETHPORT-*-IF_DOWN_* / IF_UP（NX-OS）",
+     "1～4 次 → 注意；≥ 5 次 → 警告（Cisco link-flap 預設 10 秒 5 次會 err-disable）；≥ 5 次且介面健康有警告以上 → 嚴重；"
+     "中斷前 5 分鐘內有設定變更 / shutdown → 注意（人為操作）。一般 port（沒有交換器 / AP 等鄰居、不是 trunk）"
+     "只在 10 分鐘內 down ≥ 3 次才列",
+     "介面健康（CRC、errors、光功率、目前狀態）、CDP / LLDP 對端同時間是否也 down（≤ 3 秒）、"
+     "%SYS-5-CONFIG_I、%LINK-5-CHANGED administratively down",
+     "兩端同時中斷 + 錯誤計數 → 實體層；只有本端 → 本端模組 / 線材；設定變更後 → 人為操作", DOC_FLAP),
+    (LC_ERRDIS, "%PM-*-ERR_DISABLE、%PM-*-ERR_RECOVER（IOS）、%ETHPORT-*-IF_DOWN_*（Error disabled，NX-OS）",
+     "目前仍 err-disabled → 嚴重；已恢復 → 注意（與介面健康檢查一致）", "介面健康檢查的目前狀態、對端鄰居",
+     "依原因（bpduguard、link-flap、psecure-violation、udld…）給建議", DOC_ERRDISABLE),
+    (LC_MACFLAP, "%SW_MATM-*-MACFLAP_NOTIF", "任一 port 接 AP → 注意（無線漫遊）；兩個 port 都接交換器 → 警告，"
+     "≥ 100 次 → 嚴重；其他 → 警告", "拓樸：兩個 port 各接什麼設備", "區分無線漫遊、迴圈、LACP 未成功", DOC_MACLOOP),
+    (f"{LC_NATIVE} / {LC_DUPLEX}", "%CDP-*-NATIVE_VLAN_MISMATCH、%CDP-*-DUPLEX_MISMATCH", "警告",
+     "拓樸解析的兩端 CDP 宣告、對端 Log 是否也有", "與拓樸圖的橘色連線一致", DOC_CDP),
+    (LC_ROUTE, "%OSPF-*-ADJCHG、%DUAL-*-NBRCHANGE、%BGP-*-ADJCHANGE（IOS）、%OSPF-*-ADJCHANGE、"
+     "%EIGRP-*-NBRCHANGE_DUAL（NX-OS）", "鄰居 down ≥ 1 次 → 警告",
+     "CDP 鄰居 IP = 路由鄰居時對到實體 port，比對前後 60 秒內是否有介面 down；SVI line protocol；CPU 使用率",
+     "有介面 down → 介面中斷造成；holding time / dead timer → Hello 逾時（查 CPU、封包遺失）；"
+     "peer restarted / goodbye → 對端重啟或設定變更", DOC_EIGRP_DOWN),
+    (LC_HSRP, "%HSRP-*-STATECHANGE", "失去 Active → 警告；只有成為 Active → 注意；只有 Speak / Standby 之間 → 不列",
+     "切換前後 60 秒內是否有介面中斷", "有介面中斷 → 介面造成；沒有 → 另一台重開 / priority / Hello 遺失", ""),
+    (LC_STP, "%SPANTREE-*-ROOTCHANGE、%SPANTREE-*-LOOPGUARD_BLOCK、%SPANTREE-*-ROOTGUARD_BLOCK", "警告",
+     "變更前後 60 秒內是否有介面中斷", "Root 變更代表拓撲重新收斂", ""),
+    (LC_OPTIC, "%SFF8472-*-THRESHOLD_VIOLATION", "目前仍超出門檻 → 依光模組檢查等級；未連線且讀值 ≤ -30 dBm → 注意；"
+     "已恢復 → 注意", "光模組檢查的目前讀值與狀態", "區分「仍異常」「曾經異常」「未接線」", DOC_DOM),
+    (LC_ENV, "%PLATFORM*-*、%ENVMON-*、%IOSXE_PEM-*（電源 / 風扇 / 溫度，嚴重度 0～4 或 removed / fail）",
+     "目前仍異常 → 嚴重；目前正常 → 注意；無法比對 → 警告", "維護報表 Power Status / Fan Status", "", ""),
+    (LC_RESTART, "%SYS-*-RESTART、%SYS-*-RELOAD、%STACKMGR-*、%REDUNDANCY-*",
+     "重開機 → 警告；有 reload 指令 → 注意（人為）；Stack 成員 / HA → 警告",
+     "show version 的 uptime、Last reload reason；重開機後 15 分鐘內的 Stack 訊息併入重開機", "", ""),
+    (LC_CPU, "%SYS-*-CPUHOG、%SYS-*-MALLOCFAIL、%SYS-*-CPURISINGTHRESHOLD", "警告", "維護報表 CPU / Memory", "", ""),
+    (LC_POE, "%ILPOWER-*-（DENY / ERR / OVERDRAWN / FAULT）", "警告", "該 port 的 CDP / LLDP 鄰居（AP / 電話）",
+     "", DOC_POE),
+    (LC_AUTH, "%SEC_LOGIN-*-LOGIN_FAILED、%SNMP-*-AUTHFAIL（IOS）、%DAEMON-*-SYSTEM_MSG Authentication failure（NX-OS）",
+     "同一來源 ≥ 10 次 → 注意", "次數、時間範圍、帳號", "SNMP 多為監控系統 community 設定錯誤", ""),
+    ("設定變更（不單獨列）", "%SYS-*-CONFIG_I（IOS）、%VSHD-*-VSHD_SYSLOG_CONFIG_I（NX-OS）", "只計次數（Log 事件統計）",
+     "其他事件前 5 分鐘內有設定變更 → 標示人為操作", "", ""),
+    ("時間同步（不單獨列）", "IOS 時間戳記前綴：* 時間不可信、. NTP 未同步", "只標示在「Log 事件統計」",
+     "未同步時，跨設備的「同時發生」只作參考", "", DOC_CLOCK),
+    ("緩衝區覆蓋（不單獨列）", "show logging 標頭「Buffer logging: … N messages logged」", "只標示在「Log 事件統計」",
+     "記錄總數 > 緩衝區剩下的行數 → 較早的事件已被覆蓋", "", ""),
+]
+
+
+def build_log_sheets(lr: Optional[LogEventResult]) -> Dict[str, Sheet]:
+    events = [[LEVEL_NAME[r.level], r.host, r.ip, r.cat, r.obj, r.count, r.first, r.last,
+               "\n".join(f"• {x}" for x in r.evidence), r.judgment, r.advice, r.sample, r.source]
+              for r in (lr.rows if lr else [])]
+    stats = []
+    for d in (lr.devices if lr else []):
+        info = d.info if d.info and d.info.supported else None
+        cnt = Counter(LEVEL_NAME[r.level] for r in d.rows)
+        span = (f"{info.first:%m-%d %H:%M} ～ {info.last:%m-%d %H:%M}（{_span_text(info.first, info.last)}）"
+                if info and info.first and info.last else "—")
+        total = (f"{info.total:,}" + (f" / {info.logged:,}" if info.logged and info.logged > info.total else "")
+                 if info else "—")
+        cats = list(dict.fromkeys(r.cat for r in d.rows if r.cat != LC_OTHER))
+        stats.append([d.host, d.ip, d.dev_type, span, LOG_SYNC_TEXT.get(info.sync, "") if info else "—", total,
+                      *([cnt.get("嚴重", 0), cnt.get("警告", 0), cnt.get("注意", 0), d.configs] if info else [""] * 4),
+                      "、".join(cats) or "—", "\n".join(d.notes), d.source])
+    none = lambda cols, text: [[text] + [""] * (len(cols) - 1)]
+    return {
+        "Log 事件": (LOG_EVENT_COLS, events or none(LOG_EVENT_COLS, "無（沒有符合規則的 Log 事件）")),
+        "Log 事件統計": (LOG_STAT_COLS, stats or none(LOG_STAT_COLS, "無")),
+    }
+
+
+def _decorate_log(name: str, ws, col: Dict[str, int], name_fill: Dict[str, str]):
+    fill = lambda hex_: PatternFill("solid", fgColor=hex_)
+    top = Alignment(wrap_text=True, vertical="top")
+    if name == "Log 事件":
+        widths = {"事件類型": 20, "對象": 26, "交叉比對": 48, "判斷": 34, "建議": 40, "最近一筆 Log": 70}
+        for r in range(2, ws.max_row + 1):
+            for c in ws[r]:
+                c.alignment = top
+            lv = ws.cell(r, col["等級"])
+            if lv.value in name_fill:
+                lv.fill = fill(name_fill[lv.value])
+                lv.font = Font(name="微軟正黑體", size=12, bold=True)
+            ws.cell(r, col["次數"]).number_format = "#,##0"
+            ws.cell(r, col["最近一筆 Log"]).font = Font(name="Consolas", size=10)
+    elif name == "Log 事件統計":
+        widths = {"Log 時間範圍": 34, "時間同步": 24, "主要事件": 40, "說明": 60}
+        for r in range(2, ws.max_row + 1):
+            for c in ws[r]:
+                c.alignment = top
+            for h in ("嚴重", "警告", "注意"):
+                v = ws.cell(r, col[h])
+                if isinstance(v.value, int) and v.value > 0:
+                    v.fill = fill(name_fill[h])
+            for h in ("時間同步", "說明"):
+                v = ws.cell(r, col[h])
+                if v.value and ("未同步" in str(v.value) or h == "說明"):
+                    v.fill = fill(LEVEL_FILL[LV_NOTE])
+    else:                                                               # Log 事件規則
+        widths = {h: 44 for h in LOG_RULE_COLS[1:-1]}
+        widths.update({"事件類型": 22, "官方文件": 30})
+        for r in range(2, ws.max_row + 1):
+            for c in ws[r]:
+                c.alignment = top
+            link = ws.cell(r, col["官方文件"])
+            if str(link.value or "").startswith("http"):
+                link.hyperlink = link.value
+                link.font = Font(name="微軟正黑體", size=12, color="0563C1", underline="single")
+    for h, w in widths.items():
+        ws.column_dimensions[get_column_letter(col[h])].width = w
 
 
 # ==============================================================================

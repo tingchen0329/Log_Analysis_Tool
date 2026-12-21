@@ -2,6 +2,31 @@
 
 > 註：V19 起重新整理版號。2026/05 舊版 README 內的「V20～V24」是舊編號，與下列版本內容不同。
 
+## V28
+
+新功能：Log 事件（show logging 交叉分析）
+
+- 介面健康檢查報表新增「Log 事件」「Log 事件統計」「Log 事件規則」三個分頁；維護報表不變
+- 一列 = 一台設備 × 一種事件 × 一個對象，同類 Log 合併成次數與第一次 / 最後一次；每台最多 20 列，其餘併成「其他事件」
+- 依訊息代碼比對、不看嚴重度數字，等級 5 的重要訊息也會列出：介面 up/down（`%LINEPROTO-5-UPDOWN`、NX-OS `%ETHPORT-5-IF_DOWN_*`）、路由鄰居（`%OSPF-5-ADJCHG`、`%DUAL-5-NBRCHANGE`、`%BGP-5-ADJCHANGE`、NX-OS `%OSPF-5-ADJCHANGE`、`%EIGRP-5-NBRCHANGE_DUAL`）、`%HSRP-5-STATECHANGE`、`%SPANTREE-5-ROOTCHANGE`、`%SFF8472-5-THRESHOLD_VIOLATION`、`%SYS-5-RESTART` / `RELOAD`、`%ILPOWER-5-ILPOWER_POWER_DENY`
+- 交叉比對：
+  - 介面反覆 Up/Down：介面健康（CRC / 光功率 / 目前狀態，兩端任一端有錯誤都算）、CDP / LLDP 對端同時間（≤ 3 秒）的 Log、事件前 5 分鐘內的設定變更 / shutdown（人為操作）
+  - 路由鄰居中斷：CDP 鄰居 IP 對到實體 port，前後 60 秒內是否有介面 down；Hello 逾時時附 CPU 使用率
+  - HSRP 閘道切換：同時間的介面中斷與路由鄰居中斷
+  - MAC flapping：拓樸判斷兩個 port 接 AP（無線漫遊）或交換器（疑似迴圈）
+  - err-disable / 光模組 / 電源：與介面健康檢查、維護報表的目前狀態比對（仍異常 / 已恢復 / 未接線）
+  - Native VLAN / Duplex 不一致：拓樸解析與對端 Log
+  - 重開機 / Stack / HA：show version uptime、Last reload reason、reload 指令；開機時的 Stack 訊息併入重開機
+- 雜訊控制：一般 port 只在 10 分鐘內 down ≥ 3 次才列（電腦開關機只在統計頁記次數）；認證失敗同一來源 ≥ 10 次才列
+- Log 事件統計：Log 時間範圍、時間同步（`*` / `.` 前綴）、緩衝區是否已覆蓋（`Buffer logging: … messages logged`）、設定變更次數
+- IOS 沒有年份時以 `show clock` 的年份推算（含跨年）；收集指令加入 `show clock`
+- 第一版支援 Cisco IOS / IOS-XE（含 C9800）與 NX-OS；其他平台在統計頁標示
+- 網頁版介面健康檢查結果多一個「Log 事件」標籤（嚴重 / 警告數）
+
+測試
+
+- 新增 `tests/make_logevent_fixtures.py` 與 4 份合成 Log（IOS-XE ×3、NX-OS）、19 個 Log 事件測試（130 → 149 個測試）；網頁版煙霧測試涵蓋 Log 事件
+
 ## V27
 
 新功能：拓樸解析（依 CDP / LLDP 鄰居畫出網路拓樸圖）

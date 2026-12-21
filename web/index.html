@@ -425,12 +425,14 @@
       </div>
     </div>
     <p class="hint-left">支援 Cisco IOS / IOS-XE / C9800 / NX-OS、Aruba AOS-CX、Cisco C1300、FortiGate、AireOS WLC；
-      檢查介面計數器與光模組（光功率依模組自帶門檻）；判斷規則依各家官方文件，報表「判斷規則」「平台與指令」分頁附來源連結。</p>
+      檢查介面計數器與光模組（光功率依模組自帶門檻）；判斷規則依各家官方文件，報表「判斷規則」「平台與指令」分頁附來源連結。<br>
+      Cisco IOS / IOS-XE / C9800 / NX-OS 另做 <b>Log 事件</b>交叉分析：show logging 與介面健康、光模組、對端設備同時間的 Log、
+      拓樸、CPU / 電源互相比對，結果在報表「Log 事件」「Log 事件統計」分頁（規則見「Log 事件規則」）。</p>
     <details class="hint-left cmds">
       <summary>各平台要收的指令</summary>
       <ul>
-        <li>Cisco IOS / IOS-XE / C9800：<code>show interfaces</code>、<code>show interfaces status</code>、<code>show interfaces counters errors</code>、<code>show interfaces transceiver detail</code></li>
-        <li>Cisco NX-OS：<code>show interface</code>、<code>show interface status</code>、<code>show interface transceiver details</code></li>
+        <li>Cisco IOS / IOS-XE / C9800：<code>show interfaces</code>、<code>show interfaces status</code>、<code>show interfaces counters errors</code>、<code>show interfaces transceiver detail</code>；Log 事件另需 <code>show logging</code>、<code>show clock</code>、<code>show cdp neighbors detail</code></li>
+        <li>Cisco NX-OS：<code>show interface</code>、<code>show interface status</code>、<code>show interface transceiver details</code>；Log 事件另需 <code>show logging</code>、<code>show cdp neighbors detail</code></li>
         <li>Aruba AOS-CX：<code>show interface</code>（show tech 只有 brief 時無計數器）、<code>show interface transceiver detail</code></li>
         <li>Cisco C1300：<code>show interfaces status</code>、<code>show interfaces counters detailed</code>（或逐 port）、<code>show errdisable interfaces</code>、<code>show fiber-ports optical-transceiver</code></li>
         <li>FortiGate：<code>get system interface physical</code>、每個 port 各一次 <code>diagnose hardware deviceinfo nic &lt;port&gt;</code>、<code>get system interface transceiver</code></li>
@@ -1118,11 +1120,18 @@
     link.href = healthUrl;
     link.download = m.fileName;
     const chipLv = { "嚴重": "lv-3", "警告": "lv-2", "注意": "lv-1", "正常": "lv-0" };
-    $("chips-health").replaceChildren(...Object.entries(m.stats).filter(([k, v]) => v || chipLv[k]).map(([k, v]) => {
+    const chips = Object.entries(m.stats).filter(([k, v]) => v || chipLv[k]).map(([k, v]) => {
       const chip = el("span", `chip ${chipLv[k] || "lv-x"}`, `${k} `);
       chip.append(el("b", "", String(v)), " 台");
       return chip;
-    }));
+    });
+    if (m.logEvents) {                                   // V28：Log 事件（報表「Log 事件」分頁）
+      const e = m.logEvents, total = e["嚴重"] + e["警告"] + e["注意"];
+      const chip = el("span", `chip ${e["嚴重"] ? "lv-3" : e["警告"] ? "lv-2" : e["注意"] ? "lv-1" : "lv-0"}`, "Log 事件 ");
+      chip.append(el("b", "", String(total)), ` 項（嚴重 ${e["嚴重"]}、警告 ${e["警告"]}）`);
+      chips.push(chip);
+    }
+    $("chips-health").replaceChildren(...chips);
     $("health-devices").replaceChildren(deviceHead(), ...m.devices.map(deviceDetail));
     $("bar-health").style.width = "100%";
     const s = m.stats;

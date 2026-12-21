@@ -1,10 +1,10 @@
 # 🌐 Network Log Analysis Tool
 
-> 自動解析 Cisco / Aruba / FortiGate 設備 Log，一鍵產生 Excel 維護報告；比對上季與本季的報告，找出新增、移除、換機與異動的設備；依各家官方文件檢查每個介面的健康狀態；並依 CDP / LLDP 鄰居畫出網路拓樸圖
+> 自動解析 Cisco / Aruba / FortiGate 設備 Log，一鍵產生 Excel 維護報告；比對上季與本季的報告，找出新增、移除、換機與異動的設備；依各家官方文件檢查每個介面的健康狀態，並把 show logging 與介面、對端設備交叉分析；依 CDP / LLDP 鄰居畫出網路拓樸圖
 
 ![Python](https://img.shields.io/badge/Python-3.8%2B-blue?logo=python)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Web-lightgrey)
-![Version](https://img.shields.io/badge/Version-V27-green)
+![Version](https://img.shields.io/badge/Version-V28-green)
 
 ---
 
@@ -18,6 +18,7 @@
 - [輸出報表](#輸出報表)
 - [維護設備比對](#維護設備比對)
 - [介面健康檢查](#介面健康檢查)
+- [Log 事件（show logging 交叉分析）](#log-事件show-logging-交叉分析)
 - [拓樸解析](#拓樸解析)
 - [Log 收集指令](#log-收集指令)
 - [資安與隱私](#資安與隱私)
@@ -109,7 +110,7 @@ python Cisco_Log_Analysis.py <Log資料夾> --all -o 報表.xlsx
 
 👉 **https://tingchen0329.github.io/Log_Analysis_Tool/**
 
-1. 開啟網頁，等右上角顯示「就緒（V27）」。
+1. 開啟網頁，等右上角顯示「就緒（V28）」。
 2. 把 Log 資料夾或檔案拖曳到網頁（或按「選擇資料夾」「選擇檔案」，會一併讀取子資料夾）。
    展開「檔案清單」可取消不要分析的檔案（預設全選；「Select All」全選 ↔ 全不選；按住 Shift 可連續勾選）。
 3. 按「開始分析」→「下載 Excel 報表」（預設同時產出介面健康檢查報表，兩份都可下載）。
@@ -267,7 +268,7 @@ python -m http.server -d _site 8000            # 開啟 http://localhost:8000/
 - 比例門檻（全雙工 CRC 0.01%、Output drops 0.1% / 1%）官方沒有給固定數字，是本工具的預設值，集中在程式常數 `CRC_RATIO_WARN`、`DROP_RATIO_*`，可依現場調整。
 - **計數器是「上次清除以來」的累計值**，單次 Log 看不出是否還在增加 → 用下方「與上季比對」兩季相減。
 
-**報表分頁**：摘要（每台一列，含 Serial Number；Hostname 可點擊跳到明細）、問題介面（依嚴重度排序）、光纖鏈路（V26：兩端 Tx / Rx、兩個方向的損耗與 Rx 餘裕；對端 Log 沒放入的也列出）、介面明細（全部介面與計數器、光模組讀值，每台設備一個可收合的區塊，左側 + / −）、判斷規則、平台與指令（皆附官方文件連結）。
+**報表分頁**：摘要（每台一列，含 Serial Number；Hostname 可點擊跳到明細）、問題介面（依嚴重度排序）、光纖鏈路（V26：兩端 Tx / Rx、兩個方向的損耗與 Rx 餘裕；對端 Log 沒放入的也列出）、介面明細（全部介面與計數器、光模組讀值，每台設備一個可收合的區塊，左側 + / −）、Log 事件與 Log 事件統計（V28，見下一節）、判斷規則、平台與指令、Log 事件規則（皆附官方文件連結）。
 
 ### 與上季比對（計數器增量）
 
@@ -290,6 +291,31 @@ python -m http.server -d _site 8000            # 開啟 http://localhost:8000/
 | 已改善 | 上季有判定、本季沒有 |
 
 比對報表分頁：比對摘要（每台一列，新增設備整列淡綠、移除淡紅）、持續增加、狀態變化、介面比對明細（含兩季 Rx 光功率差，僅供參考）、比對說明。V24 產出的健康檢查報表（沒有 Serial Number / Output 封包欄）也能比對，改用 Hostname 配對，缺少的計數器不算增量。
+
+---
+
+## Log 事件（show logging 交叉分析）
+
+V28 起，介面健康檢查報表多三個分頁：**Log 事件**、**Log 事件統計**、**Log 事件規則**。維護報表（System Log 欄）不變。
+
+- **一列 = 一台設備 × 一種事件 × 一個對象**（介面、路由鄰居、Stack 成員…）：同類 Log 合併成次數與第一次 / 最後一次，列數取決於問題有幾個，不取決於 Log 有多長；每台最多 20 列，其餘併成「其他事件」。
+- **依訊息代碼比對，不看嚴重度數字**：同一訊息在不同版本的嚴重度可能不同（例 `%HSRP-5` / `%HSRP-6`、`%SFF8472-3` / `-5`），所以等級 5（notification）的重要訊息也會列出：`%LINEPROTO-5-UPDOWN`、`%OSPF-5-ADJCHG`、`%DUAL-5-NBRCHANGE`、`%BGP-5-ADJCHANGE`、`%HSRP-5-STATECHANGE`、`%SPANTREE-5-ROOTCHANGE`、`%SFF8472-5-THRESHOLD_VIOLATION`、`%SYS-5-RESTART` / `RELOAD`、`%ILPOWER-5-ILPOWER_POWER_DENY`、NX-OS `%ETHPORT-5-IF_DOWN_*`。`%SYS-5-CONFIG_I`（設定變更）只當證據，不單獨列。
+- **交叉比對**（「交叉比對」欄列出依據，「判斷」「建議」欄給結論）：
+
+| 事件 | 比對的資料 | 例子 |
+|---|---|---|
+| 介面反覆 Up/Down | 介面健康（CRC、光功率、目前狀態）、CDP / LLDP 對端**同時間**的 Log（≤ 3 秒）、事件前 5 分鐘內的設定變更 / shutdown | 兩端同時斷 6 次 + 對端 CRC 0.12% → 嚴重（實體層）；設定變更後重新啟用 → 注意（人為操作） |
+| 路由鄰居中斷 | CDP 鄰居 IP 對到實體 port，前後 60 秒內有沒有介面 down；CPU | 介面沒斷、holding time expired、CPU 85% → Hello 逾時（[EIGRP](https://www.cisco.com/c/ja_jp/support/docs/ip/ip-routing/eigrp-neighbor-down.html) / [OSPF](https://www.cisco.com/c/ja_jp/support/docs/ip/ip-routing/ospf-neighbor-down.html) Neighbor Down 文件） |
+| HSRP 閘道切換 | 前後 60 秒內的介面中斷、路由鄰居中斷 | 與 EIGRP 鄰居同時中斷 → 兩台之間 Hello 遺失 |
+| MAC flapping | 拓樸：兩個 port 各接什麼 | 都接 AP → 注意（無線漫遊，[Cisco 221140](https://www.cisco.com/c/en/us/support/docs/ip/syslog/221140-troubleshoot-mac-address-flap-notificati.html)）；都接交換器 → 疑似迴圈（[Cisco 221722](https://www.cisco.com/c/en/us/support/docs/lan-switching/spanning-tree-protocol-stp-8021d/221722-troubleshoot-mac-flaps-loop-on-cisco-cat.html)） |
+| err-disable / 光模組 / 電源 | 介面健康檢查與維護報表的**目前**狀態 | 仍異常 → 嚴重；曾經異常、目前正常 → 注意；未接線 port 收光 -40 dBm → 注意 |
+| Native VLAN / Duplex 不一致 | 拓樸解析、對端 Log | 兩端 Log 都有、拓樸也判定 |
+| 重開機 / Stack / HA | show version uptime、Last reload reason、reload 指令 | 有 reload 指令 → 人為；開機時的 Stack 訊息併入重開機 |
+
+- **不會變成雜訊的設計**：一般 port（沒有交換器 / AP 等鄰居、不是 trunk）只在 10 分鐘內 down ≥ 3 次才列，電腦開關機造成的上下線只在統計頁記次數；認證失敗同一來源 ≥ 10 次才列。
+- **Log 事件統計**（每台一列）：Log 時間範圍、時間同步（時間戳記前的 `*` = 時間不可信、`.` = NTP 未同步，見 [show clock](https://www.cisco.com/E-Learning/bulk/public/tac/cim/cib/using_cisco_ios_software/cmdrefs/show_clock.htm)；未同步時跨設備的「同時發生」只作參考）、**緩衝區是否已覆蓋**（`Buffer logging: … N messages logged` 大於緩衝區剩下的行數 → 較早的事件看不到，建議加大 `logging buffered` 或送 Syslog Server）、設定變更次數。
+- **支援平台**：Cisco IOS / IOS-XE（含 C9800）與 NX-OS；AireOS、C1300、Aruba、FortiGate 在統計頁標示「此平台第一版先不解析」。IOS 預設沒有年份，請一併收 `show clock`（年份與跨年判斷）。
+- 門檻（5 次、10 分鐘 3 次、3 秒、60 秒、100 次、10 次）是本工具的預設值，集中在程式常數 `LOG_*`，報表「Log 事件規則」分頁有完整規則與官方文件連結。
 
 ---
 
@@ -341,6 +367,7 @@ show processes memory platform sorted
 show processes memory sorted
 show running-config
 show logging
+show clock
 ! 介面健康檢查（V24；光模組 transceiver 指令 V25）
 show interfaces
 show interfaces status
@@ -515,6 +542,8 @@ tests/make_interface_fixtures.py  產生介面健康檢查合成 Log（tests/fix
 tests/make_fiber_fixtures.py   產生光纖鏈路合成 Log（tests/fixtures/fiber/，兩端以 CDP / LLDP 配對）
 tests/test_topology.py         拓樸解析單元測試
 tests/make_topology_fixtures.py  產生拓樸合成 Log（tests/fixtures/topology/）
+tests/test_logevents.py        Log 事件交叉分析單元測試
+tests/make_logevent_fixtures.py  產生 Log 事件合成 Log（tests/fixtures/logevents/）
 tests/test_privacy_check.py    推送前隱私檢查單元測試
 tests/compare_scenario.py      比對用的合成兩季情境（產生 tests/fixtures/compare_2026Q2/Q3.xlsx）
 tests/fixtures/                合成測試 Log 與範例報表（不含客戶資料）
@@ -539,7 +568,7 @@ python -m unittest discover -s tests -v                       # 單元測試
 python tests/compare_versions.py 舊版.py Cisco_Log_Analysis.py <真實Log資料夾>   # 改版回歸比對
 
 python web/build_site.py _site                                # 組出網頁版
-node --no-warnings web/smoke_test.cjs _site tests/fixtures    # 網頁版煙霧測試（含維護設備比對、介面健康檢查、拓樸解析）
+node --no-warnings web/smoke_test.cjs _site tests/fixtures    # 網頁版煙霧測試（含維護設備比對、介面健康檢查、拓樸解析、Log 事件）
 python tools/privacy_check.py                                 # 推送前隱私檢查
 
 git tag -a v25 -m v25 && git push origin main --follow-tags   # 發佈新版本（GitHub Actions 自動產出 exe）
