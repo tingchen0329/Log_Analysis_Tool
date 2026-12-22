@@ -1,9 +1,11 @@
 @echo off
-chcp 65001 >nul
-rem ==========================================================================
-rem  打包成單一 exe（使用者電腦不需安裝 Python）：dist\Log_Analysis_Tool.exe
-rem  需求：Windows + Python 3.8 以上；執行一次即可
-rem ==========================================================================
+setlocal EnableExtensions
+REM ============================================================================
+REM  Build a single exe (no Python needed on the target PC): dist\Log_Analysis_Tool.exe
+REM  Needs Windows + Python 3.8 or newer. The release exe is also built by GitHub Actions
+REM  (push a v* tag), so this is only for local builds.
+REM  ASCII only on purpose (no chcp): Chinese text inside a .bat can break cmd parsing.
+REM ============================================================================
 cd /d "%~dp0"
 python -m pip install -r requirements-build.txt || goto :error
 
@@ -12,11 +14,11 @@ if exist icon_ironman.ico set "ICON_ARGS=--icon icon_ironman.ico --add-data icon
 
 python -m PyInstaller --noconfirm --clean --onefile --windowed --name Log_Analysis_Tool %ICON_ARGS% Cisco_Log_Analysis.py || goto :error
 echo.
-echo 完成：%~dp0dist\Log_Analysis_Tool.exe
+echo Done: %~dp0dist\Log_Analysis_Tool.exe
 pause
 exit /b 0
 
 :error
-echo 打包失敗，請確認已安裝 Python 並可連網下載套件。
+echo [ERROR] Build failed. Check that Python is installed and pip can download packages.
 pause
 exit /b 1

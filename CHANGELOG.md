@@ -44,6 +44,7 @@
 - `push_to_github.bat`：步驟改由 `tools/push.py` 執行（雙擊方式與畫面問答不變）。commit 訊息由 Python 讀取、寫進暫存檔交給 `git commit -F`，含 `"` `&` `|` `<` `>` `^` `%` `!` 括號與中文都不會出錯（之前含 `"` 會中斷、tag 欄位含 `&` 會被當成指令執行）；tag 只接受 `v` + 數字；沒有變更時略過 commit；不在 main 分支時停止；推送前先執行 `tools/repo_sync.py` 跟 GitHub 同步
 - `push_release_tag.bat`：改由 `tools/release_tag.py` 建立 tag。GitHub 已發布同名 tag 時不再推送；只在本機、指向舊 commit 的 tag 改建在目前的 commit（之前會把舊 commit 的 tag 推上去，exe 用的是舊程式）
 - 新增 Windows 實機測試 `.github/workflows/bat-test.yml`：用暫存的本機 bare repo 當 GitHub，跑 9 個推送情境（雙擊 .bat → 畫面輸入 → 檢查 GitHub 上的結果）
+- `push_to_github.bat` / `build_exe.bat` 改成純英文、不切換頁碼（`chcp 65001`）：Windows 實機測試中，含中文的舊版 `push_to_github.bat` 一執行就解析錯誤（`'"' is not recognized`、`& was unexpected at this time`，exit 255）；中文提示改由 `tools/push.py` 顯示。`bat-test.yml` 也實際執行 `build_exe.bat` 打包 exe
 
 測試
 

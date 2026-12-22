@@ -1,5 +1,5 @@
-# Windows 實機測試兩個推送腳本（push_to_github.bat / push_release_tag.bat）：
-# 用暫存資料夾裡的 bare repo 當作 GitHub，不會連到真正的 GitHub、不需要帳號或 Token
+# Windows 實機測試 .bat：兩個推送腳本（push_to_github.bat / push_release_tag.bat）與 build_exe.bat。
+# 推送腳本用暫存資料夾裡的 bare repo 當作 GitHub，不會連到真正的 GitHub、不需要帳號或 Token
 name: Windows .bat test
 
 on:
@@ -9,6 +9,8 @@ on:
       - "*.bat"
       - "tools/**"
       - "tests/bat_windows_test.py"
+      - "Cisco_Log_Analysis.py"
+      - "requirements*.txt"
       - ".github/workflows/bat-test.yml"
   workflow_dispatch:
     inputs:
@@ -35,3 +37,20 @@ jobs:
           OLD_REF: ${{ github.event.inputs.old_ref }}
         run: |
           if ($env:OLD_REF) { python tests/bat_windows_test.py --old $env:OLD_REF } else { python tests/bat_windows_test.py }
+      - name: build_exe.bat 實際打包
+        shell: cmd
+        run: |
+          call build_exe.bat < NUL || exit /b 1
+          if not exist dist\Log_Analysis_Tool.exe exit /b 1
+          for %%F in (dist\Log_Analysis_Tool.exe) do echo exe size: %%~zF bytes
+      - name: 對照：舊版 build_exe.bat（只在手動執行並指定 old_ref 時）
+        if: github.event.inputs.old_ref != ''
+        continue-on-error: true
+        shell: cmd
+        env:
+          OLD_REF: ${{ github.event.inputs.old_ref }}
+        run: |
+          if exist dist rmdir /s /q dist
+          git show %OLD_REF%:build_exe.bat > old_build_exe.bat
+          call old_build_exe.bat < NUL
+          if exist dist\Log_Analysis_Tool.exe (echo OLD build_exe.bat: exe built) else (echo OLD build_exe.bat: NO exe & exit /b 1)
