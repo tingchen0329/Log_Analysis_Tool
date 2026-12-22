@@ -25,7 +25,8 @@ _utf8_output()
 
 
 def git(*args: str, check: bool = True) -> subprocess.CompletedProcess:
-    r = subprocess.run(["git", *args], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    r = subprocess.run(["git", *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       stdin=subprocess.DEVNULL)
     if check and r.returncode != 0:
         print(f"[ERROR] git {' '.join(args)}：{r.stderr.strip()}")
         sys.exit(1)

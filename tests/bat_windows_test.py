@@ -214,13 +214,19 @@ def main(argv=None) -> int:
     failed = 0
     diag = tempfile.mkdtemp()
     with open(os.path.join(diag, "d.bat"), "w", newline="\r\n") as f:
-        f.write("@echo off\nset /p A=\necho A=[%A%]\nchcp 65001 >nul\nset /p B=\necho B(chcp 65001)=[%B%]\n"
-                "chcp 437 >nul\nset /p C=\necho C=[%C%]\n")
+        f.write("@echo off\nset /p A=\necho A=[%A%]\nchcp 65001 >nul\nset /p B=\necho B(chcp_65001)=[%B%]\n")
+    with open(os.path.join(diag, "d2.bat"), "w", newline="\r\n") as f:
+        f.write("@echo off\nchcp 65001 >nul\n"
+                "python -c \"import subprocess as s;s.run(['git','--version'],capture_output=True);print('D=['+input()+']')\"\n"
+                "python -c \"import subprocess as s;s.run(['git','--version'],capture_output=True,stdin=s.DEVNULL);"
+                "print('E=['+input()+']')\"\n"
+                "py -3 -c \"print('F=['+input()+']')\"\n")
     with open(os.path.join(diag, "in.txt"), "w", newline="\r\n") as f:
         f.write("one\ntwo\nthree\n")
-    with open(os.path.join(diag, "in.txt"), "rb") as stdin:
-        r = subprocess.run(["cmd", "/d", "/c", os.path.join(diag, "d.bat")], stdin=stdin, capture_output=True)
-    print("診斷（set /p 讀檔案輸入）：", r.stdout.decode("utf-8", "replace").split())
+    for name in ("d.bat", "d2.bat"):
+        with open(os.path.join(diag, "in.txt"), "rb") as stdin:
+            r = subprocess.run(["cmd", "/d", "/c", os.path.join(diag, name)], stdin=stdin, capture_output=True)
+        print(f"診斷 {name}（導向的鍵盤輸入）：", r.stdout.decode("utf-8", "replace").split())
     print("== 目前版本的 .bat ==")
     for title, ok, detail in scenarios(current):
         failed += not ok

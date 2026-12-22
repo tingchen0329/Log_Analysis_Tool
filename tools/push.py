@@ -34,14 +34,17 @@ def ask(prompt: str) -> str:
         return ""
 
 
-def git(*args: str) -> int:
-    """畫面直接顯示 git 的輸出（推送時 Git Credential Manager 的登入視窗也能正常跳出）。"""
-    return subprocess.run(["git", *args]).returncode
+def git(*args: str, keyboard: bool = False) -> int:
+    """
+    畫面直接顯示 git 的輸出（推送時 Git Credential Manager 的登入視窗也能正常跳出）。
+    keyboard=False：git 不接鍵盤輸入，避免把下一題（tag）的輸入讀走；只有 push 需要時保留。
+    """
+    return subprocess.run(["git", *args], stdin=None if keyboard else subprocess.DEVNULL).returncode
 
 
 def git_out(*args: str) -> str:
     return subprocess.run(["git", "-c", "core.quotepath=false", *args], capture_output=True, text=True,
-                          encoding="utf-8", errors="replace").stdout.strip()
+                          encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL).stdout.strip()
 
 
 def run_tool(module, argv) -> int:
@@ -92,7 +95,7 @@ def main(argv=None) -> int:
             print("\n建立 tag 失敗（可能已經有同名 tag），請看上方錯誤訊息")
             return 1
 
-    if git("push", "origin", "main", "--follow-tags") != 0:
+    if git("push", "origin", "main", "--follow-tags", keyboard=True) != 0:
         print("\n推送失敗，請看上方錯誤訊息（常見原因：尚未登入 GitHub、網路中斷）")
         return 1
     print("\n推送完成：https://github.com/tingchen0329/Log_Analysis_Tool")

@@ -61,7 +61,8 @@ IGNORE_MARK = "privacy-check: ignore"          # 同一行加這段註解可略�
 
 
 def git(*args: str, check: bool = True) -> str:
-    r = subprocess.run(["git", "-c", "core.quotepath=false", *args], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    r = subprocess.run(["git", "-c", "core.quotepath=false", *args], capture_output=True, text=True, encoding="utf-8",
+                       errors="replace", stdin=subprocess.DEVNULL)   # 不讀鍵盤輸入（留給 push.py 的問答）
     if check and r.returncode != 0:
         sys.exit(f"[ERROR] git {' '.join(args)}：{r.stderr.strip()}")
     return r.stdout

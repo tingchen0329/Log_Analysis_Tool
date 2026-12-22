@@ -32,7 +32,7 @@ _utf8_output()
 
 def git(*args: str, check: bool = True) -> subprocess.CompletedProcess:
     r = subprocess.run(["git", "-c", "core.quotepath=false", *args], capture_output=True, text=True,
-                       encoding="utf-8", errors="replace")
+                       encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)   # 不讀鍵盤輸入（留給 push.py 的問答）
     if check and r.returncode != 0:
         print(f"[STOP] git {' '.join(args)} 失敗：{r.stderr.strip()}")
         sys.exit(1)
