@@ -25,6 +25,16 @@ import re
 import subprocess
 import sys
 
+
+def _utf8_output():
+    """輸出被導向（管線 / 檔案，例：CI）時用 UTF-8；在命令提示字元視窗中由 Python 直接寫入主控台，不受影響。"""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure") and not stream.isatty():
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
+
+_utf8_output()
+
 DENYLIST_NAME = "privacy_denylist.txt"
 ALLOWED_PREFIXES = ("tests/fixtures/",)
 ALLOWED_FILES = ("requirements.txt", "requirements-build.txt", "web/requirements-web.txt")

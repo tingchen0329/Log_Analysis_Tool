@@ -11,7 +11,9 @@ REM    A repo is used only if its origin is tingchen0329/Log_Analysis_Tool, it h
 REM    uncommitted changes and it can fast-forward to GitHub main.
 REM  - Runs the privacy check (tools\privacy_check.py + your local privacy_denylist.txt,
 REM    kept in the repo folder or next to this .bat; never committed).
-REM  - Then creates the tag and pushes it -> GitHub Actions builds the exe Release.
+REM  - Then creates the tag and pushes it -> GitHub Actions builds the exe Release
+REM    (tools\release_tag.py: tag already on GitHub -> nothing to push; a local-only tag
+REM    left on an older commit is moved to the current commit).
 REM  Messages are English on purpose (Chinese text in .bat breaks cmd parsing).
 REM ============================================================================
 set "REPO_URL=https://github.com/tingchen0329/Log_Analysis_Tool.git"
@@ -75,14 +77,11 @@ if errorlevel 1 (
 )
 
 echo [5/6] Creating tag %TAG%
-git fetch --tags origin >nul 2>nul
-git rev-parse -q --verify "refs/tags/%TAG%" >nul
-if errorlevel 1 (
-  git tag -a %TAG% -m "%TAG%"
-  if errorlevel 1 goto :fail
-) else (
-  echo        tag %TAG% already exists - it will just be pushed
-)
+REM tools\release_tag.py: already on GitHub -> exit 2 (nothing to push);
+REM a local-only tag on an older commit is moved to the current commit.
+%PY% tools\release_tag.py %TAG%
+if errorlevel 2 goto :released
+if errorlevel 1 goto :fail
 
 echo [6/6] Pushing tag %TAG%  (a browser window may open for GitHub login)
 git push origin %TAG%
@@ -91,7 +90,14 @@ if errorlevel 1 goto :fail
 echo.
 echo Done. GitHub Actions is building Log_Analysis_Tool.exe (about 2-3 minutes).
 echo Release page: https://github.com/tingchen0329/Log_Analysis_Tool/releases/tag/%TAG%
-start "" "https://github.com/tingchen0329/Log_Analysis_Tool/actions"
+if not defined CI start "" "https://github.com/tingchen0329/Log_Analysis_Tool/actions"
+pause
+exit /b 0
+
+:released
+echo.
+echo Nothing to push: %TAG% is already released on GitHub (see the message above).
+echo Release page: https://github.com/tingchen0329/Log_Analysis_Tool/releases/tag/%TAG%
 pause
 exit /b 0
 

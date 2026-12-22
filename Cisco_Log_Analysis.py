@@ -54,7 +54,8 @@
 #     一列 = 一台設備 × 一種事件 × 一個對象，放在介面健康檢查報表「Log 事件」「Log 事件統計」「Log 事件規則」分頁
 #   - 第一版支援 Cisco IOS / IOS-XE（含 C9800）與 NX-OS；維護報表不變
 #   - 程式檢視修正：沒有序號的重複 Log 不再被合併（次數偏低）、同序號出現在多個檔案時提醒、
-#     CLI 錯誤訊息（不丟 Traceback）、GUI 背景執行緒不讀 Tk 變數
+#     CLI 錯誤訊息（不丟 Traceback）、GUI 背景執行緒不讀 Tk 變數；設備名稱比對（HostIndex）：
+#     兩個名稱都帶「.」只比完整名稱（TPE.F3.SW01 / TPE.F3.SW02 不再被併成同一台）
 # V27 重點：
 #   - 拓樸解析：依 CDP / LLDP 鄰居（IOS / IOS-XE / NX-OS / C9800 / AireOS / C1300 / AOS-CX）畫出網路拓樸圖
 #     （單一 HTML、不連外），點設備顯示型號 / 序號 / 版本 / 管理 IP，點連線顯示兩端 port；
@@ -1942,6 +1943,21 @@ def finalize_ap_rows(aps: List[Dict]) -> List[Dict]:
     for ap in aps:
         uniq.setdefault((ap["ap_name"], mac_key(ap["eth_mac"]) or ap["eth_mac"]), ap)
     return sorted(uniq.values(), key=lambda a: ip_sort_key(a.get("ip_address", "")))
+
+
+class PartialSaveError(RuntimeError):
+    """GUI 一次存兩份報表時，第一份已存好、第二份失敗（訊息要分開說明）。"""
+
+
+def unique_path(path: str) -> str:
+    """檔案已存在時改用「名稱 (2).副檔名」，不覆蓋（例：同一分鐘內再產出一次、或舊檔正被 Excel 開著）。"""
+    if not os.path.exists(path):
+        return path
+    base, ext = os.path.splitext(path)
+    i = 2
+    while os.path.exists(f"{base} ({i}){ext}"):
+        i += 1
+    return f"{base} ({i}){ext}"
 
 
 def list_log_files(folder: str) -> List[str]:
@@ -4229,6 +4245,49 @@ def _host_keys(name: str) -> List[str]:
     return [full, full.split(".")[0]] if full else []
 
 
+class HostIndex:
+    """
+    設備名稱 → 物件。比對順序：
+      1. 完整名稱相同
+      2. 一邊帶網域、一邊沒有：SW2.example.com ⇔ SW2（CDP Device ID 常帶網域）
+    兩邊都帶「.」時只比完整名稱：TPE.F3.SW01 與 TPE.F3.SW02 第一段都是 TPE，不可當成同一台；
+    沒帶網域的名稱對到多台帶網域的設備（撞名）時不配對。
+    """
+
+    def __init__(self):
+        self.full: Dict[str, object] = {}
+        self.short: Dict[str, List[object]] = {}
+
+    def add(self, name: str, obj):
+        keys = _host_keys(name)
+        if not keys:
+            return
+        self.full.setdefault(keys[0], obj)
+        if keys[1] != keys[0]:
+            owners = self.short.setdefault(keys[1], [])
+            if not any(o is obj for o in owners):
+                owners.append(obj)
+
+    def get(self, name: str):
+        keys = _host_keys(name)
+        if not keys:
+            return None
+        full, short = keys
+        if full in self.full:
+            return self.full[full]
+        if short != full:                                 # 查詢帶網域：對到沒帶網域的設備
+            return self.full.get(short)
+        owners = self.short.get(full, [])                 # 查詢沒帶網域：對到帶網域的設備（不能撞名）
+        return owners[0] if len(owners) == 1 else None
+
+
+def _same_host(a: str, b: str) -> bool:
+    """兩個名稱是否指同一台（規則同 HostIndex）。"""
+    idx = HostIndex()
+    idx.add(a, True)
+    return bool(idx.get(b))
+
+
 def _pair(a: IfaceRow, b: IfaceRow, b_host: str):
     """a 收到的光來自 b：記錄對端、對端 Tx 與 a 方向的鏈路損耗（兩端都已連線、都有讀值時）。"""
     a.peer = f"{b_host} {b.name}"
@@ -4264,17 +4323,16 @@ def link_fibers(devices: List[HealthDevice]) -> List[FiberLink]:
     以 CDP / LLDP 鄰居把兩端介面配對：任一端有鄰居資料即可（另一端反向補上）。
     回傳有光模組讀值的鏈路（每條一次），對端 Log 沒放入的也列出（b_row 為 None）。
     """
-    by_host: Dict[str, HealthDevice] = {}
+    by_host = HostIndex()
     for d in devices:
-        for k in _host_keys(d.host):
-            by_host.setdefault(k, d)
+        by_host.add(d.host, d)
     by_port = {id(d): {iface_key(r.name): r for r in d.rows} for d in devices}
     partner: Dict[int, Tuple[HealthDevice, IfaceRow]] = {}
     for d in devices:
         for r in d.rows:
             if not r.nbr_host or id(r) in partner:
                 continue
-            peer_dev = next((by_host[k] for k in _host_keys(r.nbr_host) if k in by_host), None)
+            peer_dev = by_host.get(r.nbr_host)
             peer_row = by_port[id(peer_dev)].get(iface_key(r.nbr_port)) if peer_dev and peer_dev is not d else None
             if peer_row is None or id(peer_row) in partner:
                 r.peer = f"{r.nbr_host} {iface_short(r.nbr_port)}"
@@ -5195,14 +5253,15 @@ def build_topology(results: List["FileResult"]) -> Dict:
     """各檔結果 → 拓樸資料（nodes / links / notes），直接序列化成 JSON 給拓樸圖使用。"""
     nodes: List[Dict] = []
     managed: List[Tuple[Dict, TopoInfo, List[Neighbor]]] = []
-    by_host: Dict[str, Dict] = {}
+    by_name: Dict[str, Dict] = {}                 # 同一台的多份 Log：Hostname 完全相同才合併
+    by_host = HostIndex()                         # 鄰居名稱對設備（可帶網域）
     by_serial: Dict[str, Dict] = {}
     for r in results:
         info = r.topo
         if info is None:
             continue
-        node = next((by_host[k] for k in _host_keys(info.host) if k in by_host), None) \
-            or next((by_serial[s_.lower()] for s_ in info.serials if s_.lower() in by_serial), None)
+        node = by_name.get(info.host.lower()) if info.host != "Unknown" else None
+        node = node or next((by_serial[s_.lower()] for s_ in info.serials if s_.lower() in by_serial), None)
         if node is not None:                     # 同一台的第二份 Log（例：HA 對端）：合併鄰居、補序號
             for m in managed:
                 if m[0] is node:
@@ -5216,8 +5275,9 @@ def build_topology(results: List["FileResult"]) -> Dict:
                 "role": TOPO_ROLE_OF_TYPE.get(info.dev_type, "switch"), "sources": [info.source]}
         nodes.append(node)
         managed.append((node, info, list(r.neighbors)))
-        for k in _host_keys(info.host):
-            by_host.setdefault(k, node)
+        if info.host != "Unknown":
+            by_name.setdefault(info.host.lower(), node)
+            by_host.add(info.host, node)
         for s_ in info.serials:
             by_serial.setdefault(s_.lower(), node)
 
@@ -5235,7 +5295,7 @@ def build_topology(results: List["FileResult"]) -> Dict:
         node["sub"] = info.models[0] if info.models else info.dev_type
 
     def resolve(n: Neighbor) -> Optional[Dict]:
-        hit = next((by_host[k] for k in _host_keys(n.name) if k in by_host), None)
+        hit = by_host.get(n.name)
         if hit is None:
             inner = re.findall(r"\(([^)]+)\)", n.device_id)
             hit = next((by_serial[x.lower()] for x in inner + [n.device_id] if x.lower() in by_serial), None)
@@ -6331,16 +6391,19 @@ def collect_log_info(parser: "BaseParser", dev_type: str) -> LogInfo:
         return LogInfo(False)
     texts = [t for t in (parser.cmd(c) for c in LOG_CMDS) if t]
     text = "\n".join(texts) or parser.content
-    lines = merge_log_lines([parse_log_lines(t) for t in texts]) if texts else parse_log_lines(text)
+    groups = [parse_log_lines(t) for t in texts] if texts else [parse_log_lines(text)]
     clock_year = rsearch(r"\b((?:19|20)\d{2})\b", parser.cmd("show clock") or "", default="")
-    years = [ln.stamp[0] for ln in lines if ln.stamp and ln.stamp[0]]
+    years = [ln.stamp[0] for g in groups for ln in g if ln.stamp and ln.stamp[0]]
     now = datetime.now()
     base = int(clock_year) if clock_year else (max(years) if years else now.year)
-    _assign_years(lines, base)
-    stamped = [ln.ts for ln in lines if ln.ts]
+    for g in groups:                                   # 每份輸出各自由新往舊推算年份（各份內部才是舊 → 新）
+        _assign_years(g, base)
+    stamped = [ln.ts for g in groups for ln in g if ln.ts]
     if stamped and not clock_year and not years and max(stamped) > now + timedelta(days=2):
-        _assign_years(lines, base - 1)                 # 一月收的 Log 只有十二月的紀錄：屬於去年
-        stamped = [ln.ts for ln in lines if ln.ts]
+        for g in groups:
+            _assign_years(g, base - 1)                 # 一月收的 Log 只有十二月的紀錄：屬於去年
+    lines = merge_log_lines(groups)
+    stamped = [ln.ts for ln in lines if ln.ts]
     info = LogInfo(True, total=len(lines))
     for ln in lines:
         hit = classify_log(ln)
@@ -6488,7 +6551,7 @@ def _ev_flap(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> Optiona
         ev.append("介面健康：" + "；".join(x.title for x in bad))
     matched, peer_downs, peer_bad, peer_boot = 0, None, [], 0
     if peer:
-        pctx = next((world["ctx"][k] for k in _host_keys(peer[1]) if k in world["ctx"]), None)
+        pctx = world["ctx"].get(peer[1])
         prow = pctx.hrows.get(iface_key(peer[2])) if pctx and pctx is not c else None
         peer_bad = [x for x in (prow.findings if prow else []) if "err-disabled" not in x.title]
         if peer_bad:
@@ -6593,8 +6656,8 @@ def _ev_cdp(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> LogEvent
     notes = world["topo_notes"]().get((c.host.lower(), _port_key(d["local"])), [])
     if any(("Native VLAN" if cat == LC_NATIVE else "Duplex") in x for x in notes):
         ev.append("拓樸解析同樣判定（兩端 CDP 宣告不同）")
-    pctx = next((world["ctx"][k] for k in _host_keys(d["peer"]) if k in world["ctx"]), None)
-    if pctx and any(x.cat == cat and _host_keys(x.data["peer"])[-1:] == _host_keys(c.host)[-1:] for x in pctx.events):
+    pctx = world["ctx"].get(d["peer"])
+    if pctx and any(x.cat == cat and _same_host(x.data["peer"], c.host) for x in pctx.events):
         ev.append(f"對端 {pctx.host} 的 Log 也有同樣訊息")
     if cat == LC_NATIVE:
         judge, adv = "兩端 trunk 的 native VLAN 設定不同", "統一兩端 switchport trunk native vlan"
@@ -6828,11 +6891,11 @@ def build_log_events(results: List["FileResult"], devices: List["HealthDevice"])
     for d in devices:
         if d.host in ctxs:
             ctxs[d.host].hrows = {iface_key(x.name): x for x in d.rows}
-    world: Dict = {"ctx": {}, "config": {}, "admin": {}, "recover": {}, "logical": {}, "folded": {},
+    world: Dict = {"ctx": HostIndex(), "config": {}, "admin": {}, "recover": {}, "logical": {}, "folded": {},
                    "folded_flaps": {}, "folded_ids": set(), "system": {}}
     for c in ctxs.values():
-        for k in _host_keys(c.host):
-            world["ctx"].setdefault(k, c)
+        if c.host != "Unknown":
+            world["ctx"].add(c.host, c)
         for ln in c.events:
             if ln.cat == LC_FLAP and ln.data["down"] and ln.ts and not ln.data["proto"]:
                 c.flap_down.setdefault(iface_key(ln.obj), []).append(ln.ts)
@@ -7492,14 +7555,20 @@ class CiscoParserApp:
         def _save():
             try:
                 write_excel(path, self.devices, self.aps)
-                self.log(f"已儲存：{path}")
-                if hr and hr.devices:                            # 同時產出：存在維護報表旁邊，不再問一次
-                    health_path = os.path.join(os.path.dirname(path), default_health_name())
-                    write_health_excel(health_path, hr)
-                    self.log(f"已儲存：{health_path}")
-                self._ui_queue.put(("saved", None))
             except Exception as e:
                 self._ui_queue.put(("saved", e))
+                return
+            self.log(f"已儲存：{path}")
+            if hr and hr.devices:                                # 同時產出：存在維護報表旁邊，不再問一次
+                health_path = unique_path(os.path.join(os.path.dirname(path), default_health_name()))
+                try:
+                    write_health_excel(health_path, hr)
+                except Exception as e:                           # 維護報表已存好：訊息要講清楚是哪一份沒存到
+                    self._ui_queue.put(("saved", PartialSaveError(
+                        f"維護報表已儲存：{path}\n\n介面健康檢查報表無法寫入：{health_path}\n{e}")))
+                    return
+                self.log(f"已儲存：{health_path}")
+            self._ui_queue.put(("saved", None))
         threading.Thread(target=_save, daemon=True).start()
 
     # ── 介面健康檢查（V24）────────────────────────────────────────────────────
@@ -7629,7 +7698,9 @@ class CiscoParserApp:
         threading.Thread(target=_save, daemon=True).start()
 
     def _on_saved(self, error: Optional[Exception]):
-        if error:
+        if isinstance(error, PartialSaveError):
+            messagebox.showwarning("部分完成", str(error))
+        elif error:
             messagebox.showerror("錯誤", f"儲存失敗: {error}")
         else:
             done = {"compare": "比對報表已儲存", "health": "介面健康檢查報表已儲存",

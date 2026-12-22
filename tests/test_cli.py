@@ -52,5 +52,17 @@ class TestCliErrors(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(d, "r.xlsx")))
 
 
+class TestUniquePath(unittest.TestCase):
+    def test_existing_file_is_not_overwritten(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "介面健康檢查_1222_0441.xlsx")
+            self.assertEqual(cla.unique_path(p), p)
+            open(p, "w").close()
+            p2 = cla.unique_path(p)
+            self.assertEqual(os.path.basename(p2), "介面健康檢查_1222_0441 (2).xlsx")
+            open(p2, "w").close()
+            self.assertEqual(os.path.basename(cla.unique_path(p)), "介面健康檢查_1222_0441 (3).xlsx")
+
+
 if __name__ == "__main__":
     unittest.main()

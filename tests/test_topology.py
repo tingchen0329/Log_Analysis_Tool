@@ -177,6 +177,37 @@ class TestBuildTopology(unittest.TestCase):
             self.assertIn(l["b"], self.by_id)
 
 
+class TestHostNames(unittest.TestCase):
+    """設備名稱比對（V28）：一邊帶網域才用第一段比對；兩邊都帶「.」只比完整名稱；撞名不配對。"""
+
+    def test_host_index_rules(self):
+        idx = cla.HostIndex()
+        for name in ("SW2", "TPE.F3.SW01", "CORE.example.com", "X.siteA", "X.siteB"):
+            idx.add(name, name)
+        cases = {"SW2.example.com": "SW2", "sw2": "SW2", "TPE.F3.SW01": "TPE.F3.SW01",
+                 "TPE.F3.SW03": None,                    # 同樓層的另一台（未收 Log）：不可對到 SW01
+                 "CORE": "CORE.example.com", "CORE.other.com": None,
+                 "X": None,                              # X.siteA / X.siteB 撞名
+                 "X.siteB": "X.siteB"}
+        for query, want in cases.items():
+            self.assertEqual(idx.get(query), want, query)
+        self.assertTrue(cla._same_host("SW1.example.com", "SW1"))
+        self.assertFalse(cla._same_host("TPE.F3.SW01", "TPE.F3.SW02"))
+
+    def test_dotted_hostnames_are_different_devices(self):
+        # 舊版用第一段（TPE）合併節點：TPE.F3.SW01 與 TPE.F3.SW02 被畫成同一台
+        src = os.path.join(HERE, "fixtures", "192.0.2.10@CORE-STK.log")
+        with open(src, encoding="utf-8") as f:
+            text = f.read()
+        with tempfile.TemporaryDirectory() as d:
+            for name, sn, ip in (("TPE.F3.SW01", "FOC0000TSA", "192.0.2.61"), ("TPE.F3.SW02", "FOC0000TSB", "192.0.2.62")):
+                with open(os.path.join(d, f"{ip}@{name}.log"), "w", encoding="utf-8") as f:
+                    f.write(text.replace("CORE-STK", name).replace("FOC0000TST", sn).replace("192.0.2.10", ip))
+            topo = cla.analyze_topology(d, log=lambda _m: None)
+        managed = sorted(n["label"] for n in topo["nodes"] if n["kind"] == "managed")
+        self.assertEqual(managed, ["TPE.F3.SW01", "TPE.F3.SW02"])
+
+
 class TestTopologyHtml(unittest.TestCase):
     def test_html_is_self_contained_and_escaped(self):
         topo = cla.analyze_topology(TOPO, log=lambda _m: None)

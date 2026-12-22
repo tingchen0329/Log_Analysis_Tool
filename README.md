@@ -551,6 +551,8 @@ tests/test_logevents.py        Log 事件交叉分析單元測試
 tests/make_logevent_fixtures.py  產生 Log 事件合成 Log（tests/fixtures/logevents/）
 tests/test_privacy_check.py    推送前隱私檢查單元測試
 tests/test_cli.py              CLI 錯誤處理單元測試（資料夾不存在、輸出路徑無法寫入）
+tests/test_repo_tools.py       推送前同步 / 建立版本 tag 單元測試
+tests/bat_windows_test.py      兩個 .bat 的 Windows 實機情境測試（由 bat-test.yml 在 GitHub Actions 執行）
 tests/compare_scenario.py      比對用的合成兩季情境（產生 tests/fixtures/compare_2026Q2/Q3.xlsx）
 tests/fixtures/                合成測試 Log 與範例報表（不含客戶資料）
 tests/compare_versions.py      新舊版本回歸比對（用真實 Log 在本機執行）
@@ -561,12 +563,15 @@ web/build_site.py              組出網頁版網站（Pyodide + wheel 自行託
 web/smoke_test.cjs             網頁版煙霧測試（Node 模擬瀏覽器 Worker）
 web/requirements-web.txt       網頁版使用的 wheel
 build_exe.bat                  Windows 打包腳本
-push_to_github.bat             一鍵 commit / tag / 推送
-push_release_tag.bat           發佈：自動讀取 APP_VERSION，更新本機 repo 並推送對應的 vXX tag
+push_to_github.bat             一鍵 commit / tag / 推送（先跟 GitHub 同步；commit 訊息可含任何符號與中文）
+push_release_tag.bat           發佈：自動讀取 APP_VERSION，更新本機 repo 並推送對應的 vXX tag（已發布就不再推）
 tools/privacy_check.py         推送前隱私檢查（兩個 .bat 推送前自動執行）
+tools/repo_sync.py             推送前先跟 GitHub 同步（push_to_github.bat 自動執行）
+tools/release_tag.py           建立版本 tag（push_release_tag.bat 自動執行）
 privacy_denylist.example       客戶關鍵字清單範本（複製成 privacy_denylist.txt，不會提交）
 .github/workflows/build.yml    CI：push 跑測試；推送 v* tag 自動打包 exe 並建立 Release
 .github/workflows/pages.yml    CI：push 到 main 自動部署網頁版到 GitHub Pages
+.github/workflows/bat-test.yml CI：.bat 或 tools/ 有變更時，在 Windows 實機測試兩個推送腳本
 ```
 
 ```bash
@@ -582,6 +587,8 @@ git tag -a v25 -m v25 && git push origin main --follow-tags   # 發佈新版本�
 
 - 網頁版已啟用（Repo **Settings → Pages → Source** 為 **GitHub Actions**）；fork 本專案時需自行開啟這項設定。
 - 發佈新版本：改 `APP_VERSION` 與 CHANGELOG → push 到 main（網頁版自動更新）→ 推送新的 `vXX` tag（自動打包 exe 並建立 Release）。也可以雙擊 `push_to_github.bat` 一次完成；程式已 push 到 main 時，雙擊 `push_release_tag.bat` 只推送 tag（版本號自動讀取 `APP_VERSION`）。
+- `push_to_github.bat` 會先執行 `tools/repo_sync.py`：GitHub 上有較新的 commit（例：在對話中直接推送的修正）時先快轉；你資料夾裡改過、但內容與 GitHub 最新版相同的檔案（例：從對話下載後覆蓋）視為已同步；內容不同的檔案不會被覆蓋，會列出來並停止。
+- `push_release_tag.bat`：GitHub 已經有同名 tag 時不再推送（要發布新的修正請把 `APP_VERSION` 改成下一版）；只有本機有、但指向舊 commit 的 tag 會改建在目前的 commit。
 - 第一次在新電腦推送時，Git 會要求登入 GitHub：請用瀏覽器登入（`git config --global credential.helper manager`），不要輸入帳號密碼；GitHub 已不接受密碼推送。
 - 網頁版不需要另外改程式：只要 `analyze_folder` / `write_excel` / `build_sheets` / `compare_reports` / `write_compare_excel` / `compare_items` / `analyze_health` / `build_health` / `write_health_excel` / `health_items` / `build_topology` / `topology_html` 的介面不變，push 到 main 就會自動更新。
 

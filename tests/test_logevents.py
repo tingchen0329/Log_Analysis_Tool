@@ -55,6 +55,21 @@ class TestParsing(unittest.TestCase):
         self.assertEqual([ln.text.split(": ", 1)[1] for ln in merged], ["%SYS-5-CONFIG_I: x"] * 2 +
                          ["%SYS-5-CONFIG_I: y", "%SYS-5-CONFIG_I: z"])
 
+    def test_years_per_output(self):
+        # show logging（只剩最近）+ show logging logfile（較長、跨年）：各份依自己的順序推算年份，再合併
+        buf = "Jan  2 09:00:00: %SYS-5-CONFIG_I: Configured from console by admin on vty0\n"
+        logfile = "Dec 31 23:00:00: %SYS-5-CONFIG_I: Configured from console by ops on vty0\n" + buf
+
+        class Stub:
+            content = ""
+
+            def cmd(self, c):
+                return {"show logging": buf, "show logging logfile": logfile,
+                        "show clock": "*10:00:00.000 UTC Sat Jan 2 2027"}.get(c, "")
+        info = cla.collect_log_info(Stub(), "Switch")
+        self.assertEqual(info.total, 2)
+        self.assertEqual((info.first, info.last), (datetime(2026, 12, 31, 23, 0), datetime(2027, 1, 2, 9, 0)))
+
     def test_year_rollover(self):
         lines = cla.parse_log_lines("Dec 31 23:59:00: %SYS-5-CONFIG_I: x\nJan  1 00:01:00: %SYS-5-CONFIG_I: y\n")
         cla._assign_years(lines, 2027)

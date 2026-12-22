@@ -1,0 +1,37 @@
+# Windows 實機測試兩個推送腳本（push_to_github.bat / push_release_tag.bat）：
+# 用暫存資料夾裡的 bare repo 當作 GitHub，不會連到真正的 GitHub、不需要帳號或 Token
+name: Windows .bat test
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "*.bat"
+      - "tools/**"
+      - "tests/bat_windows_test.py"
+      - ".github/workflows/bat-test.yml"
+  workflow_dispatch:
+    inputs:
+      old_ref:
+        description: "另外用這個 commit 的 .bat 跑同樣情境（對照用，可留空）"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  bat:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: 執行 .bat 情境測試
+        env:
+          OLD_REF: ${{ github.event.inputs.old_ref }}
+        run: |
+          if ($env:OLD_REF) { python tests/bat_windows_test.py --old $env:OLD_REF } else { python tests/bat_windows_test.py }

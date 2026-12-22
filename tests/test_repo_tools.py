@@ -1,0 +1,164 @@
+"""
+推送腳本的 Git 輔助工具（V28）：tools/repo_sync.py（推送前先跟 GitHub 同步）、tools/release_tag.py（建立版本 tag）。
+用暫存的 bare repo 當作 GitHub，另一份 clone 模擬「在別處（例：對話中）推送了新 commit」。
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SYNC = os.path.join(ROOT, "tools", "repo_sync.py")
+TAG = os.path.join(ROOT, "tools", "release_tag.py")
+ENV = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t",
+           GIT_COMMITTER_EMAIL="t@example.com", PYTHONIOENCODING="utf-8")
+
+
+@unittest.skipUnless(shutil.which("git"), "需要 git")
+class RepoToolTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.remote = os.path.join(self.tmp, "github.git")
+        self.git(self.tmp, "init", "-q", "--bare", "-b", "main", self.remote)
+        self.me = os.path.join(self.tmp, "me")              # 使用者電腦上的 repo
+        self.other = os.path.join(self.tmp, "other")        # 在別處推送新 commit 的 repo
+        self.git(self.tmp, "clone", "-q", self.remote, self.me)
+        self.write(self.me, "app.py", "v = 1\n")
+        self.commit(self.me, "init")
+        self.git(self.me, "push", "-q", "origin", "HEAD:main")
+        self.git(self.tmp, "clone", "-q", self.remote, self.other)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def git(self, cwd, *args):
+        return subprocess.run(["git", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *args], cwd=cwd,
+                              env=ENV, check=True, capture_output=True, text=True).stdout.strip()
+
+    def write(self, repo, rel, text):
+        with open(os.path.join(repo, rel), "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+
+    def read(self, repo, rel):
+        with open(os.path.join(repo, rel), encoding="utf-8") as f:
+            return f.read()
+
+    def commit(self, repo, msg):
+        self.git(repo, "add", "-A")
+        self.git(repo, "commit", "-q", "-m", msg)
+
+    def run_tool(self, script, *args):
+        r = subprocess.run([sys.executable, script, *args], cwd=self.me, env=ENV, capture_output=True, text=True,
+                           encoding="utf-8")
+        return r.returncode, r.stdout + r.stderr
+
+    def push_elsewhere(self, rel="app.py", text="v = 2\n"):
+        self.write(self.other, rel, text)
+        self.commit(self.other, f"update {rel}")
+        self.git(self.other, "push", "-q", "origin", "HEAD:main")
+
+    def head(self, repo=None):
+        return self.git(repo or self.me, "rev-parse", "HEAD")
+
+    # ── repo_sync.py ─────────────────────────────────────────────────────────
+    def test_up_to_date_and_local_ahead(self):
+        self.assertEqual(self.run_tool(SYNC)[0], 0)
+        self.write(self.me, "app.py", "v = 9\n")
+        self.commit(self.me, "local only")
+        code, out = self.run_tool(SYNC)
+        self.assertEqual(code, 0, out)
+        self.assertIn("尚未推送", out)
+
+    def test_fast_forward_when_github_is_newer(self):
+        self.push_elsewhere()
+        code, out = self.run_tool(SYNC)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.head(), self.head(self.other))
+        self.assertEqual(self.read(self.me, "app.py"), "v = 2\n")
+
+    def test_same_content_already_copied_is_not_a_conflict(self):
+        # 使用者把對話中下載的新版檔案覆蓋到資料夾（內容與 GitHub 相同，含 GitHub 新增的檔案）
+        self.push_elsewhere()
+        self.push_elsewhere("new_tool.py", "x = 1\n")
+        self.write(self.me, "app.py", "v = 2\n")
+        self.write(self.me, "new_tool.py", "x = 1\n")
+        code, out = self.run_tool(SYNC)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.head(), self.head(self.other))
+        self.assertEqual(self.git(self.me, "status", "--porcelain"), "")
+
+    def test_different_local_edit_is_kept_and_stops(self):
+        self.push_elsewhere()
+        self.write(self.me, "app.py", "v = 3  # 我的改動\n")
+        before = self.head()
+        code, out = self.run_tool(SYNC)
+        self.assertEqual(code, 1, out)
+        self.assertIn("app.py", out)
+        self.assertEqual(self.head(), before)
+        self.assertEqual(self.read(self.me, "app.py"), "v = 3  # 我的改動\n")       # 沒有被覆蓋
+
+    def test_unrelated_local_edit_is_kept(self):
+        self.write(self.me, "notes.md", "a\n")
+        self.commit(self.me, "notes")
+        self.git(self.me, "push", "-q", "origin", "HEAD:main")
+        self.git(self.other, "pull", "-q", "origin", "main")
+        self.push_elsewhere()
+        self.write(self.me, "notes.md", "a\nb\n")
+        code, out = self.run_tool(SYNC)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.read(self.me, "notes.md"), "a\nb\n")
+        self.assertEqual(self.read(self.me, "app.py"), "v = 2\n")
+
+    def test_diverged_stops(self):
+        self.push_elsewhere()
+        self.write(self.me, "other.py", "y = 1\n")
+        self.commit(self.me, "local commit")
+        code, out = self.run_tool(SYNC)
+        self.assertEqual(code, 1, out)
+        self.assertIn("git pull --rebase", out)
+
+    def test_not_on_main_stops(self):
+        self.git(self.me, "checkout", "-q", "-b", "feature")
+        code, out = self.run_tool(SYNC)
+        self.assertEqual(code, 1, out)
+        self.assertIn("feature", out)
+
+    # ── release_tag.py ───────────────────────────────────────────────────────
+    def tag_target(self, repo, tag):
+        return self.git(repo, "rev-parse", f"{tag}^{{commit}}")
+
+    def test_new_tag_on_head(self):
+        code, out = self.run_tool(TAG, "v28")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.tag_target(self.me, "v28"), self.head())
+        self.assertEqual(self.git(self.me, "cat-file", "-t", "v28"), "tag")           # annotated tag
+
+    def test_stale_local_tag_is_moved(self):
+        self.git(self.me, "tag", "-a", "v28", "-m", "v28")                           # 之前推送失敗留下的
+        old = self.head()
+        self.write(self.me, "app.py", "v = 5\n")
+        self.commit(self.me, "more fixes")
+        code, out = self.run_tool(TAG, "v28")
+        self.assertEqual(code, 0, out)
+        self.assertIn(old[:7], out)
+        self.assertEqual(self.tag_target(self.me, "v28"), self.head())
+
+    def test_already_released_is_not_pushed_again(self):
+        self.git(self.me, "tag", "-a", "v28", "-m", "v28")
+        self.git(self.me, "push", "-q", "origin", "v28")
+        released = self.head()
+        self.write(self.me, "app.py", "v = 6\n")
+        self.commit(self.me, "after release")
+        code, out = self.run_tool(TAG, "v28")
+        self.assertEqual(code, 2, out)
+        self.assertIn("APP_VERSION", out)
+        self.assertEqual(self.tag_target(self.me, "v28"), released)                  # 沒有被移動
+
+    def test_bad_tag_name(self):
+        self.assertEqual(self.run_tool(TAG, "V28 & echo x")[0], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

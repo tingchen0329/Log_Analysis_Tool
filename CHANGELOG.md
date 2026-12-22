@@ -38,11 +38,17 @@
 - 推送前隱私檢查補三個漏洞：二進位檔（`.xlsx` / `.pcap`）在 patch 裡沒有 `+++` 行、改名或複製的檔案、已 `git add -f` 的二進位檔，之前都不會被檔案類型 / 檔名規則擋下；改用 `git diff-tree --name-only --no-renames` 另外檢查檔名，並加入 `.db` / `.sqlite`
 - 移除誤提交的 `.coverage`（測試覆蓋率資料庫，只含程式路徑），並加入 `.gitignore`
 - GitHub Actions 最小權限：預設 `contents: read`，只有建立 Release 的工作有寫入權
+- 設備名稱比對：兩個名稱都帶「.」時只比完整名稱。之前用第一段比對，`TPE.F3.SW01` 與 `TPE.F3.SW02` 這類命名會在拓樸圖被併成同一台、光纖兩端與 Log 事件對端也可能對錯；沒帶網域的名稱對到多台時不配對（`HostIndex`）
+- Log 事件：`show logging` 與 `show logging logfile` 各自推算年份後再合併（跨年的 logfile 不會被算成未來的日期）
+- GUI：「分析 Log」同時產出介面健康檢查報表時，同名檔已存在（或正被 Excel 開著）改存成「名稱 (2).xlsx」；只有健康檢查報表寫入失敗時，訊息會說明維護報表已存好
+- `push_to_github.bat`：commit 訊息經由暫存檔交給 `git commit -F`，含 `"` `&` `|` `<` `>` `^` `%` `!` 括號與中文都不會出錯（之前含 `"` 會中斷、含 `&` 的 tag 會被當成指令執行）；tag 只接受 `v` + 數字；不在 main 分支時停止；推送前先執行 `tools/repo_sync.py` 跟 GitHub 同步
+- `push_release_tag.bat`：改由 `tools/release_tag.py` 建立 tag。GitHub 已發布同名 tag 時不再推送；只在本機、指向舊 commit 的 tag 改建在目前的 commit（之前會把舊 commit 的 tag 推上去，exe 用的是舊程式）
+- 新增 Windows 實機測試 `.github/workflows/bat-test.yml`：用暫存的本機 bare repo 當 GitHub，跑 9 個推送情境
 
 測試
 
 - 新增 `tests/make_logevent_fixtures.py` 與 4 份合成 Log（IOS-XE ×3、NX-OS）、22 個 Log 事件測試（130 → 152 個測試）；網頁版煙霧測試涵蓋 Log 事件
-- 程式檢視：新增 Log 重複行 / 合併、同一台設備兩份 Log、隱私檢查（二進位檔、改名）與 CLI 錯誤處理測試（152 → 163 個測試）
+- 程式檢視：新增 Log 重複行 / 合併、同一台設備兩份 Log、隱私檢查（二進位檔、改名）、CLI 錯誤處理、設備名稱比對、推送前同步與版本 tag 測試（152 → 178 個測試）
 
 ## V27
 
