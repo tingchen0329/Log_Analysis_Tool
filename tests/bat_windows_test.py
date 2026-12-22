@@ -7,6 +7,9 @@ Windows 實機測試兩個推送腳本（V28，由 .github/workflows/bat-test.ym
     python tests/bat_windows_test.py                  測目前的 .bat
     python tests/bat_windows_test.py --old <commit>   另外用舊版 .bat 跑同樣情境（對照用，預期失敗）
 
+舊版 push_to_github.bat 用 cmd 的 set /p 讀輸入，而 set /p 在 chcp 65001 下讀不到導向的輸入（只有鍵盤可以），
+所以對照時把舊版的 set /p 兩行拿掉，改由環境變數 MSG / TAG 帶入同樣的內容；其餘每一行都是舊版原文。
+
 只能在 Windows 執行（需要 cmd.exe）；其他平台直接略過。
 """
 import argparse
@@ -82,13 +85,14 @@ class Sandbox:
         git(other, "push", "-q", "origin", "HEAD:main")
 
     def bat(self, name, *lines):
-        """執行 .bat，鍵盤輸入由檔案餵入（UTF-8、CRLF）；回傳（結束代碼, 畫面輸出）。"""
+        """執行 .bat，鍵盤輸入由檔案餵入（UTF-8、CRLF），同樣內容也放在 MSG / TAG（舊版對照用）；回傳（結束代碼, 畫面輸出）。"""
         feed = os.path.join(self.tmp, "input.txt")
         with open(feed, "w", encoding="utf-8", newline="\r\n") as f:
             f.write("\n".join([*lines, "", "", ""]))
         with open(feed, "rb") as stdin:
+            env = dict(ENV, MSG=lines[0] if lines else "", TAG=lines[1] if len(lines) > 1 else "")
             r = subprocess.run(["cmd", "/d", "/c", os.path.join(self.repo, name)], cwd=self.repo, stdin=stdin,
-                               capture_output=True, env=ENV, timeout=180)
+                               capture_output=True, env=env, timeout=180)
         self.last = (r.stdout + r.stderr).decode("utf-8", "replace")
         return r.returncode, self.last
 
@@ -210,8 +214,8 @@ def main(argv=None) -> int:
     failed = 0
     diag = tempfile.mkdtemp()
     with open(os.path.join(diag, "d.bat"), "w", newline="\r\n") as f:
-        f.write("@echo off\nset /p A=\necho A=[%A%]\npython -c \"print('child')\"\nset /p B=\necho B=[%B%]\n"
-                "git --version >nul\nset /p C=\necho C=[%C%]\n")
+        f.write("@echo off\nset /p A=\necho A=[%A%]\nchcp 65001 >nul\nset /p B=\necho B(chcp 65001)=[%B%]\n"
+                "chcp 437 >nul\nset /p C=\necho C=[%C%]\n")
     with open(os.path.join(diag, "in.txt"), "w", newline="\r\n") as f:
         f.write("one\ntwo\nthree\n")
     with open(os.path.join(diag, "in.txt"), "rb") as stdin:
@@ -224,6 +228,9 @@ def main(argv=None) -> int:
     if args.old:
         old = {n: subprocess.run(["git", "show", f"{args.old}:{n}"], cwd=ROOT, capture_output=True, check=True).stdout
                for n in names}
+        keep = [ln for ln in old["push_to_github.bat"].split(b"\r\n")
+                if not ln.startswith((b'set "MSG="', b"set /p MSG=", b'set "TAG="', b"set /p TAG="))]
+        old["push_to_github.bat"] = b"\r\n".join(keep)          # 輸入改由環境變數帶入（見檔頭說明）
         print(f"\n== 對照：舊版 .bat（{args.old}，只供比較，不影響結果）==")
         for title, ok, detail in scenarios(old):
             print(f"[{'PASS' if ok else 'FAIL'}] {title}：{detail}")

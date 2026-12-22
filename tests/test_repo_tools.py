@@ -1,5 +1,6 @@
 """
-推送腳本的 Git 輔助工具（V28）：tools/repo_sync.py（推送前先跟 GitHub 同步）、tools/release_tag.py（建立版本 tag）。
+推送腳本的 Git 輔助工具（V28）：tools/repo_sync.py（推送前先跟 GitHub 同步）、tools/release_tag.py（建立版本 tag）、
+tools/push.py（push_to_github.bat 的實際步驟：commit 訊息、隱私檢查、tag、推送）。
 用暫存的 bare repo 當作 GitHub，另一份 clone 模擬「在別處（例：對話中）推送了新 commit」。
 """
 import os
@@ -12,6 +13,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SYNC = os.path.join(ROOT, "tools", "repo_sync.py")
 TAG = os.path.join(ROOT, "tools", "release_tag.py")
+PUSH = os.path.join(ROOT, "tools", "push.py")
 ENV = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t",
            GIT_COMMITTER_EMAIL="t@example.com", PYTHONIOENCODING="utf-8")
 
@@ -49,10 +51,27 @@ class RepoToolTest(unittest.TestCase):
         self.git(repo, "add", "-A")
         self.git(repo, "commit", "-q", "-m", msg)
 
-    def run_tool(self, script, *args):
+    def run_tool(self, script, *args, feed=""):
         r = subprocess.run([sys.executable, script, *args], cwd=self.me, env=ENV, capture_output=True, text=True,
-                           encoding="utf-8")
+                           encoding="utf-8", input=feed)
         return r.returncode, r.stdout + r.stderr
+
+    def remote_log(self):
+        return subprocess.run(["git", "--git-dir", self.remote, "log", "--format=%s", "main"], capture_output=True,
+                              text=True, encoding="utf-8").stdout.splitlines()
+
+    def remote_tags(self):
+        return subprocess.run(["git", "--git-dir", self.remote, "tag", "--list"], capture_output=True,
+                              text=True).stdout.split()
+
+    def ready_to_push(self):
+        """push.py 需要隱私檢查的清單（只在本機、不提交）。"""
+        shutil.copy(os.path.join(ROOT, "privacy_denylist.example"), self.me)
+        self.write(self.me, ".gitignore", "privacy_denylist.txt\n")
+        self.commit(self.me, "gitignore")
+        self.git(self.me, "push", "-q", "origin", "HEAD:main")
+        self.git(self.other, "pull", "-q", "origin", "main")
+        self.write(self.me, "privacy_denylist.txt", "ACMEQZ\n")
 
     def push_elsewhere(self, rel="app.py", text="v = 2\n"):
         self.write(self.other, rel, text)
@@ -158,6 +177,43 @@ class RepoToolTest(unittest.TestCase):
 
     def test_bad_tag_name(self):
         self.assertEqual(self.run_tool(TAG, "V28 & echo x")[0], 1)
+
+    # ── push.py（push_to_github.bat）────────────────────────────────────────
+    def test_push_special_characters_and_tag(self):
+        self.ready_to_push()
+        self.push_elsewhere("from_github.md", "x\n")                # GitHub 比較新：先同步再推
+        msg = 'fix(V28): 測試 "引號" & | < > ^ 100% ! (括號) 完成'
+        self.write(self.me, "app.py", "v = 7\n")
+        code, out = self.run_tool(PUSH, feed=f"{msg}\nv28\n")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.remote_log()[:2], [msg, "update from_github.md"])
+        self.assertIn("v28", self.remote_tags())
+
+    def test_push_rejects_bad_tag(self):
+        self.ready_to_push()
+        self.write(self.me, "app.py", "v = 8\n")
+        before = self.remote_log()
+        code, out = self.run_tool(PUSH, feed="change\nv1 & echo x\n")
+        self.assertEqual(code, 1, out)
+        self.assertIn("tag 格式", out)
+        self.assertEqual(self.remote_log(), before)                 # 沒有推送
+        self.assertEqual(self.remote_tags(), [])
+
+    def test_push_stops_on_privacy(self):
+        self.ready_to_push()
+        self.write(self.me, "notes.md", "ACMEQZ core\n")
+        before = self.remote_log()
+        code, out = self.run_tool(PUSH, feed="notes\n\n")
+        self.assertEqual(code, 1, out)
+        self.assertIn("隱私檢查沒有通過", out)
+        self.assertEqual(self.remote_log(), before)
+
+    def test_push_nothing_to_commit(self):
+        self.ready_to_push()
+        code, out = self.run_tool(PUSH, feed="msg\n\n")
+        self.assertEqual(code, 0, out)
+        self.assertIn("沒有變更可以 commit", out)
+        self.assertEqual(self.remote_log()[0], "gitignore")
 
 
 if __name__ == "__main__":

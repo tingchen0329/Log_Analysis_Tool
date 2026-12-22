@@ -551,7 +551,7 @@ tests/test_logevents.py        Log 事件交叉分析單元測試
 tests/make_logevent_fixtures.py  產生 Log 事件合成 Log（tests/fixtures/logevents/）
 tests/test_privacy_check.py    推送前隱私檢查單元測試
 tests/test_cli.py              CLI 錯誤處理單元測試（資料夾不存在、輸出路徑無法寫入）
-tests/test_repo_tools.py       推送前同步 / 建立版本 tag 單元測試
+tests/test_repo_tools.py       推送前同步 / 一鍵推送 / 建立版本 tag 單元測試
 tests/bat_windows_test.py      兩個 .bat 的 Windows 實機情境測試（由 bat-test.yml 在 GitHub Actions 執行）
 tests/compare_scenario.py      比對用的合成兩季情境（產生 tests/fixtures/compare_2026Q2/Q3.xlsx）
 tests/fixtures/                合成測試 Log 與範例報表（不含客戶資料）
@@ -566,6 +566,7 @@ build_exe.bat                  Windows 打包腳本
 push_to_github.bat             一鍵 commit / tag / 推送（先跟 GitHub 同步；commit 訊息可含任何符號與中文）
 push_release_tag.bat           發佈：自動讀取 APP_VERSION，更新本機 repo 並推送對應的 vXX tag（已發布就不再推）
 tools/privacy_check.py         推送前隱私檢查（兩個 .bat 推送前自動執行）
+tools/push.py                  一鍵推送的實際步驟（push_to_github.bat 執行）：同步 → commit → 隱私檢查 → tag → 推送
 tools/repo_sync.py             推送前先跟 GitHub 同步（push_to_github.bat 自動執行）
 tools/release_tag.py           建立版本 tag（push_release_tag.bat 自動執行）
 privacy_denylist.example       客戶關鍵字清單範本（複製成 privacy_denylist.txt，不會提交）
