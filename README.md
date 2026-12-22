@@ -4,7 +4,7 @@
 
 ![Python](https://img.shields.io/badge/Python-3.8%2B-blue?logo=python)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Web-lightgrey)
-![Version](https://img.shields.io/badge/Version-V28-green)
+![Version](https://img.shields.io/badge/Version-V29-green)
 
 ---
 
@@ -110,7 +110,7 @@ python Cisco_Log_Analysis.py <Log資料夾> --all -o 報表.xlsx
 
 👉 **https://tingchen0329.github.io/Log_Analysis_Tool/**
 
-1. 開啟網頁，等右上角顯示「就緒（V28）」。
+1. 開啟網頁，等右上角顯示「就緒（V29）」。
 2. 把 Log 資料夾或檔案拖曳到網頁（或按「選擇資料夾」「選擇檔案」，會一併讀取子資料夾）。
    展開「檔案清單」可取消不要分析的檔案（預設全選；「Select All」全選 ↔ 全不選；按住 Shift 可連續勾選）。
 3. 按「開始分析」→「下載 Excel 報表」（預設同時產出介面健康檢查報表，兩份都可下載）。
@@ -326,7 +326,7 @@ V28 起，介面健康檢查報表多三個分頁：**Log 事件**、**Log 事�
 
 ## 拓樸解析
 
-依每台設備 Log 裡的 CDP / LLDP 鄰居，自動畫出網路拓樸圖。設備清單與「分析 Log」相同（同一批 Log）。
+依每台設備 Log 裡的 CDP / LLDP 鄰居，自動畫出網路架構圖，並標出 Port-channel（LACP / PAgP / 靜態）與 vPC / VSX。設備清單與「分析 Log」相同（同一批 Log）。
 
 | 使用方式 | 操作 |
 |---|---|
@@ -334,23 +334,53 @@ V28 起，介面健康檢查報表多三個分頁：**Log 事件**、**Log 事�
 | 網頁版 | 「拓樸解析」標籤頁 →「開始解析」→ 頁內直接顯示（可另開新分頁或下載 HTML） |
 | Python CLI | `python Cisco_Log_Analysis.py <Log資料夾> --topology -o 拓樸圖.html` |
 
-**拓樸圖操作**（輸出是單一 HTML 檔，不連外、不需安裝，雙擊即可開啟，也可以直接寄給同事）
+輸出是單一 HTML 檔，不連外、不需安裝，雙擊即可開啟，也可以直接寄給同事。
 
-- 點設備：顯示型號、序號（Stack / HA 每台都列）、版本、管理 IP、類型、來源檔；沒有 Log 的鄰居顯示平台、IP、能力與在哪一台的哪個 port 發現
-- 點連線：顯示兩端 port、協定（CDP / LLDP）；同一對設備的多條線合在一起（例如兩條 uplink）
-- 拖曳設備、滾輪縮放、拖曳空白處平移；搜尋 Hostname / IP / 序號 / 型號；「連線清單」列出全部連線（可複製貼到 Excel）；匯出 SVG
-- 只接在同一台的 AP / IP 電話 / 終端收合成「AP ×4」這類群組，可一鍵展開
+**五種版面**（圖上方切換，會記住上次的選擇）
+
+| 版面 | 畫法 | 適合 |
+|---|---|---|
+| 1 三層式架構（預設） | 邊界 / 核心 / 匯聚 / 存取各一條橫帶；存取交換器掛在所屬匯聚的下方 | 平常看架構、放進維護報告 |
+| 2 邏輯簡圖 | vPC 兩台合成一台、同一組存取交換器合成一張卡，線上標總條數 | 給主管、簡報 |
+| 3 區塊圖 | 一組匯聚與它的存取交換器放同一個框，只畫到核心的線 | 依棟別 / 樓層看、列印 |
+| 4 左右樹狀 | 一台一列：名稱、型號、vPC / Po、兩端 port | 對線、查 port |
+| 5 放射狀 | 核心在中間、存取在外圈 | 看整體規模 |
+
+層級依 Cisco 的三層式架構（[Campus 設計模型](https://www.cisco.com/en/US/docs/solutions/Enterprise/Campus/Borderless_Campus_Network_1.0/BN_Campus_Models.html)）與 [Spine-Leaf 架構](https://www.cisco.com/c/en/us/products/collateral/switches/nexus-9000-series-switches/white-paper-c11-743245.html)：Spine 放在核心層、Leaf 放在匯聚層。
+
+**線的畫法**
+
+| 線 | 意思 |
+|---|---|
+| 灰色細線 | 單線（沒有 Port-channel） |
+| 藍色粗線 + 橢圓 | Port-channel，線上標兩端 Po 編號、協定、成員數（例：`Po20 ⇄ Po1 LACP ×2`） |
+| 紫色兩條線 + 橢圓 | vPC / VSX：同一組 Port-channel 接到兩台；存取交換器的卡片標 `vPC 編號 · Po ×條數` |
+| 紫色虛線框 + 粗線 | vPC 的兩台設備（標 Domain 與 peer-link） |
+| 橘紅色 | 需注意（見下方判斷規則） |
+
+**操作**
+
+- 類別開關：防火牆、路由器、邊界 / WAN 交換器、核心、匯聚、存取、WLC、AP、IP 電話、伺服器 / 終端、只有 MAC、未收 Log 的設備、帶外管理線（mgmt）各一個按鈕，點一下顯示 / 隱藏。預設只顯示網路設備
+- AP / 電話 / 終端不畫成獨立的節點：打開後以「AP 12」「電話 4」標在所接的交換器上，點交換器看名稱、IP 與 port
+- 點設備：型號、序號（Stack / HA 每台都列）、版本、管理 IP，圖上直接畫出它實際的每一條線與兩端 port；層級判斷不對時可在這裡改
+- 「清單」：設備間連線（含 Po / vPC）、AP / 電話 / 終端、只有 MAC 的鄰居，都可複製貼到 Excel
+- 搜尋 Hostname / IP / 序號 / MAC（MAC 會找到它接的交換器）；拖曳設備、滾輪縮放；匯出 SVG（可放進 Word / Visio）
 
 **判斷規則**
 
 | 項目 | 規則 |
 |---|---|
 | 同一台設備 | 有 Log 的設備以 Hostname 或序號對應（CDP Device ID 的網域、NX-OS 的「(序號)」會先去掉）；對端名稱是 MAC / 序號（沒設 System Name）時才改用 IP / MAC 對應 |
-| 同一條線 | 兩端都回報只畫一次；只有一端回報（例如對端沒放 Log、或對端沒開 CDP）時以虛線表示並提示要補收的指令 |
-| 注意（橘色） | 兩端 CDP 宣告的 Native VLAN 或 Duplex 不一致（Cisco CDP 會在 Log 顯示 `%CDP-4-NATIVE_VLAN_MISMATCH` / `DUPLEX_MISMATCH`） |
-| 沒有 Log 的鄰居類型 | CDP Capabilities（Router / Switch / Trans-Bridge / Host / Phone）、LLDP 能力代碼（B 橋接、R 路由、T 電話、W 無線 AP、S 終端）與平台名稱 |
+| 只有 MAC、無法識別 | 鄰居的名稱就是 MAC，也沒有平台 / 描述：多半是電腦網卡自己送的 LLDP。不畫進圖，列在「清單」裡（MAC 與所接的 port） |
+| 層級 | 防火牆 / 路由器 / WLC → 邊界；其餘依序看名稱（core、spine、leaf、dist、agg、acc、wan…）→ 型號（例：C9336C 為 Spine、C93180YC 為 Leaf、C9200L 為存取）→ 連線位置（接最多交換器的為核心） |
+| Port-channel | `show etherchannel summary` / `show port-channel summary` 優先，沒收時從 running-config（`channel-group`）與 `show interfaces`（Members in this channel）判斷 |
+| vPC 是哪兩台 | peer-link 成員 port 的 CDP 鄰居 → `peer-keepalive destination` 的 IP → 同一個 Domain 剛好兩台；對端沒收 Log 時，同一個 Po 接到兩台設備也視為 vPC / MLAG |
+| 管理線 | 任一端是 mgmt0（Catalyst 為 Gi0/0、Fa0）：另成一類、不參與層級判斷，預設不顯示 |
+| 同一條線 | 兩端都回報只畫一次；只有一端回報時以虛線表示並提示要補收的指令 |
+| 需注意 | 兩端 CDP 宣告的 Native VLAN 或 Duplex 不一致（`%CDP-4-NATIVE_VLAN_MISMATCH` / `DUPLEX_MISMATCH`）；Port-channel 成員沒有綁定（s suspended、I individual、D down）；vPC 狀態 down；兩端 Log 都有、但只有一端設 Port-channel |
+| 沒有 Log 的鄰居類型 | CDP Capabilities（Router / Switch / Trans-Bridge / Host / Phone）、LLDP 能力代碼（B 橋接、R 路由、T 電話、W 無線 AP、S 終端）與平台名稱；VMware / Linux / Windows 主機即使宣告 Bridge 也歸為伺服器 |
 
-**需要的指令**：Cisco `show cdp neighbors detail`、`show lldp neighbors detail`；AireOS / C1300 `show cdp neighbors detail`；AOS-CX `show lldp neighbor-info detail`。
+**需要的指令**：Cisco `show cdp neighbors detail`、`show lldp neighbors detail`、`show etherchannel summary`（NX-OS 為 `show port-channel summary`、`show vpc`）；AireOS / C1300 `show cdp neighbors detail`；AOS-CX `show lldp neighbor-info detail`。
 FortiGate 目前不解析鄰居，連線由對端交換器的 LLDP 帶出（FortiGate 介面需開啟 LLDP 傳送：`set lldp-transmission enable`）。
 
 ---
@@ -382,6 +412,8 @@ show interfaces transceiver detail
 ! 光纖鏈路（V26）：對端是誰，兩端 Log 都放入才算得出鏈路損耗
 show cdp neighbors detail
 show lldp neighbors detail
+! 拓樸圖的 Port-channel（V29）
+show etherchannel summary
 ! C9800 另需
 show chassis
 show redundancy
@@ -431,6 +463,9 @@ show interface transceiver details
 ! 光纖鏈路（V26）
 show cdp neighbors detail
 show lldp neighbors detail
+! 拓樸圖的 Port-channel / vPC（V29）
+show port-channel summary
+show vpc
 ```
 
 ### Cisco Catalyst 1300
@@ -547,6 +582,7 @@ tests/make_interface_fixtures.py  產生介面健康檢查合成 Log（tests/fix
 tests/make_fiber_fixtures.py   產生光纖鏈路合成 Log（tests/fixtures/fiber/，兩端以 CDP / LLDP 配對）
 tests/test_topology.py         拓樸解析單元測試
 tests/make_topology_fixtures.py  產生拓樸合成 Log（tests/fixtures/topology/）
+tests/make_topology_vpc_fixtures.py  產生 Spine-Leaf + vPC 合成 Log（tests/fixtures/topology_vpc/；--large 產生約 70 台的大型環境）
 tests/test_logevents.py        Log 事件交叉分析單元測試
 tests/make_logevent_fixtures.py  產生 Log 事件合成 Log（tests/fixtures/logevents/）
 tests/test_privacy_check.py    推送前隱私檢查單元測試

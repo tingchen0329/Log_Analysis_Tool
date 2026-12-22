@@ -127,7 +127,8 @@ class TestBuildTopology(unittest.TestCase):
 
     def test_stats(self):
         st = self.topo["stats"]
-        self.assertEqual((st["managed"], st["external"], st["links"], st["warn"]), (7, 2, 16, 1))
+        self.assertEqual((st["managed"], st["external"], st["links"], st["warn"]), (7, 2, 8, 1))
+        self.assertEqual((st["grouped"], st["unidentified"], st["lags"], st["pairs"], st["mgmt"]), (8, 0, 0, 0, 0))
         self.assertIn("TOPO-FW", self.topo["no_neighbor"])
         self.assertTrue(any(line.startswith("拓樸解析完成：7 台有 Log 的設備") for line in self.logs))
 
@@ -164,17 +165,217 @@ class TestBuildTopology(unittest.TestCase):
         wlc = self.by_label["WLC-C9800"]
         self.assertEqual((wlc["kind"], wlc["role"]), ("external", "wlc"))
 
-    def test_groups(self):
-        labels = sorted(n["label"] for n in self.topo["nodes"] if n["kind"] == "group")
-        self.assertEqual(labels, ["AP ×1", "AP ×4", "IP 電話 ×3"])
-        acc_ap = self.link("TOPO-ACC-1", "AP ×4")
-        self.assertEqual(len(acc_ap["ports"]), 4)
-        self.assertTrue(all(p.get("member") for p in acc_ap["ports"]))
+    def test_endpoints_are_attached_not_drawn(self):
+        """AP / 電話不畫成節點，依類型收在所接的交換器上（清單保留名稱、IP、port）。"""
+        ends = {(self.by_id[g["parents"][0]]["label"], g["cat"]): g["members"] for g in self.topo["ends"]}
+        self.assertEqual({k: len(v) for k, v in ends.items()},
+                         {("TOPO-ACC-1", "ap"): 4, ("TOPO-ACC-1", "phone"): 3, ("TOPO-CX", "ap"): 1})
+        self.assertEqual(ends[("TOPO-ACC-1", "ap")][0]["port"], "TOPO-ACC-1 Gi1/0/1")
+        self.assertTrue(all(n["role"] in cla.TOPO_INFRA_ROLES for n in self.topo["nodes"]))
+
+    def test_tiers(self):
+        tiers = {n["label"]: n["tier"] for n in self.topo["nodes"]}
+        self.assertEqual(tiers, {"TOPO-FW": "edge", "WLC-C9800": "edge", "TOPO-CORE": "core", "TOPO-DIST-A": "dist",
+                                 "TOPO-DIST-B": "dist", "TOPO-ACC-1": "access", "TOPO-CX": "access",
+                                 "HP-OFFICE-SW": "access", "TOPO-C1300": ""})
 
     def test_every_link_points_to_existing_nodes(self):
         for l in self.topo["links"]:
             self.assertIn(l["a"], self.by_id)
             self.assertIn(l["b"], self.by_id)
+
+
+PO_IOS = """Group  Port-channel  Protocol    Ports
+------+-------------+-----------+-----------------------------------------------
+1      Po1(SU)         LACP      Te1/1/1(P)     Te2/1/1(P)     Te3/1/1(s)
+                                 Te4/1/1(P)
+2      Po2(SD)          -        Gi1/0/1(D)
+"""
+PO_NX = """--------------------------------------------------------------------------------
+Group Port-       Type     Protocol  Member Ports
+      Channel
+--------------------------------------------------------------------------------
+1     Po1(SU)     Eth      LACP      Eth1/53(P)   Eth1/54(P)
+40    Po40(SU)    Eth      NONE      Eth1/10(P)
+"""
+VPC = """Legend:
+                (*) - local vPC is down, forwarding via vPC peer-link
+
+vPC domain id                     : 100
+Peer status                       : peer adjacency formed ok
+vPC keep-alive status             : peer is alive
+vPC role                          : secondary, operational primary
+Number of vPCs configured         : 2
+
+vPC Peer-link status
+---------------------------------------------------------------------
+id    Port   Status Active vlans
+--    ----   ------ -------------------------------------------------
+1     Po1    up     1-2,10
+
+vPC status
+----------------------------------------------------------------------------
+Id    Port          Status Consistency Reason                Active vlans
+--    ------------  ------ ----------- ------                ---------------
+20    Po20          up     success     success               1-2,10
+33    Po33          down*  failed      Peer does not have    -
+                                       corresponding vPC
+"""
+
+
+class TestPortChannel(unittest.TestCase):
+    def test_etherchannel_summary(self):
+        d = cla.DeviceLags()
+        cla.parse_po_summary(PO_IOS, d)
+        self.assertEqual(d.lags["Po1"].members, {"te1/1/1": "P", "te2/1/1": "P", "te3/1/1": "s", "te4/1/1": "P"})
+        self.assertEqual((d.lags["Po1"].proto, d.lags["Po1"].state, d.lags["Po2"].proto), ("LACP", "SU", "靜態"))
+
+    def test_nxos_summary_and_vpc(self):
+        d = cla.DeviceLags()
+        cla.parse_po_summary(PO_NX, d)
+        cla.parse_vpc(VPC, d)
+        self.assertEqual(d.lags["Po1"].members, {"eth1/53": "P", "eth1/54": "P"})
+        self.assertEqual((d.kind, d.domain, d.role), ("vPC", "100", "secondary, operational primary"))
+        self.assertTrue(d.lags["Po1"].peer_link)
+        self.assertEqual((d.lags["Po20"].vpc, d.lags["Po33"].vpc, d.lags["Po33"].vpc_state), ("20", "33", "down"))
+        self.assertFalse(d.lags["Po20"].peer_link)
+        empty = cla.DeviceLags()
+        cla.parse_vpc("vPC domain id                     : Not configured\n", empty)
+        self.assertEqual(empty.kind, "")
+
+    def test_config_only(self):
+        """摘要指令沒收：從 running-config 判斷。"""
+        d = cla.DeviceLags()
+        cla.parse_lag_config("vpc domain 10\n  peer-keepalive destination 192.0.2.2 source 192.0.2.1\n"
+                             "interface port-channel1\n  vpc peer-link\ninterface port-channel20\n  vpc 20\n"
+                             "interface Ethernet1/1\n  channel-group 20 mode active\n"
+                             "interface Ethernet1/53\n  channel-group 1\n", d, "NX-OS")
+        self.assertEqual((d.domain, d.ka_dst), ("10", "192.0.2.2"))
+        self.assertEqual((d.lags["Po20"].vpc, d.lags["Po20"].proto, d.lags["Po1"].proto), ("20", "LACP", "靜態"))
+        self.assertEqual(d.of_port()["eth1/53"].name, "Po1")
+
+    def test_aoscx_vsx_config(self):
+        d = cla.DeviceLags()
+        cla.parse_lag_config("vsx\n    inter-switch-link lag 256\n    role primary\n"
+                             "    keepalive peer 192.0.2.2 source 192.0.2.1 vrf KA\n"
+                             "interface lag 1 multi-chassis\n    lacp mode active\ninterface lag 256\n    lacp mode active\n"
+                             "interface 1/1/1\n    lag 1\ninterface 1/1/49\n    lag 256\n", d, "Aruba")
+        self.assertEqual((d.kind, d.role, d.ka_dst), ("VSX", "primary", "192.0.2.2"))
+        self.assertEqual((d.lags["lag1"].vpc, d.lags["lag256"].peer_link), ("1", True))
+        self.assertEqual(d.of_port()["1/1/1"].name, "lag1")
+
+
+class TestVpcTopology(unittest.TestCase):
+    """Spine-Leaf + vPC 合成環境（tests/make_topology_vpc_fixtures.py）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.topo = cla.analyze_topology(os.path.join(HERE, "fixtures", "topology_vpc"), log=lambda _m: None)
+        cls.id = {n["label"]: n["id"] for n in cls.topo["nodes"]}
+
+    def bundle(self, a, b):
+        (link,) = [ln for ln in self.topo["links"] if {ln["a"], ln["b"]} == {self.id[a], self.id[b]}]
+        return link, link["bundles"][0]
+
+    def test_pair(self):
+        (p,) = self.topo["pairs"]
+        self.assertEqual({p["a"], p["b"]}, {self.id["VPC-LEAF-1"], self.id["VPC-LEAF-2"]})
+        self.assertEqual((p["kind"], p["domain"], p["peer_link"], p["keepalive"]), ("vPC", "10", "Po1", "peer is alive"))
+        _, b = self.bundle("VPC-LEAF-1", "VPC-LEAF-2")
+        self.assertEqual((b["n"], b["proto"], b["peer_link"]), (2, "LACP", True))
+
+    def test_vpc_member_links(self):
+        for leaf in ("VPC-LEAF-1", "VPC-LEAF-2"):
+            link, b = self.bundle(leaf, "VPC-ACC-1")
+            mine = b["b"] if link["b"] == self.id["VPC-ACC-1"] else b["a"]
+            self.assertEqual((b["vpc"], b["mlag"], mine), ("11", True, "Po1"))
+        _, single = self.bundle("VPC-LEAF-1", "VPC-ACC-3")
+        self.assertEqual((single["a"], single["b"], single["vpc"]), ("", "", ""))
+
+    def test_suspended_member_is_flagged(self):
+        notes = [p["notes"] for ln in self.topo["links"] for p in ln["ports"] if p["notes"]]
+        self.assertEqual(notes, [["VPC-ACC-2 Te1/1/2 沒有綁進 Po1（s = suspended）"]])
+
+    def test_mac_only_neighbors_are_not_merged_or_drawn(self):
+        """舊版以第一個「.」切開：aabb.cc10.0001 只剩 aabb，同廠牌的電腦全部併成一台。"""
+        macs = sorted(m["name"] for g in self.topo["ends"] if g["cat"] == "mac" for m in g["members"])
+        self.assertEqual(macs, ["aabb.cc10.0001", "aabb.cc10.0002", "aabb.cc10.0003", "aabb.cc10.0011", "aabb.cc10.0012",
+                                "aabb.cc20.0001"])
+        self.assertFalse([n["label"] for n in self.topo["nodes"] if cla.is_mac_name(n["label"])])
+        aps = [m["name"] for g in self.topo["ends"] if g["cat"] == "ap" for m in g["members"]]
+        self.assertEqual(aps, ["APAABB.CC00.0A01", "APAABB.CC00.0A02"])
+
+    def test_tiers(self):
+        tiers = {n["label"]: n["tier"] for n in self.topo["nodes"]}
+        self.assertEqual([tiers[k] for k in ("VPC-SPINE-1", "VPC-LEAF-1", "VPC-LEAF-2", "VPC-ACC-1")], ["core", "dist", "dist", "access"])
+
+    def test_cached_results_are_not_modified(self):
+        """同一批解析結果會重複使用：建兩次拓樸，結果要相同。"""
+        _, _, results = cla.analyze_folder(os.path.join(HERE, "fixtures", "topology_vpc"), log=lambda _m: None)
+        self.assertEqual(json.dumps(cla.build_topology(results)), json.dumps(cla.build_topology(results)))
+
+
+class TestIdentity(unittest.TestCase):
+    def test_mac_names(self):
+        for name in ("aabb.cc10.0001", "aa:bb:cc:10:00:01", "AA-BB-CC-10-00-01", "aabbcc100001"):
+            self.assertTrue(cla.is_mac_name(name), name)
+        for name in ("LAB-FACADE-12-34", "SW01", "APAABB.CC00.0A01", "TPE.F3.SW01"):
+            self.assertFalse(cla.is_mac_name(name), name)
+
+    def test_identified(self):
+        mk = lambda name, **kw: cla.Neighbor("Gi1/0/1", name, "x", "LLDP", **kw)
+        self.assertFalse(cla.neighbor_identified(mk("aabb.cc10.0001", caps="B")))
+        self.assertTrue(cla.neighbor_identified(mk("aabb.cc10.0001", desc="HP LaserJet")))
+        self.assertTrue(cla.neighbor_identified(mk("SW-1")))
+        self.assertEqual(cla.neighbor_role(mk("srv", caps="B,R", desc="Ubuntu 22.04.4 LTS Linux 5.15.0")), "host")
+        self.assertEqual(cla.neighbor_role(mk("esx", caps="B", desc="VMware ESX Releasebuild-0")), "host")
+
+    def test_lldp_null_system_name(self):
+        """NX-OS 對沒送的欄位印 null：不可把所有鄰居當成同一台叫 null 的設備。"""
+        text = ("Chassis id: aabb.cc20.0001\nPort id: aabb.cc20.0001\nLocal Port id: Eth1/20\nPort Description: null\n"
+                "System Name: null\nSystem Description: null\nManagement Address: null\n\n")
+        (n,) = cla.parse_lldp_neighbors(text)
+        self.assertEqual((n.name, n.desc), ("aabb.cc20.0001", ""))
+
+    def test_same_generic_name_different_devices(self):
+        ext = cla._Externals()
+        mk = lambda name, mac, caps: cla.Neighbor("Gi1/0/1", name, "x", "LLDP", chassis=mac, caps=caps)
+        a, b = ext.get(mk("Switch", "aabb.cc00.0001", "B")), ext.get(mk("Switch", "aabb.cc00.0002", "B"))
+        self.assertIsNot(a, b)
+        self.assertIs(ext.get(mk("SW-9", "aabb.cc00.0003", "B")), ext.get(mk("SW-9.example.com", "aabb.cc00.0004", "B")))
+
+
+class TestTiers(unittest.TestCase):
+    @staticmethod
+    def tiers(models, links, pairs=()):
+        nodes = [{"id": k, "label": k, "role": "firewall" if k.startswith("FW") else "switch", "sub": m} for k, m in models.items()]
+        lk = [{"a": a, "b": b, "mgmt": bool(rest)} for a, b, *rest in links]
+        cla.infer_tiers(nodes, lk, [{"a": a, "b": b} for a, b in pairs])
+        return {n["id"]: n["tier"] for n in nodes}
+
+    def test_no_name_hint_uses_model_and_position(self):
+        """名稱看不出層級：接最多交換器的是核心，其他依型號與位置。"""
+        t = self.tiers({"SW1": "C9300-48P", **{f"SW{i}": "C9200L-48T-4X" for i in range(2, 7)}}, [("SW1", f"SW{i}") for i in range(2, 7)])
+        self.assertEqual(t["SW1"], "core")
+        self.assertEqual({t[f"SW{i}"] for i in range(2, 7)}, {"access"})
+
+    def test_nexus_pair_without_names(self):
+        t = self.tiers({"NX-A": "N9K-C9336C-FX2", "NX-B": "N9K-C93180YC-FX3", "NX-C": "N9K-C93180YC-FX3", "S1": "C9200L-24P-4X", "FW1": "FortiGate"},
+                       [("NX-A", "NX-B"), ("NX-A", "NX-C"), ("NX-B", "S1"), ("NX-C", "S1"), ("FW1", "NX-A")], [("NX-B", "NX-C")])
+        self.assertEqual(t, {"NX-A": "core", "NX-B": "dist", "NX-C": "dist", "S1": "access", "FW1": "edge"})
+
+    def test_management_links_do_not_decide_tier(self):
+        """管理交換器接到每一台的 mgmt0：不可因此變成核心。"""
+        t = self.tiers({"SYS": "C9200L-48T-4X", "CORE1": "N9K-C9336C-FX2", "LEAF1": "N9K-C93180YC-FX3", "LEAF2": "N9K-C93180YC-FX3"},
+                       [("SYS", "CORE1", 1), ("SYS", "LEAF1", 1), ("SYS", "LEAF2", 1), ("SYS", "LEAF1"), ("CORE1", "LEAF1"), ("CORE1", "LEAF2")])
+        self.assertEqual((t["SYS"], t["CORE1"], t["LEAF1"]), ("access", "core", "dist"))
+
+    def test_management_ports(self):
+        sw, rt = {"role": "switch"}, {"role": "router"}
+        self.assertTrue(cla._is_mgmt_port(cla._port_key("mgmt0"), sw))
+        self.assertTrue(cla._is_mgmt_port(cla._port_key("GigabitEthernet0/0"), sw))
+        self.assertFalse(cla._is_mgmt_port(cla._port_key("GigabitEthernet0/0"), rt))
+        self.assertFalse(cla._is_mgmt_port(cla._port_key("Gi1/0/1"), sw))
 
 
 class TestHostNames(unittest.TestCase):

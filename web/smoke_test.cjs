@@ -279,7 +279,7 @@ async function main() {
     context.onmessage({ data: { type: "topology", key, cached: true, files: [] } });
     const topo = await waitFor(isNew, "拓樸解析");
     if (messages.filter((m) => m.type === "progress").length !== progressCount) fail("拓樸解析沒有沿用快取（又解析了一次）");
-    if (topo.stats.managed !== 7 || topo.stats.warn !== 1 || !topo.html.includes("TOPO-CORE")) {
+    if (topo.stats.managed !== 7 || topo.stats.warn !== 1 || topo.stats.links !== 8 || !topo.html.includes("TOPO-CORE")) {
       fail(`拓樸解析結果不符：${JSON.stringify(topo.stats)}`);
     }
     isNew = fresh("health-done");
@@ -288,6 +288,19 @@ async function main() {
     if (JSON.stringify(hc2.stats) !== JSON.stringify(both.health.stats)) fail("快取的健康檢查結果與同時產出的不同");
     console.log(`✓ 拓樸解析：${topo.stats.managed} 台設備、${topo.stats.links} 條連線、${topo.stats.warn} 條需注意；` +
                 "分析 / 健康檢查 / 拓樸共用同一次解析");
+  }
+  // vPC / Port-channel（V29）：topology_vpc/ 子資料夾
+  const VFX = path.join(LOGS, "topology_vpc");
+  if (fs.existsSync(VFX)) {
+    const vpcFiles = fs.readdirSync(VFX).map((name) => {
+      const buf = fs.readFileSync(path.join(VFX, name));
+      return { name, data: buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) };
+    });
+    const seen = new Set(messages.filter((m) => m.type === "topology-done"));
+    context.onmessage({ data: { type: "topology", files: vpcFiles } });
+    const s = (await waitFor((m) => m.type === "topology-done" && !seen.has(m), "vPC 拓樸")).stats;
+    if (s.pairs !== 1 || s.lags !== 5 || s.unidentified !== 6 || s.warn !== 1) fail(`vPC / Port-channel 結果不符：${JSON.stringify(s)}`);
+    console.log(`✓ vPC / Port-channel：vPC ${s.pairs} 對、Port-channel ${s.lags} 組；${s.unidentified} 個只有 MAC 的鄰居不畫進圖`);
   }
   // Log 事件（V28）：logevents/ 子資料夾 → 健康檢查結果帶 logEvents，報表多三個 Log 分頁
   const LFX = path.join(LOGS, "logevents");

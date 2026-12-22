@@ -2,6 +2,33 @@
 
 > 註：V19 起重新整理版號。2026/05 舊版 README 內的「V20～V24」是舊編號，與下列版本內容不同。
 
+## V29
+
+拓樸解析改版（使用者回饋：設備一多就看不懂，還畫進一堆只有 MAC 的設備）
+
+問題修正
+
+- 同廠牌的不同電腦被併成同一台：鄰居名稱以第一個「.」切開比對，`aabb.cc10.0001` 只剩 `aabb`，圖上會出現一個 MAC 連到幾十台交換器；Cisco 預設名稱的 AP（`APxxxx.xxxx.xxxx`）、帶「.」的未收 Log 設備也一樣。改以完整 MAC / 完整名稱判斷
+- 只有 MAC（沒有名稱、平台、描述）的鄰居不再畫進圖，列在「清單」；NX-OS LLDP 沒送的欄位印 `null`，不再當成名稱
+- mgmt0 / Gi0/0 管理線與業務線分開，預設不顯示：管理交換器接到每一台設備，會把整張圖連成一團，也會被誤認成核心
+- VMware / Linux / Windows 主機宣告 Bridge 能力時不再當成交換器；沒設定名稱、都叫 Switch 的設備不再併成一台
+- 主機名稱剛好湊滿 12 個十六進位字元（例：`LAB-FACADE-12-34`）不再被當成 MAC
+- 同一個 port 上 CDP 與 LLDP 回報的是同一台（對端 port 寫法不同）時合併，不重複計算
+
+新功能
+
+- Port-channel：解析 `show etherchannel summary` / `show port-channel summary` / running-config / `show interfaces`，同一組 Po 畫成一條並標兩端 Po 編號、LACP / PAgP / 靜態、成員數
+- vPC（`show vpc`、running-config）與 AOS-CX VSX：兩台畫成一對，標 Domain、peer-link；存取交換器標 vPC 編號
+- 需注意新增：Port-channel 成員沒有綁定、vPC down、只有一端設 Port-channel
+- 五種版面：三層式架構（預設）、邏輯簡圖、區塊圖、左右樹狀、放射狀
+- 每一類設備各一個開關；層級自動判斷（名稱 → 型號 → 連線位置），可在資訊卡手動調整
+- 點設備時畫出它實際的每一條線與兩端 port；清單可複製到 Excel；搜尋支援 MAC
+- 網頁版：有新版本而且還沒選檔案時自動換成新版（之前要手動重新整理，容易一直用到舊版）
+
+測試
+
+- 新增 `tests/make_topology_vpc_fixtures.py` 與 6 份合成 Log；拓樸測試 18 → 37 個（全部 182 → 201 個）；網頁版煙霧測試涵蓋 vPC / Port-channel
+
 ## V28
 
 新功能：Log 事件（show logging 交叉分析）

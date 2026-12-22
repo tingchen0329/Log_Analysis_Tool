@@ -118,7 +118,9 @@
   .offline-note.update { color: var(--accent); font-weight: 600; cursor: pointer; text-decoration: underline; }
   label.also { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 13px; color: var(--muted); cursor: pointer; }
   label.also input { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); }
-  .topo-frame { width: 100%; height: min(78vh, 900px); border: 1px solid var(--line); border-radius: 10px; margin-top: 10px;
+  /* 拓樸圖很寬：結果區用滿瀏覽器寬度（其他區塊維持閱讀寬度） */
+  #result-topology { width: min(calc(100vw - 40px), 2200px); position: relative; left: 50%; transform: translateX(-50%); }
+  .topo-frame { width: 100%; height: max(620px, min(86vh, 1100px)); border: 1px solid var(--line); border-radius: 10px; margin-top: 10px;
                 background: var(--bg); }
   .files-box { margin: 6px 0 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
   .files-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 6px 10px;
@@ -467,12 +469,14 @@
         <div class="status" id="status-topology" aria-live="polite">正在準備執行環境…</div>
       </div>
     </div>
-    <p class="hint-left">依各設備 Log 裡的 CDP / LLDP 鄰居畫出拓樸圖；點設備看型號、序號、版本、管理 IP，點連線看兩端 port。
-      沒有放進來的鄰居（AP、IP 電話、未收 Log 的交換器）也會畫出來，AP / 電話會依連接的交換器收合。</p>
+    <p class="hint-left">依各設備 Log 裡的 CDP / LLDP 鄰居畫出架構圖，並標出 Port-channel（LACP）與 vPC。有 5 種版面可切換（三層式、邏輯簡圖、區塊圖、左右樹狀、放射狀），
+      每一類設備都可以單獨開關。AP / 電話 / 終端收在所接的交換器上；只有 MAC、無法識別的鄰居預設不顯示，可在「清單」查它接在哪個 port。</p>
     <details class="hint-left cmds">
       <summary>各平台要收的指令</summary>
       <ul>
-        <li>Cisco IOS / IOS-XE / C9800 / NX-OS：<code>show cdp neighbors detail</code>、<code>show lldp neighbors detail</code></li>
+        <li>Cisco IOS / IOS-XE / C9800：<code>show cdp neighbors detail</code>、<code>show lldp neighbors detail</code>、<code>show etherchannel summary</code></li>
+        <li>Cisco NX-OS：<code>show cdp neighbors detail</code>、<code>show lldp neighbors detail</code>、<code>show port-channel summary</code>、<code>show vpc</code></li>
+        <li>Port-channel / vPC：上面的 summary 指令沒收時，改從 <code>show running-config</code> 與 <code>show interfaces</code> 判斷</li>
         <li>Aruba AOS-CX：<code>show lldp neighbor-info detail</code>（或 <code>show lldp neighbor-info</code>）</li>
         <li>Cisco AireOS / C1300：<code>show cdp neighbors detail</code></li>
         <li>FortiGate：鄰居指令尚未支援，會由連到它的交換器那端畫出連線</li>
@@ -867,6 +871,11 @@
       if (!e.data || e.data.type !== "offline-ready") return;
       const note = $("offline-note");
       if (hadController && e.data.updated) {
+        // 剛開網頁、還沒選任何檔案：直接換成新版（不用手動重新整理）；每個版本只自動重整一次
+        const once = "nat-reload-" + e.data.build;
+        let done = true;
+        try { done = !!sessionStorage.getItem(once); sessionStorage.setItem(once, "1"); } catch (err) { /* 不能記錄就不自動重整 */ }
+        if (!done && !running && !selected.size && ![...document.querySelectorAll("input[type=file]")].some((i) => i.files.length)) { location.reload(); return; }
         note.textContent = "已下載新版本，重新整理頁面即可使用";
         note.className = "offline-note update";
         note.onclick = () => location.reload();
@@ -1181,8 +1190,9 @@
     link.download = m.fileName;
     $("topo-frame").srcdoc = m.html;
     const s = m.stats;
-    const chips = [["有 Log 的設備", s.managed, "lv-0"], ["未收 Log 的設備", s.external, "lv-x"],
-                   ["AP / 電話 / 終端（收合）", s.grouped, "lv-x"], ["連線", s.links, "lv-x"]];
+    const chips = [["有 Log 的設備", s.managed, "lv-0"], ["未收 Log 的網路設備", s.external, "lv-x"], ["設備間連線", s.links, "lv-x"],
+                   ["Port-channel", s.lags, "lv-x"], ["vPC / VSX", s.pairs, "lv-x"], ["AP / 電話 / 終端", s.grouped, "lv-x"]];
+    if (s.unidentified) chips.push(["只有 MAC（不顯示）", s.unidentified, "lv-x"]);
     if (s.warn) chips.push(["需注意的連線", s.warn, "lv-2"]);
     if (m.noNeighbor.length) chips.push(["沒有鄰居資料", m.noNeighbor.length, "lv-1"]);
     $("chips-topology").replaceChildren(...chips.map(([k, v, cls]) => {

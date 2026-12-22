@@ -1,0 +1,330 @@
+"""
+產生「Spine-Leaf + vPC + Port-channel」的合成 Log（假資料：文件保留 IP、虛構序號與 MAC）。
+
+  python tests/make_topology_vpc_fixtures.py                 → tests/fixtures/topology_vpc/（6 台，單元測試用）
+  python tests/make_topology_vpc_fixtures.py --large <資料夾>  → 約 70 台的大型環境（檢查版面可讀性用，不提交）
+
+小型情境（指令輸出依 Cisco NX-OS / IOS-XE 官方格式）：
+  VPC-SPINE-1 ── VPC-LEAF-1 ══ peer-link Po1 ══ VPC-LEAF-2（vPC Domain 10）
+                    ├─ vPC 11 ─┴── VPC-ACC-1（Po1 LACP ×2）：AP ×2（Cisco 預設名稱）、同廠牌 MAC 的電腦 ×3
+                    ├─ vPC 12 ─┴── VPC-ACC-2（Po1 其中一條 suspended）
+                    └── VPC-ACC-3（單一上行，沒有 Port-channel）── VMware 主機 ×1
+"""
+import argparse
+import os
+import sys
+from collections import defaultdict
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from make_interface_fixtures import FX  # noqa: E402
+from make_topology_fixtures import cdp  # noqa: E402
+
+OUT = os.path.join(FX, "topology_vpc")
+LONG = {"Eth": "Ethernet", "Te": "TenGigabitEthernet", "Gi": "GigabitEthernet", "Twe": "TwentyFiveGigE"}
+
+
+def long_name(port):
+    head = port.rstrip("0123456789/.")
+    return LONG.get(head, head) + port[len(head):]
+
+
+def lldp_mac(local, mac, nxos=False):
+    """只有 MAC 的 LLDP 鄰居（電腦網卡自己送的 LLDP：沒有 System Name / Description）。"""
+    if nxos:
+        return (f"Chassis id: {mac}\nPort id: {mac}\nLocal Port id: {local}\nPort Description: null\nSystem Name: null\n"
+                "System Description: null\nTime remaining: 3500 seconds\nSystem Capabilities: null\n"
+                "Enabled Capabilities: null\nManagement Address: null\nVlan ID: not advertised\n\n")
+    return (f"------------------------------------------------\nLocal Intf: {local}\nChassis id: {mac}\nPort id: {mac}\n"
+            "Port Description - not advertised\nSystem Name - not advertised\nSystem Description - not advertised\n\n"
+            "Time remaining: 3500 seconds\nSystem Capabilities - not advertised\nEnabled Capabilities - not advertised\n"
+            "Management Addresses - not advertised\n\n")
+
+
+class Net:
+    """設備、連線、Port-channel → 每台一份 Log。"""
+
+    def __init__(self):
+        self.dev = {}
+        self.links = []
+        self.lags = defaultdict(dict)           # host → {Po 編號: dict(ports, proto, flags, vpc, peer)}
+        self.extra = defaultdict(str)           # host → 額外的 CDP / LLDP 鄰居（AP、電話、終端）
+        self.vpc = {}                           # host → dict(domain, role, peer_ip, my_ip)
+        self.other = {}                         # 未收 Log 的設備：host → (platform, caps, ip)
+
+    def add(self, host, kind, model, ip, units=1):
+        self.dev[host] = dict(kind=kind, model=model, ip=ip, units=units, n=len(self.dev) + 1)
+
+    def link(self, a, pa, b, pb):
+        self.links.append((a, pa, b, pb))
+
+    def lag(self, host, po, ports, proto="LACP", flags=None, vpc=None, peer=False):
+        self.lags[host][po] = dict(ports=ports, proto=proto, flags=flags or {}, vpc=vpc, peer=peer)
+
+    def pair(self, a, b, domain):
+        for me, other, role in ((a, b, "primary"), (b, a, "secondary")):
+            self.vpc[me] = dict(domain=domain, role=role, peer_ip=self.dev[other]["ip"], my_ip=self.dev[me]["ip"])
+
+    def cdp_of(self, host):
+        out = []
+        for a, pa, b, pb in self.links:
+            for me, mp, peer, pp in ((a, pa, b, pb), (b, pb, a, pa)):
+                if me != host:
+                    continue
+                d = self.dev.get(peer)
+                plat, caps, ip = (d["model"], "Router Switch IGMP", d["ip"]) if d else self.other[peer]
+                name = f"{peer}(FDO{d['n']:05d}TV)" if d and d["kind"] == "nxos" else peer
+                out.append(cdp(name, long_name(mp), long_name(pp), platform=plat, caps=caps, ip=ip))
+        return "".join(out)
+
+    def log(self, host):
+        return self._nxos(host) if self.dev[host]["kind"] == "nxos" else self._ios(host)
+
+    def _config(self, host, nxos):
+        txt = ""
+        v = self.vpc.get(host)
+        if v:
+            txt += (f"vpc domain {v['domain']}\n  peer-switch\n  peer-keepalive destination {v['peer_ip']} source {v['my_ip']}\n"
+                    "  peer-gateway\n")
+        for po, g in self.lags[host].items():
+            txt += f"interface {'port-channel' if nxos else 'Port-channel'}{po}\n switchport mode trunk\n"
+            txt += " vpc peer-link\n" if g["peer"] else f" vpc {g['vpc']}\n" if g["vpc"] else ""
+            for p in g["ports"]:
+                txt += f"interface {long_name(p)}\n switchport mode trunk\n channel-group {po} mode " \
+                       f"{'active' if g['proto'] == 'LACP' else 'on'}\n"
+        return txt
+
+    def _nxos(self, host):
+        d = self.dev[host]
+        t = open(os.path.join(FX, "198.51.100.20@N9K-LEAF.log"), encoding="utf-8").read()
+        t = t.replace("N9K-LEAF", host).replace("198.51.100.20", d["ip"]).replace("FDO00000TST", f"FDO{d['n']:05d}TV")
+        t = t.replace("aa:bb:cc:00:20:01", f"aa:bb:cc:01:{d['n']:02x}:01").replace("C93180YC-FX", d["model"].replace("N9K-", ""))
+        if host not in self.vpc:
+            i, j = t.index(f"{host}# show vpc role"), t.index(f"{host}# show running-config")
+            t = t[:i] + t[j:]
+        rows = ""
+        for po, g in self.lags[host].items():
+            mem = [f"{p}({g['flags'].get(p, 'P')})" for p in g["ports"]]
+            for k in range(0, len(mem), 3):
+                head = f"{po:<6}{'Po%s(SU)' % po:<12}Eth      {'LACP' if g['proto'] == 'LACP' else 'NONE':<10}" if k == 0 else " " * 37
+                rows += head + "    ".join(mem[k:k + 3]) + "\n"
+        extra = ""
+        if rows:
+            extra += (f"{host}# show port-channel summary\nFlags:  D - Down        P - Up in port-channel (members)\n"
+                      "        I - Individual  H - Hot-standby (LACP only)\n        s - Suspended   r - Module-removed\n"
+                      "        S - Switched    R - Routed\n        U - Up (port-channel)\n" + "-" * 80 +
+                      "\nGroup Port-       Type     Protocol  Member Ports\n      Channel\n" + "-" * 80 + f"\n{rows}\n")
+        v = self.vpc.get(host)
+        if v:
+            peer = next((po for po, g in self.lags[host].items() if g["peer"]), None)
+            extra += (f"{host}# show vpc\nLegend:\n                (*) - local vPC is down, forwarding via vPC peer-link\n\n"
+                      f"vPC domain id                     : {v['domain']}\nPeer status                       : peer adjacency formed ok\n"
+                      "vPC keep-alive status             : peer is alive\nConfiguration consistency status  : success\n"
+                      f"vPC role                          : {v['role']}\nPeer Gateway                      : Enabled\n\n"
+                      "vPC Peer-link status\n" + "-" * 69 + "\nid    Port   Status Active vlans\n--    ----   ------ " + "-" * 49 +
+                      f"\n1     Po{peer}    up     1,10,20\n\nvPC status\n" + "-" * 76 +
+                      "\nId    Port          Status Consistency Reason                Active vlans\n"
+                      "--    ------------  ------ ----------- ------                ---------------\n")
+            for po, g in self.lags[host].items():
+                if g["vpc"]:
+                    extra += f"{g['vpc']:<6}Po{po:<12}up     success     success               1,10,20\n"
+            extra += "\n"
+        nb = self.cdp_of(host)
+        if nb:
+            extra += f"{host}# show cdp neighbors detail\n{nb}\n"
+        if self.extra[host]:
+            extra += f"{host}# show lldp neighbors detail\nCapability codes:\n  (R) Router, (B) Bridge\n{self.extra[host]}\n"
+        t = t.replace(f"{host}# show logging", self._config(host, True) + "\n" + extra + f"{host}# show logging")
+        return t
+
+    def _ios(self, host):
+        d = self.dev[host]
+        t = open(os.path.join(FX, "192.0.2.10@CORE-STK.log"), encoding="utf-8").read()
+        t = t.replace("CORE-STK", host).replace("192.0.2.10", d["ip"]).replace("FOC0000TST", f"FOC{d['n']:04d}TV")
+        t = t.replace("aa:bb:cc:00:0", f"aa:bb:cc:{d['n']:02x}:0").replace("C9300-48P", d["model"]).replace("C9300-24P", d["model"])
+        if d["units"] < 3:                       # 合成 Stack 台數：刪掉多的成員
+            t = trim_stack(t, d["units"])
+        rows = ""
+        for po, g in self.lags[host].items():
+            mem = [f"{p}({g['flags'].get(p, 'P')})" for p in g["ports"]]
+            for k in range(0, len(mem), 3):
+                head = f"{po:<7}{'Po%s(SU)' % po:<16}{'LACP' if g['proto'] == 'LACP' else '  -':<12}" if k == 0 else " " * 35
+                rows += head + "    ".join(mem[k:k + 3]) + "\n"
+        extra = ""
+        if rows:
+            extra += (f"{host}#show etherchannel summary\nFlags:  D - down        P - bundled in port-channel\n"
+                      "        I - stand-alone s - suspended\n        H - Hot-standby (LACP only)\n        R - Layer3      S - Layer2\n"
+                      f"        U - in use      f - failed to allocate aggregator\n\nNumber of channel-groups in use: {len(self.lags[host])}\n"
+                      f"Number of aggregators:           {len(self.lags[host])}\n\nGroup  Port-channel  Protocol    Ports\n"
+                      f"------+-------------+-----------+{'-' * 47}\n{rows}\n")
+        nb = self.cdp_of(host)
+        cdp_extra, _, lldp_extra = self.extra[host].partition("@@LLDP@@")
+        extra += f"{host}#show cdp neighbors detail\n{nb}{cdp_extra}\n"
+        if lldp_extra:
+            extra += f"{host}#show lldp neighbors detail\n{lldp_extra}\n"
+        t = t.replace(f"{host}#show logging", self._config(host, False) + f"{host}#show logging", 1)
+        return t.replace(f"{host}#exit", extra + f"{host}#exit")
+
+    def write(self, out):
+        os.makedirs(out, exist_ok=True)
+        for host, d in self.dev.items():
+            with open(os.path.join(out, f"{d['ip']}@{host}.log"), "w", encoding="utf-8", newline="\n") as f:
+                f.write(self.log(host))
+        print(f"已產生 {len(self.dev)} 份 Log → {out}")
+
+
+def trim_stack(text, units):
+    """CORE-STK 是 3 台 Stack：show version 的成員表與 show inventory 只留前 units 台。"""
+    out, skip = [], False
+    for line in text.splitlines(keepends=True):
+        for m in range(units + 1, 4):
+            if line.startswith(f"Switch 0{m}") or line.startswith(f'NAME: "Switch {m}') or line.startswith(f'NAME: "c93xx Stack{m}'):
+                skip = True
+            if line.lstrip("* ").startswith(f"{m} ") and "CAT9K" in line:
+                line = ""
+        if skip and (line.startswith("Switch 0") or line.startswith("NAME:") or "#show" in line) and \
+                not any(line.startswith((f"Switch 0{m}", f'NAME: "Switch {m}', f'NAME: "c93xx Stack{m}')) for m in range(units + 1, 4)):
+            skip = False
+        if not skip:
+            out.append(line)
+    return "".join(out)
+
+
+def ap(name, port, ip):
+    return cdp(name, long_name(port), "GigabitEthernet0", platform="cisco C9120AXI-T", caps="Trans-Bridge Source-Route-Bridge IGMP",
+               ip=ip, native="")
+
+
+def phone(name, port, ip):
+    return cdp(name, long_name(port), "Port 1", platform="Cisco IP Phone 8845", caps="Host Phone Two-port Mac Relay", ip=ip, native="")
+
+
+def small():
+    n = Net()
+    n.add("VPC-SPINE-1", "nxos", "N9K-C9336C-FX2", "192.0.2.201")
+    n.add("VPC-LEAF-1", "nxos", "N9K-C93180YC-FX3", "192.0.2.211")
+    n.add("VPC-LEAF-2", "nxos", "N9K-C93180YC-FX3", "192.0.2.212")
+    for i in (1, 2, 3):
+        n.add(f"VPC-ACC-{i}", "ios", "C9200L-48T-4X", f"192.0.2.22{i}", units=1)
+    n.pair("VPC-LEAF-1", "VPC-LEAF-2", 10)
+    n.link("VPC-SPINE-1", "Eth1/1", "VPC-LEAF-1", "Eth1/49")
+    n.link("VPC-SPINE-1", "Eth1/2", "VPC-LEAF-2", "Eth1/49")
+    for k in (53, 54):
+        n.link("VPC-LEAF-1", f"Eth1/{k}", "VPC-LEAF-2", f"Eth1/{k}")
+    for leaf in ("VPC-LEAF-1", "VPC-LEAF-2"):
+        n.lag(leaf, 1, ["Eth1/53", "Eth1/54"], peer=True)
+        for i in (1, 2):
+            n.lag(leaf, 10 + i, [f"Eth1/{i}"], vpc=10 + i)
+    for i in (1, 2):
+        n.link("VPC-LEAF-1", f"Eth1/{i}", f"VPC-ACC-{i}", "Te1/1/1")
+        n.link("VPC-LEAF-2", f"Eth1/{i}", f"VPC-ACC-{i}", "Te1/1/2")
+        n.lag(f"VPC-ACC-{i}", 1, ["Te1/1/1", "Te1/1/2"], flags={"Te1/1/2": "s"} if i == 2 else {})
+    n.link("VPC-LEAF-1", "Eth1/3", "VPC-ACC-3", "Te1/1/1")
+    # Cisco AP 預設名稱（APxxxx.xxxx.xxxx）與同廠牌電腦的 MAC：前 4 碼相同，不可併成一台
+    n.extra["VPC-ACC-1"] = (ap("APAABB.CC00.0A01", "Gi1/0/1", "192.0.2.131") + ap("APAABB.CC00.0A02", "Gi1/0/2", "192.0.2.132") +
+                            "@@LLDP@@" + "".join(lldp_mac(f"Gi1/0/{10 + i}", f"aabb.cc10.000{i}") for i in range(1, 4)))
+    n.extra["VPC-ACC-2"] = "@@LLDP@@" + "".join(lldp_mac(f"Gi1/0/{10 + i}", f"aabb.cc10.001{i}") for i in range(1, 3))
+    n.extra["VPC-LEAF-1"] = lldp_mac("Eth1/20", "aabb.cc20.0001", nxos=True)
+    n.extra["VPC-ACC-3"] = ("@@LLDP@@------------------------------------------------\nLocal Intf: Gi1/0/5\nChassis id: aabb.cc30.0001\n"
+                            "Port id: vmnic0\nPort Description: port 5 on dvSwitch\nSystem Name: ESX-HOST-1\n\nSystem Description:\n"
+                            "VMware ESX Releasebuild-00000000\n\nTime remaining: 100 seconds\nSystem Capabilities: B\n"
+                            "Enabled Capabilities: B\nManagement Addresses:\n    IP: 192.0.2.141\n\n")
+    return n
+
+
+def large():
+    """2 Spine、4 組 Leaf vPC、一組 Border Leaf、54 台存取（多數 vPC 雙上行）、WAN、WLC；防火牆等未收 Log。"""
+    n = Net()
+    ip = iter([f"192.0.2.{i}" for i in range(1, 255)] + [f"198.51.100.{i}" for i in range(1, 255)])
+    spines = ["DEMO-SPINE-01", "DEMO-SPINE-02"]
+    for s in spines:
+        n.add(s, "nxos", "N9K-C9336C-FX2", next(ip))
+    pairs = [("DEMO-OFFICE-LEAF-1A", "DEMO-OFFICE-LEAF-1B"), ("DEMO-PLANT1-LEAF-2A", "DEMO-PLANT1-LEAF-2B"),
+             ("DEMO-PLANT2-LEAF-3A", "DEMO-PLANT2-LEAF-3B"), ("DEMO-LAB-LEAF-4A", "DEMO-LAB-LEAF-4B"),
+             ("DEMO-DMZLEAF-5A", "DEMO-DMZLEAF-5B")]
+    port = defaultdict(int)
+
+    def nxt(h, start=0):
+        port[h] = max(port[h], start) + 1
+        return port[h]
+
+    for k, (a, b) in enumerate(pairs):
+        for h in (a, b):
+            n.add(h, "nxos", "N9K-C93180YC-FX3", next(ip))
+            for s in spines:
+                n.link(s, f"Eth1/{nxt(s)}", h, f"Eth1/{49 + spines.index(s)}")
+        n.pair(a, b, 10 + k)
+        for q in (53, 54):
+            n.link(a, f"Eth1/{q}", b, f"Eth1/{q}")
+        n.lag(a, 1, ["Eth1/53", "Eth1/54"], peer=True)
+        n.lag(b, 1, ["Eth1/53", "Eth1/54"], peer=True)
+    sizes = [17, 13, 11, 9]
+    seq = 0
+    for k, cnt in enumerate(sizes):
+        a, b = pairs[k]
+        for i in range(cnt):
+            seq += 1
+            poe = i % 4 == 3
+            host = f"{['OFFICE', 'PLANT1', 'PLANT2', 'LAB'][k]}-{i // 3 + 1}F-{'POE' if poe else 'SW'}{i + 1:02d}"
+            units = 1 if poe else (i % 3) + 1
+            n.add(host, "ios", "C9200L-24P-4X" if poe else "C9200L-48T-4X", next(ip), units=units)
+            pa, pb = nxt(a), nxt(b)
+            if i == cnt - 1:                                   # 每組最後一台：只有單一上行
+                n.link(a, f"Eth1/{pa}", host, "Te1/1/1")
+            else:
+                n.link(a, f"Eth1/{pa}", host, "Te1/1/1")
+                n.link(b, f"Eth1/{pb}", host, f"Te{min(units, 2)}/1/{1 if units > 1 else 2}")
+                n.lag(a, 100 + seq, [f"Eth1/{pa}"], vpc=100 + seq)
+                n.lag(b, 100 + seq, [f"Eth1/{pb}"], vpc=100 + seq)
+                n.lag(host, 1, ["Te1/1/1", f"Te{min(units, 2)}/1/{1 if units > 1 else 2}"],
+                      flags={f"Te{min(units, 2)}/1/{1 if units > 1 else 2}": "s"} if seq == 20 else {})
+            cd = ld = ""
+            if poe:
+                for q in range(1, 13):
+                    mac = f"AABB.CC{seq:02X}.{q:04X}"
+                    cd += ap(f"AP{mac}", f"Gi1/0/{q}", f"203.0.113.{(seq * 12 + q) % 250 + 1}")
+            else:
+                for q in range(1, 5):
+                    cd += phone(f"SEPAABBCC{seq:02X}{q:04X}", f"Gi1/0/{q}", f"203.0.113.{(seq * 4 + q) % 250 + 1}")
+                for q in range(1, 12):
+                    ld += lldp_mac(f"Gi1/0/{10 + q}", f"{['aabb', 'aabc', 'aabd', 'aabe', 'aabf'][q % 5]}.cc{seq:02x}.{q:04x}")
+            n.extra[host] = cd + ("@@LLDP@@" + ld if ld else "")
+    # 邊界：WAN 交換器 ×2、防火牆（未收 Log）、WLC（未收 Log）、另一棟的 N3K（未收 Log）
+    ea, eb = pairs[4]
+    for i, w in enumerate(("DEMO-WAN-SW1", "DEMO-WAN-SW2")):
+        n.add(w, "ios", "C9200L-24T-4X", next(ip))
+        leaf = [ea, eb][i]
+        up = [f"Eth1/{nxt(leaf)}", f"Eth1/{nxt(leaf)}"]          # 一般 Port-channel（兩條都接同一台）
+        for q, port_ in enumerate(up, 1):
+            n.link(leaf, port_, w, f"Te1/1/{q}")
+        n.lag(leaf, 20, up)
+        n.lag(w, 1, ["Te1/1/1", "Te1/1/2"])
+        n.other[f"DEMO-FW-{i + 1}"] = ("FortiGate-201F", "Router", f"203.0.113.{251 + i}")
+        n.link(w, "Gi1/0/1", f"DEMO-FW-{i + 1}", "port1")
+    # 帶外管理交換器：接到每一台 Nexus 的 mgmt0，自己再單線上行
+    n.add("DEMO-MGMT-SW1", "ios", "C9200L-48T-4X", next(ip))
+    n.link(pairs[0][1], f"Eth1/{nxt(pairs[0][1])}", "DEMO-MGMT-SW1", "Te1/1/1")
+    for q, h in enumerate(spines + [x for pr in pairs for x in pr], 1):
+        n.link(h, "mgmt0", "DEMO-MGMT-SW1", f"Gi1/0/{q}")
+    n.other["BRANCH-RT1"] = ("cisco C8300-1N1S-4T2X", "Router Source-Route-Bridge", "203.0.113.253")
+    n.link("DEMO-WAN-SW1", "Gi1/0/2", "BRANCH-RT1", "Gi0/0/0")
+    n.other["DEMO-WLC"] = ("cisco C9800-40-K9", "Router Switch IGMP", "203.0.113.250")
+    pa, pb = nxt(pairs[0][0]), nxt(pairs[0][1])
+    n.link(pairs[0][0], f"Eth1/{pa}", "DEMO-WLC", "Te0/1/0")
+    n.link(pairs[0][1], f"Eth1/{pb}", "DEMO-WLC", "Te0/1/1")
+    n.lag(pairs[0][0], 40, [f"Eth1/{pa}"], vpc=40)
+    n.lag(pairs[0][1], 40, [f"Eth1/{pb}"], vpc=40)
+    for x, k in (("PLANT2-SRV-SW1", 2), ("PLANT2-SRV-SW2", 2)):
+        n.other[x] = ("N3K-C3548P-XL", "Router Switch IGMP", "203.0.113.249")
+        for h in pairs[k]:
+            n.link(h, f"Eth1/{nxt(h)}", x, f"Eth1/{47 + pairs[k].index(h)}")
+    return n
+
+
+if __name__ == "__main__":
+    ap_ = argparse.ArgumentParser()
+    ap_.add_argument("--large", metavar="DIR")
+    a_ = ap_.parse_args()
+    if a_.large:
+        large().write(a_.large)
+    else:
+        small().write(OUT)

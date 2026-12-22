@@ -41,13 +41,19 @@
 #   15. 維護設備比對        compare_reports / write_compare_excel（設備總表顏色標註）
 #   15-1. 介面健康檢查      analyze_health / write_health_excel（各平台介面計數器、光模組 → 統一規則 → 問題介面）
 #   15-2. 介面健康比對      compare_health_reports（兩季計數器相減）；compare_any 自動判斷報表種類
-#   15-3. 拓樸解析          build_topology / topology_html（CDP / LLDP 鄰居 → 節點與連線 → 單一 HTML 互動拓樸圖）
+#   15-3. 拓樸解析          build_topology / topology_html（CDP / LLDP 鄰居 + Port-channel / vPC → 單一 HTML 互動拓樸圖）
 #   15-4. Log 事件          collect_log_info（解析 show logging）/ build_log_events（交叉比對）/ build_log_sheets
 #   16. GUI（Tkinter）      分析 Log / 維護設備比對 / 介面健康檢查 / 拓樸解析四種模式；背景執行緒解析，
 #                           同一批檔案沒變動時沿用上次解析結果；Tk 只在主執行緒
 #   17. 程式進入點          無參數開 GUI；帶參數為 CLI
 #
 # 版本：見 APP_VERSION；V19 起的完整版本紀錄見 CHANGELOG.md
+# V29 重點（拓樸解析改版）：
+#   - 只有 MAC、無法識別的鄰居不再畫進圖；修正同廠牌 MAC / Cisco 預設名稱的 AP 被併成同一台
+#     （以第一個「.」切開名稱造成，圖上會出現一個 MAC 連到幾十台交換器）
+#   - Port-channel（LACP / PAgP / 靜態）與 vPC / VSX 畫在圖上；成員沒綁定、vPC down、只有一端設 Port-channel 會標示
+#   - 設備依類別分開（防火牆、核心、匯聚、存取、WLC、AP、電話…），每一類可單獨開關；mgmt0 管理線另外一類
+#   - 五種版面：三層式架構（預設）、邏輯簡圖、區塊圖、左右樹狀、放射狀
 # V28 重點：
 #   - Log 事件：show logging 依訊息代碼歸類（不看嚴重度數字，所以等級 5 的介面 / 路由鄰居 / HSRP / STP Root / 光模組 /
 #     重開機也會收），再與介面健康、光模組、CDP / LLDP 對端同時間的 Log、拓樸、CPU / 電源、設定變更交叉比對；
@@ -115,7 +121,7 @@ except ImportError:                                   # pragma: no cover
 # 1. 全域常數
 # ==============================================================================
 
-APP_VERSION = "V28"
+APP_VERSION = "V29"
 MARK = "○"                       # Stack / HA 非首列「與首列共用」標記
 
 # ── Syslog：擷取等級 0~4（保留時間戳記），並排除雜訊 ─────────────────────────
@@ -1856,6 +1862,11 @@ def analyze_file(path: str) -> FileResult:
             layout = "HA" if parser.info.is_ha else ("Stack" if parser.info.is_stack else "Single")
             res.topo = topo_info(res.rows, res.dev_type, content, fname, layout)   # finalize 前（成員列仍是原值）
             res.neighbors = collect_neighbors(parser, res.dev_type)
+            if res.topo is not None:
+                try:
+                    res.topo.lags = collect_lags(parser, res.dev_type)
+                except Exception:                            # Port-channel 解析失敗只影響拓樸圖的 Po / vPC 標示
+                    res.topo.lags = None
             try:
                 res.logs = collect_log_info(parser, res.dev_type)
             except Exception as e:                           # Log 事件解析失敗不影響其他功能
@@ -3442,6 +3453,8 @@ def parse_lldp_neighbors(text: str) -> List[Neighbor]:
             continue
         if key in ("ip", "management address", "management addresses") and not IPV4_RE.fullmatch(value):
             continue                               # 「Management Addresses:」標題列、IPv6
+        if value.lower() in ("null", "not advertised", "- not advertised", "n/a", "-"):
+            continue                               # 對方沒送這個 TLV（NX-OS 印 null）
         entry.setdefault(key, value)
     flush()
     return out
@@ -5123,20 +5136,28 @@ def compare_any(old_path: str, new_path: str) -> AnyCompare:
 
 
 # ==============================================================================
-# 15-3. 拓樸解析（V27）：CDP / LLDP 鄰居 → 設備拓樸圖（可互動的單一 HTML）
+# 15-3. 拓樸解析（V27，V29 改版）：CDP / LLDP 鄰居 + Port-channel / vPC → 設備拓樸圖（可互動的單一 HTML）
 # ==============================================================================
 #
-# 資料來源（與介面健康檢查的鄰居解析共用）：
+# 資料來源（鄰居解析與介面健康檢查共用）：
 #   Cisco IOS / IOS-XE / C9800 / NX-OS  show cdp neighbors detail、show lldp neighbors detail
 #   Cisco AireOS / C1300                show cdp neighbors detail（Cisco CDP 標準格式）
 #   Aruba AOS-CX                        show lldp neighbor-info detail（或 show lldp neighbor-info 表格）
-#   FortiGate                           尚未支援（只會以「沒有鄰居資料」的設備列出）
+#   FortiGate                           尚未支援（由連到它的交換器那端畫出連線）
 # 對應方式：鄰居名稱（去網域、去 NX-OS「(序號)」）→ Hostname；對不到再用 IP（管理 IP / 設定的介面 IP）、
-#   LLDP Chassis id（設備 MAC）、CDP Device ID 內的序號。對不到的鄰居列為「未收 Log」設備；
-#   AP / IP 電話 / 終端只連到一台時，依類型收合成一個群組（例：AP ×12）。
+#   LLDP Chassis id（設備 MAC）、CDP Device ID 內的序號。對不到的鄰居列為「未收 Log」設備。
+#
+# V29：
+#   1. 只畫網路設備（防火牆、路由器、交換器、WLC）。AP / 電話 / 終端依類型收在所接的交換器上；
+#      名稱只有 MAC、也沒有平台 / 描述的鄰居（多半是電腦網卡自己送的 LLDP）歸為「只有 MAC」，預設不顯示。
+#   2. 鄰居身分以完整 MAC / 完整名稱判斷：舊版以第一個「.」切開名稱，aabb.cc10.0001 只剩 aabb，
+#      同廠牌的不同電腦會被併成一台（圖上出現一個 MAC 連到幾十台交換器）。
+#   3. Port-channel（show etherchannel summary / show port-channel summary / running-config / show interfaces）
+#      與 vPC（show vpc、running-config）、AOS-CX VSX：同一組 Po 的線合成一條，vPC 兩台畫成一對。
+#   4. 層級（邊界 / 核心 / 匯聚 / 存取）：名稱關鍵字 → 型號 → 連線位置，依 Cisco 三層式與 Spine-Leaf 架構。
 # 鄰居關係檢查（CDP 兩端都有回報時）：Native VLAN、Duplex 兩端不一致 → 該連線標示「注意」
 #   （Cisco 對應系統訊息 %CDP-4-NATIVE_VLAN_MISMATCH、%CDP-4-DUPLEX_MISMATCH）；
-#   只有一端看到對方 → 虛線（另一端可能關閉 CDP / LLDP，或 Log 沒收鄰居指令）。
+#   Port-channel 成員沒有綁定（suspended / individual）、只有一端設 Port-channel → 也標示「注意」。
 
 TOPO_NEIGHBOR_CMDS: Dict[str, Tuple[Tuple[str, Callable[[str], List[Neighbor]]], ...]] = {
     "Switch": (("show cdp neighbors detail", parse_cdp_neighbors), ("show lldp neighbors detail", parse_lldp_neighbors)),
@@ -5150,9 +5171,14 @@ TOPO_NEIGHBOR_CMDS: Dict[str, Tuple[Tuple[str, Callable[[str], List[Neighbor]]],
 TOPO_ROLE_OF_TYPE = {"FortiGate": "firewall", "WLC": "wlc", "AireOS": "wlc", "NX-OS": "switch",
                      "Switch": "switch", "Aruba": "switch", "C1300": "switch"}
 TOPO_ROLE_NAME = {"firewall": "防火牆", "router": "路由器", "switch": "交換器", "wlc": "無線控制器",
-                  "ap": "AP", "phone": "IP 電話", "host": "終端", "other": "其他"}
-TOPO_GROUP_ROLES = ("ap", "phone", "host", "other")       # 只連到一台時收合成群組
+                  "ap": "AP", "phone": "IP 電話", "host": "伺服器 / 終端", "other": "其他", "mac": "只有 MAC"}
+TOPO_INFRA_ROLES = ("firewall", "router", "switch", "wlc")     # 畫成節點；其他收在所接的交換器上
+TOPO_END_ORDER = ("ap", "phone", "host", "other", "mac")
+TIER_NAME = {"edge": "邊界 / 服務", "core": "核心 / Spine", "dist": "匯聚 / Leaf", "access": "存取"}
 CONFIG_IP_RE = re.compile(rf"^[ \t]*(?:ip address|ipv4 address|set ip)[ \t]+({IPV4})", re.M | re.I)
+# 「名稱就是一個 MAC」：整串都是 MAC 才算（LAB-FACADE-12-34 這種剛好湊滿 12 個十六進位字元的主機名稱不算）
+MAC_NAME_RE = re.compile(r"(?:[0-9a-f]{4}\.){2}[0-9a-f]{4}|(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}|[0-9a-f]{12}|"
+                         r"[0-9a-f]{6}-[0-9a-f]{6}", re.I)
 
 
 @dataclass
@@ -5168,6 +5194,7 @@ class TopoInfo:
     source: str
     ips: List[str] = field(default_factory=list)
     macs: List[str] = field(default_factory=list)
+    lags: Optional["DeviceLags"] = None
 
 
 def topo_info(rows: List[Dict], dev_type: str, content: str, source: str, layout: str) -> Optional[TopoInfo]:
@@ -5185,25 +5212,216 @@ def topo_info(rows: List[Dict], dev_type: str, content: str, source: str, layout
                     macs=uniq(mac_key(r.get("Ethernet MAC", "")) for r in rows))
 
 
+# ── Port-channel / vPC ───────────────────────────────────────────────────────
+@dataclass
+class Lag:
+    """一組 Port-channel（AOS-CX lag、FortiGate aggregate 相同）。members：port 鍵 → 摘要旗標（只有設定時為空字串）。"""
+    name: str
+    members: Dict[str, str] = field(default_factory=dict)
+    proto: str = ""                  # LACP / PAgP / 靜態 / ""（不知道）
+    state: str = ""                  # SU / RU / SD…
+    vpc: str = ""                    # vPC 編號；AOS-CX multi-chassis 為 lag 編號
+    vpc_state: str = ""              # up / down
+    peer_link: bool = False          # vPC peer-link / VSX ISL
+
+
+@dataclass
+class DeviceLags:
+    """一台設備的 Port-channel 與 vPC / VSX 設定。known：Log 有足夠資料判斷「哪些 port 不在 Port-channel 裡」。"""
+    lags: Dict[str, Lag] = field(default_factory=dict)
+    known: bool = False
+    kind: str = ""                   # vPC / VSX
+    domain: str = ""
+    role: str = ""
+    peer_status: str = ""
+    keepalive: str = ""
+    ka_dst: str = ""
+
+    def of_port(self) -> Dict[str, Lag]:
+        return {p: lag for lag in self.lags.values() for p in lag.members}
+
+
+PO_ROW_RE = re.compile(r"^[ \t]*\d+[ \t]+(Po\d+)[ \t]*\(([A-Za-z]+)\)[ \t]+(?:Eth[ \t]+)?(LACP|PAgP|NONE|-)[ \t]*(.*)$", re.I)
+PO_MEMBER_RE = re.compile(r"([A-Za-z]+\d[\d/.]*)[ \t]*\(([A-Za-z]+)\)")
+PO_CONT_RE = re.compile(r"^[ \t]+(?:[A-Za-z]+\d[\d/.]*[ \t]*\([A-Za-z]+\)[ \t]*)+$")
+PO_IFACE_MEMBERS_RE = re.compile(r"^port-channel(\d+) is [^\n]*|^[ \t]+Members in this channel:[ \t]*([^\n]+)", re.I | re.M)
+CFG_IFACE_RE = re.compile(r"^interface[ \t]+(\S[^\n]*?)[ \t]*\n((?:[ \t]+[^\n]*(?:\n|$))*)", re.M | re.I)
+PO_FLAG_BAD = {"s": "suspended", "I": "獨立運作，沒有綁進去", "D": "down", "w": "等待綁定", "r": "模組已移除"}
+
+
+def _lag(d: DeviceLags, name: str) -> Lag:
+    return d.lags.setdefault(name, Lag(name))
+
+
+def parse_po_summary(text: str, d: DeviceLags):
+    """show etherchannel summary（IOS）/ show port-channel summary（NX-OS）：成員可能換行接續。"""
+    cur: Optional[Lag] = None
+    for line in text.splitlines():
+        m = PO_ROW_RE.match(line)
+        if m:
+            cur = _lag(d, iface_short(m.group(1)))
+            cur.state = m.group(2)
+            cur.proto = {"LACP": "LACP", "PAGP": "PAgP"}.get(m.group(3).upper(), "靜態")
+            members = m.group(4)
+        elif cur is not None and PO_CONT_RE.match(line):
+            members = line
+        else:
+            cur = None if line.strip() else cur
+            continue
+        for port, flag in PO_MEMBER_RE.findall(members):
+            cur.members[_port_key(port)] = flag
+
+
+def parse_vpc(text: str, d: DeviceLags):
+    """show vpc / show vpc brief：Domain、角色、peer-link 的 Po、各 vPC 編號對應的 Po 與狀態。"""
+    domain = rsearch(r"^[ \t]*vPC domain id[ \t]*:[ \t]*(\d+)", text, default="")
+    if not domain:
+        return
+    d.kind, d.domain = "vPC", domain
+    d.peer_status = rsearch(r"^[ \t]*Peer status[ \t]*:[ \t]*(\S[^\n]*?)[ \t]*$", text, default="")
+    d.keepalive = rsearch(r"^[ \t]*vPC keep-alive status[ \t]*:[ \t]*(\S[^\n]*?)[ \t]*$", text, default="")
+    d.role = rsearch(r"^[ \t]*vPC role[ \t]*:[ \t]*(\S[^\n]*?)[ \t]*$", text, default="") or d.role
+    head, _, tail = text.partition("vPC status")
+    for m in re.finditer(r"^[ \t]*\d+[ \t]+(Po\d+)[ \t]+(up|down)\b", head[max(head.find("vPC Peer-link status"), 0):],
+                         re.M | re.I):
+        _lag(d, iface_short(m.group(1))).peer_link = True
+    for m in re.finditer(r"^[ \t]*(\d+)[ \t]+(Po\d+)[ \t]+(up|down)\b", tail, re.M | re.I):
+        lag = _lag(d, iface_short(m.group(2)))
+        lag.vpc, lag.vpc_state = m.group(1), m.group(3).lower()
+
+
+def parse_lag_config(cfg: str, d: DeviceLags, dev_type: str):
+    """running-config：channel-group / lag 成員、vpc 編號、peer-link、keepalive（摘要指令沒收時的備援，也補 vPC 編號）。"""
+    aruba = dev_type == "Aruba"
+    for name, body in CFG_IFACE_RE.findall(cfg):
+        code, num = iface_key(name)
+        if aruba:
+            m = re.match(r"lag[ \t]+(\d+)([ \t]+multi-chassis)?", name, re.I)
+            if m:
+                lag = _lag(d, f"lag{m.group(1)}")
+                lag.proto = "LACP" if re.search(r"^[ \t]+lacp mode", body, re.M) or m.group(2) else (lag.proto or "靜態")
+                if m.group(2):
+                    lag.vpc = m.group(1)
+                continue
+            m = re.search(r"^[ \t]+lag[ \t]+(\d+)", body, re.M)
+            if m:
+                _lag(d, f"lag{m.group(1)}").members.setdefault(_port_key(name), "")
+            continue
+        if code == "po" and num:
+            m = re.search(r"^[ \t]+vpc[ \t]+(peer-link|\d+)", body, re.M | re.I)
+            if m:
+                lag = _lag(d, f"Po{num}")
+                if m.group(1).lower() == "peer-link":
+                    lag.peer_link = True
+                else:
+                    lag.vpc = lag.vpc or m.group(1)
+            continue
+        m = re.search(r"^[ \t]+channel-group[ \t]+(\d+)(?:[ \t]+(?:force[ \t]+)?mode[ \t]+(\S+))?", body, re.M | re.I)
+        if m:
+            lag, mode = _lag(d, f"Po{m.group(1)}"), (m.group(2) or "on").lower()
+            lag.members.setdefault(_port_key(name), "")
+            if not lag.proto:
+                lag.proto = "LACP" if mode in ("active", "passive") or (dev_type == "C1300" and mode == "auto") else \
+                    "PAgP" if mode in ("desirable", "auto") else "靜態"
+    m = re.search(r"^vpc domain[ \t]+(\d+)[^\n]*\n((?:[ \t]+[^\n]*(?:\n|$))*)", cfg, re.M | re.I)
+    if m:
+        d.kind, d.domain = "vPC", d.domain or m.group(1)
+        d.ka_dst = rsearch(rf"peer-keepalive destination[ \t]+({IPV4})", m.group(2), default="")
+    m = re.search(r"^vsx[ \t]*\n((?:[ \t]+[^\n]*(?:\n|$))*)", cfg, re.M) if aruba else None
+    if m:
+        d.kind = "VSX"
+        d.role = rsearch(r"^[ \t]+role[ \t]+(\S+)", m.group(1), default="")
+        d.ka_dst = rsearch(rf"keepalive peer[ \t]+({IPV4})", m.group(1), default="")
+        isl = rsearch(r"^[ \t]+inter-switch-link[ \t]+lag[ \t]+(\d+)", m.group(1), default="")
+        if isl:
+            _lag(d, f"lag{isl}").peer_link = True
+
+
+def collect_lags(parser: "BaseParser", dev_type: str) -> DeviceLags:
+    """各平台的 Port-channel 與 vPC / VSX：摘要指令優先，running-config 與 show interfaces 補足。"""
+    d = DeviceLags()
+    if dev_type == "FortiGate":
+        block = re.search(r"^config system interface[ \t]*\n(.*?)^end", parser.content, re.M | re.S)
+        for name, body in re.findall(r'^[ \t]+edit "([^"]+)"[ \t]*\n(.*?)^[ \t]+next', block.group(1) if block else "", re.M | re.S):
+            members = re.search(r"^[ \t]+set member[ \t]+(.+)$", body, re.M)
+            if re.search(r"^[ \t]+set type aggregate", body, re.M) and members:
+                lag = _lag(d, name)
+                lag.members = {_port_key(p): "" for p in re.findall(r'"([^"]+)"', members.group(1))}
+                lag.proto = "靜態" if re.search(r"^[ \t]+set lacp-mode static", body, re.M) else "LACP"
+        d.known = bool(block)
+        return d
+    if dev_type != "Aruba":
+        summary = health_cmd(parser, "show port-channel summary" if dev_type == "NX-OS" else "show etherchannel summary")
+        if summary:
+            parse_po_summary(summary, d)
+            d.known = True
+        if dev_type == "NX-OS":
+            parse_vpc(health_cmd(parser, "show vpc", "show vpc brief"), d)
+            d.role = d.role or rsearch(r"^[ \t]*vPC role[ \t]*:[ \t]*(\S[^\n]*?)[ \t]*$",
+                                       health_cmd(parser, "show vpc role"), default="")
+    cfg = health_cmd(parser, "show running-config", "show startup-config")
+    if cfg:
+        parse_lag_config(cfg, d, dev_type)
+        d.known = d.known or bool(CFG_IFACE_RE.search(cfg))
+    if dev_type != "Aruba":
+        po = ""
+        for m in PO_IFACE_MEMBERS_RE.finditer(health_cmd(parser, "show interface" if dev_type == "NX-OS" else "show interfaces")):
+            if m.group(1):
+                po = m.group(1)
+            elif po:
+                lag = _lag(d, f"Po{po}")
+                for port in re.split(r"[,\s]+", m.group(2).strip()):
+                    if port:
+                        lag.members.setdefault(_port_key(port), "")
+    return d
+
+
+# ── 鄰居 ─────────────────────────────────────────────────────────────────────
+def is_mac_name(name: str) -> bool:
+    return bool(MAC_NAME_RE.fullmatch(name.strip()))
+
+
+def _nbr_host(name: str) -> str:
+    """同一個 port 上比對 CDP / LLDP 是否同一台用：MAC 用完整 12 碼，名稱去網域。"""
+    return mac_key(name) if is_mac_name(name) else name.lower().split(".")[0]
+
+
+def neighbor_identified(n: Neighbor) -> bool:
+    """只有 MAC（沒有 System Name），也沒有平台 / 描述 → 無法判斷是什麼設備。"""
+    return (bool(n.name) and not is_mac_name(n.name)) or bool(n.platform or n.desc)
+
+
 def collect_neighbors(parser: "BaseParser", dev_type: str) -> List[Neighbor]:
     """依平台讀 CDP / LLDP；同一條連線 CDP 與 LLDP 都有時合併（CDP 優先，LLDP 補 Chassis id 等欄位）。"""
-    merged: Dict[Tuple, Neighbor] = {}
+    out: List[Neighbor] = []
+    exact: Dict[Tuple, Neighbor] = {}
+    by_port: Dict[Tuple, List[Neighbor]] = {}
     for cmd, fn in TOPO_NEIGHBOR_CMDS.get(dev_type, ()):
         text = health_cmd(parser, cmd)
         if not text:
             continue
         for n in fn(text):
-            key = (iface_key(n.local), n.name.lower().split(".")[0], iface_key(n.port))
-            old = merged.get(key)
+            port, host = iface_key(n.local), _nbr_host(n.name)
+            key = (port, host, iface_key(n.port))
+            old = exact.get(key)
+            if old is None:                          # 對端 port 寫法不同（LLDP 送 MAC / 描述）：同 port、不同協定、同名或同 IP
+                old = next((o for o in by_port.get(port, ()) if n.proto not in o.proto
+                            and (_nbr_host(o.name) == host or (n.ip and o.ip == n.ip))), None)
             if old is None:
-                merged[key] = n
+                exact[key] = n
+                by_port.setdefault(port, []).append(n)
+                out.append(n)
                 continue
             for f_ in ("ip", "platform", "caps", "chassis", "desc", "device_id"):
                 if not getattr(old, f_) and getattr(n, f_):
                     setattr(old, f_, getattr(n, f_))
             if n.proto not in old.proto:
                 old.proto = f"{old.proto} + {n.proto}"
-    return list(merged.values())
+    return out
+
+
+SERVER_OS_RE = re.compile(r"vmware esx|\b(?:ubuntu|debian|centos|red hat|rocky linux|almalinux|suse|proxmox)\b|"
+                          r"\bwindows\b|^\s*linux\b|\blinux \d+\.\d+\.\d+\S* #\d+")
 
 
 def neighbor_role(n: Neighbor) -> str:
@@ -5216,10 +5434,12 @@ def neighbor_role(n: Neighbor) -> str:
     words = set(re.findall(r"[a-z\-]+", caps))
     if "phone" in words or "telephone" in words or "t" in letters or "phone" in plat:
         return "phone"
+    if SERVER_OS_RE.search(n.platform.lower()) or SERVER_OS_RE.search(n.desc.lower()):
+        return "host"                                                # 伺服器裝虛擬交換器時也會宣告 Bridge / Router
     if re.search(r"\b(air-|c9\d{3}ax|cw9\d|ap\d|mr\d\d|aruba ap|ap-\d)", plat) or "w" in letters \
             or "wlan" in words or ("trans-bridge" in words and not words & {"router", "switch"}):
         return "ap"
-    if "fortigate" in plat or "firewall" in plat:
+    if re.search(r"fortigate|firewall|palo alto|\bpa-\d{3,4}\b|check point", plat):
         return "firewall"
     if re.search(r"\b(c9800|air-ct\d|wlc)", plat):
         return "wlc"
@@ -5244,13 +5464,184 @@ def _port_key(name: str) -> str:
     return f"{code}{num}"
 
 
+def _is_mgmt_port(key: str, node: Dict) -> bool:
+    """帶外管理 port：NX-OS / AOS-CX mgmt0；Catalyst 的 Gi0/0、Fa0、Fa1，C9800 的 Gi0（路由器的 Gi0/0 是一般 port）。"""
+    return key.startswith("mgmt") or (node["role"] in ("switch", "wlc") and key in ("gi0/0", "gi0", "fa0", "fa1"))
+
+
 def _looks_like_id(name: str) -> bool:
     """鄰居名稱其實是 MAC / 序號（沒設 System Name）時，才改用 IP / MAC 對設備。"""
-    return not name or bool(mac_key(name)) or bool(re.fullmatch(r"[A-Z0-9]{8,14}", name))
+    return not name or is_mac_name(name) or bool(re.fullmatch(r"[A-Z0-9]{8,14}", name))
+
+
+# ── 層級判斷 ─────────────────────────────────────────────────────────────────
+TIER_WORDS = (("core", ("core", "spine", "backbone")), ("dist", ("dist", "leaf", "aggr", "agg")),
+              ("access", ("acc", "access")),
+              ("edge", ("wan", "isp", "internet", "mpls", "sdwan", "border", "dmz")))
+TIER_MODEL_RES = (                                       # 依 Cisco 產品定位；只在名稱看不出層級時使用
+    ("core", re.compile(r"C93(?:32|36|64)[A-Z]|N9K-C95\d\d|N7[7K]|\bC9[56]00|WS-C6[58]", re.I)),
+    ("dist", re.compile(r"N9K|N[356]K|Nexus|\bC94\d\d|WS-C45|\b8[34]\d\d\b", re.I)),
+    ("access", re.compile(r"C9[23]\d\d|WS-C[23]\d|C1[0-3]00|IE-|CBS|SG\d|\b6[0-4]\d\d\b|\bJ9\d\d", re.I)),
+)
+
+
+def _tier_by_name(host: str) -> str:
+    """Hostname 切成英文字：SITE-SPINE-01 → spine；字首相符即可（LEAF01、CORESW）。"""
+    words = re.findall(r"[a-z]+", host.lower())
+    for tier, keys in TIER_WORDS:
+        for w in words:
+            if any(w == k or (len(k) >= 4 and (w.startswith(k) or w.endswith(k))) for k in keys):
+                return tier
+    return ""
+
+
+def _tier_by_model(text: str) -> str:
+    return next((tier for tier, rx in TIER_MODEL_RES if rx.search(text)), "")
+
+
+def infer_tiers(nodes: List[Dict], links: List[Dict], pairs: List[Dict]):
+    """
+    判斷每台網路設備的層級，寫入 node["tier"] / node["tier_why"]。
+      1. 防火牆 / 路由器 / WLC → 邊界 / 服務；2. 名稱關鍵字；3. 型號定位；4. 連線位置（接最多下游交換器的為核心）。
+    vPC / VSX 兩台一起判斷，一定在同一層。沒有任何連線的設備 tier 為空字串（圖上另外列出）。
+    """
+    by_id = {n["id"]: n for n in nodes}
+    unit = {n["id"]: n["id"] for n in nodes}
+    for p in pairs:
+        unit[p["b"]] = unit[p["a"]]
+    group: Dict[str, List[Dict]] = {}
+    for n in nodes:
+        group.setdefault(unit[n["id"]], []).append(n)
+    adj: Dict[str, set] = {u: set() for u in group}
+    for ln in links:
+        a, b = unit[ln["a"]], unit[ln["b"]]
+        if a != b and not ln.get("mgmt"):                # 管理線不代表網路層級（管理交換器會接到每一台）
+            adj[a].add(b)
+            adj[b].add(a)
+    tier: Dict[str, str] = {}
+    why: Dict[str, str] = {}
+
+    def put(u: str, t: str, reason: str):
+        tier[u], why[u] = t, reason
+
+    is_sw = {u: any(n["role"] == "switch" for n in ns) for u, ns in group.items()}
+    model = {u: next(filter(None, (_tier_by_model(n["sub"] or "") for n in ns)), "") for u, ns in group.items()}
+    sw_adj = {u: {v for v in adj[u] if is_sw[v]} for u in group}
+    leaves = {u: sum(1 for v in sw_adj[u] if len(sw_adj[v]) == 1) for u in group}      # 只接到它的交換器數
+    for u, ns in group.items():
+        if not adj[u]:
+            put(u, "", "沒有連線")
+        elif not is_sw[u]:
+            put(u, "edge", TOPO_ROLE_NAME[ns[0]["role"]])
+        else:
+            t = next(filter(None, (_tier_by_name(n["label"]) for n in ns)), "")
+            if t:
+                put(u, t, "依名稱")
+    named_core = {u for u, t in tier.items() if t == "core"}
+    rest = [u for u in group if u not in tier]
+    for u in rest:
+        if model[u] == "core":
+            put(u, "dist" if adj[u] & named_core else "core", "依型號")
+    if "core" not in tier.values():                      # 名稱、型號都看不出核心：接最多交換器的那台（至少接 2 台）
+        rank = {"core": 2, "dist": 1, "": 1, "access": 0}
+        cands = [u for u in rest if u not in tier and len(sw_adj[u]) >= 2 and leaves[u] >= 1]
+        if cands and "dist" not in tier.values():
+            best = max(cands, key=lambda u: (leaves[u] + len(sw_adj[u]), rank[model[u]]))
+            put(best, "core", "依連線位置（接最多交換器）")
+    cores = {u for u, t in tier.items() if t == "core"}
+    for u in rest:
+        if u in tier:
+            continue
+        if leaves[u] == 0 and all(tier.get(v) == "edge" and is_sw[v] for v in adj[u]):
+            put(u, "edge", "只接在邊界交換器後面")
+        elif model[u] == "dist" and (adj[u] & cores or leaves[u] >= 1):
+            put(u, "dist", "依型號與連線位置")
+        elif adj[u] & cores and leaves[u] >= (3 if model[u] == "access" else 1):
+            put(u, "dist", f"依連線位置（接核心，下接 {leaves[u]} 台交換器）")
+        else:
+            put(u, "access", "依型號" if model[u] == "access" else "依連線位置")
+    for u, ns in group.items():
+        for n in ns:
+            by_id[n["id"]]["tier"], by_id[n["id"]]["tier_why"] = tier[u], why[u]
+
+
+# ── 組合 ─────────────────────────────────────────────────────────────────────
+class _Externals:
+    """
+    未收 Log 的鄰居 → 節點。網路設備以名稱合併（規則同 HostIndex）；只有 MAC 的以完整 MAC 合併。
+    終端 / 電話的名稱可能是通用字（VoIP、localhost），沒設定 Hostname 的交換器都叫 Switch：
+    名稱相同但 IP 或 MAC 不同 → 不同台。
+    """
+
+    def __init__(self):
+        self.items: List[Dict] = []
+        self.by_name = HostIndex()
+        self.by_id: Dict[Tuple[str, str], List[Dict]] = {}
+
+    def get(self, n: Neighbor) -> Dict:
+        role = neighbor_role(n) if neighbor_identified(n) else "mac"
+        ids = {"ip": n.ip, "mac": mac_key(n.chassis) or (mac_key(n.name) if is_mac_name(n.name) else "")}
+        named = bool(n.name) and not is_mac_name(n.name)
+        if named and role in TOPO_INFRA_ROLES and n.name.lower() not in ("switch", "router", "localhost"):
+            x = self.by_name.get(n.name)
+            if x is None:
+                x = self._new(n, role, ids)
+                self.by_name.add(n.name, x)
+            return x
+        key = ("name", n.name.lower()) if named else ("mac", ids["mac"] or n.name.lower() or n.ip)
+        same = lambda x: not any(ids[k] and x["ids"][k] for k in ids) or any(ids[k] and ids[k] == x["ids"][k] for k in ids)
+        x = next((x for x in self.by_id.get(key, ()) if same(x)), None)
+        if x is None:
+            x = self._new(n, role, ids)
+            self.by_id.setdefault(key, []).append(x)
+        else:
+            x["ids"] = {k: x["ids"][k] or ids[k] for k in ids}
+        return x
+
+    def _new(self, n: Neighbor, role: str, ids: Dict[str, str]) -> Dict:
+        label = n.name or n.chassis or n.ip
+        if is_mac_name(label) and role != "mac":          # 沒有名稱但有描述：用描述當名稱，比 MAC 好認
+            label = f"{(n.platform or n.desc)[:28].strip()}（{mac_key(label)[-6:]}）"
+        x = {"id": f"x{len(self.items)}", "label": label, "kind": "external", "role": role, "ids": ids,
+             "sub": re.sub(r"(?i)^cisco\s+", "", n.platform) or n.desc[:40] or TOPO_ROLE_NAME[role], "seen": [],
+             "platform": n.platform or n.desc[:60],
+             "info": [["平台", n.platform or "N/A"], ["IP", n.ip or "N/A"], ["MAC", n.chassis or "N/A"],
+                      ["能力", n.caps or "N/A"], ["版本 / 描述", n.desc or "N/A"]]}
+        self.items.append(x)
+        return x
+
+
+def _find_pairs(managed: List[Tuple[Dict, TopoInfo, List[Neighbor]]], edges: List[Dict], by_ip: Dict[str, Dict]) -> List[Dict]:
+    """
+    vPC / VSX 是哪兩台：peer-link 的成員 port 接到誰 → keepalive 目的 IP 是誰 → 同一個 Domain 剛好只有兩台。
+    """
+    cand = [(node, info.lags) for node, info, _ in managed if info.lags and info.lags.kind]
+    pairs: List[Dict] = []
+    done = set()
+    for node, d in cand:
+        if node["id"] in done:
+            continue
+        ports = {p for lag in d.lags.values() if lag.peer_link for p in lag.members}
+        peer = next((e["b"] if e["a"] == node["id"] else e["a"] for e in edges
+                     if (e["a"] == node["id"] and e["ka"] in ports) or (e["b"] == node["id"] and e["kb"] in ports)), None)
+        if peer is None and d.ka_dst in by_ip:
+            peer = by_ip[d.ka_dst]["id"]
+        if peer is None and d.domain:
+            same = [m["id"] for m, x in cand if x.kind == d.kind and x.domain == d.domain and m is not node]
+            peer = same[0] if len(same) == 1 else None
+        if peer is None or peer == node["id"] or peer in done:
+            continue
+        done |= {node["id"], peer}
+        other = next((x for m, x in cand if m["id"] == peer), None)
+        pairs.append({"id": f"p{len(pairs)}", "kind": d.kind, "domain": d.domain, "a": node["id"], "b": peer,
+                      "peer_link": next((lag.name for lag in d.lags.values() if lag.peer_link), ""),
+                      "status": d.peer_status, "keepalive": d.keepalive,
+                      "roles": [d.role, other.role if other else ""]})
+    return pairs
 
 
 def build_topology(results: List["FileResult"]) -> Dict:
-    """各檔結果 → 拓樸資料（nodes / links / notes），直接序列化成 JSON 給拓樸圖使用。"""
+    """各檔結果 → 拓樸資料（nodes / links / pairs / ends），直接序列化成 JSON 給拓樸圖使用。"""
     nodes: List[Dict] = []
     managed: List[Tuple[Dict, TopoInfo, List[Neighbor]]] = []
     by_name: Dict[str, Dict] = {}                 # 同一台的多份 Log：Hostname 完全相同才合併
@@ -5269,11 +5660,15 @@ def build_topology(results: List["FileResult"]) -> Dict:
                     m[1].serials.extend(s_ for s_ in info.serials if s_ not in m[1].serials)
                     m[1].ips.extend(ip for ip in info.ips if ip not in m[1].ips)
                     m[1].macs.extend(mac for mac in info.macs if mac not in m[1].macs)
+                    if m[1].lags is None or not m[1].lags.lags:
+                        m[1].lags = info.lags
             node["sources"].append(info.source)
             continue
         node = {"id": f"d{len(nodes)}", "label": info.host, "kind": "managed",
                 "role": TOPO_ROLE_OF_TYPE.get(info.dev_type, "switch"), "sources": [info.source]}
         nodes.append(node)
+        # 複製可變欄位：同一批解析結果會重複使用（快取），合併第二份 Log 時不可改到原資料
+        info = TopoInfo(**{**vars(info), "serials": list(info.serials), "ips": list(info.ips), "macs": list(info.macs)})
         managed.append((node, info, list(r.neighbors)))
         if info.host != "Unknown":
             by_name.setdefault(info.host.lower(), node)
@@ -5288,25 +5683,30 @@ def build_topology(results: List["FileResult"]) -> Dict:
             by_ip.setdefault(ip, node)
         for mac in info.macs:
             by_mac.setdefault(mac, node)
-        serial_txt = "、".join(info.serials) or "N/A"
-        node["info"] = [["型號", "、".join(info.models) or "N/A"], ["序號", serial_txt],
+        d = info.lags
+        node["info"] = [["型號", "、".join(info.models) or "N/A"], ["序號", "、".join(info.serials) or "N/A"],
                         ["版本", info.firmware or "N/A"], ["管理 IP", info.oob_ip or "N/A"],
                         ["類型", f"{info.dev_type}（{info.layout}）"], ["來源檔", "、".join(node["sources"])]]
+        if d and d.kind:
+            node["info"].insert(5, [d.kind, " · ".join(x for x in (f"Domain {d.domain}" if d.domain else "", d.role,
+                                                                  d.peer_status, f"keepalive：{d.keepalive}" if d.keepalive else "") if x)])
         node["sub"] = info.models[0] if info.models else info.dev_type
+        count = re.search(r"×(\d+)", info.layout)
+        node["units"] = int(count.group(1)) if count else 1
 
     def resolve(n: Neighbor) -> Optional[Dict]:
-        hit = by_host.get(n.name)
+        hit = by_host.get(n.name) if not is_mac_name(n.name) else None
         if hit is None:
             inner = re.findall(r"\(([^)]+)\)", n.device_id)
             hit = next((by_serial[x.lower()] for x in inner + [n.device_id] if x.lower() in by_serial), None)
         # 名稱是正常的 Hostname 卻對不到 → 視為未收 Log 的設備，不用 IP 硬配（避免 IP 重複 / 舊資料誤配）
         if hit is None and n.ip and _looks_like_id(n.name):
             hit = by_ip.get(n.ip)
-        if hit is None and mac_key(n.chassis) and _looks_like_id(n.name):
-            hit = by_mac.get(mac_key(n.chassis))
+        if hit is None and _looks_like_id(n.name):
+            hit = by_mac.get(mac_key(n.chassis)) or (by_mac.get(mac_key(n.name)) if is_mac_name(n.name) else None)
         return hit
 
-    externals: Dict[str, Dict] = {}
+    ext = _Externals()
     edges: Dict[frozenset, Dict] = {}
     has_nbr = {node["id"]: bool(nbrs) for node, _info, nbrs in managed}
     for node, info, nbrs in managed:
@@ -5315,22 +5715,17 @@ def build_topology(results: List["FileResult"]) -> Dict:
             if peer is node:
                 continue
             if peer is None:
-                key = n.name.lower().split(".")[0] if n.name else (mac_key(n.chassis) or n.ip)
-                peer = externals.get(key)
-                if peer is None:
-                    role = neighbor_role(n)
-                    peer = {"id": f"x{len(externals)}", "label": n.name or n.chassis or n.ip, "kind": "external",
-                            "role": role, "sub": n.platform or TOPO_ROLE_NAME[role], "seen": [],
-                            "info": [["平台", n.platform or "N/A"], ["IP", n.ip or "N/A"],
-                                     ["能力", n.caps or "N/A"], ["版本 / 描述", n.desc or "N/A"]]}
-                    externals[key] = peer
-                peer["seen"].append(f"{info.host} {_port_label(n.local)}")
-            a, b = (node["id"], _port_key(n.local)), (peer["id"], _port_key(n.port))
-            k = frozenset((a, b))
+                peer = ext.get(n)
+                peer["seen"].append((node["id"], f"{info.host} {_port_label(n.local)}"))
+                if peer["role"] not in TOPO_INFRA_ROLES:
+                    continue                                   # AP / 電話 / 終端 / 只有 MAC：不畫線，收在交換器上
+            ka, kb = _port_key(n.local), _port_key(n.port)
+            k = frozenset(((node["id"], ka), (peer["id"], kb)))
             e = edges.get(k)
             if e is None:
-                e = edges[k] = {"a": node["id"], "b": peer["id"], "pa": _port_label(n.local),
-                                "pb": _port_label(n.port), "protos": [], "by": set(), "cdp": {}}
+                e = edges[k] = {"a": node["id"], "b": peer["id"], "ka": ka, "kb": kb, "pa": _port_label(n.local),
+                                "pb": _port_label(n.port), "protos": [], "by": set(), "cdp": {},
+                                "mgmt": _is_mgmt_port(ka, node) or _is_mgmt_port(kb, peer)}
             e["by"].add(node["id"])
             for proto in n.proto.split(" + "):
                 if proto not in e["protos"]:
@@ -5338,10 +5733,14 @@ def build_topology(results: List["FileResult"]) -> Dict:
             if "CDP" in n.proto:
                 e["cdp"][node["id"]] = (n.native_vlan, n.duplex)    # node 看到的「對端」宣告值
 
-    # 鄰居關係檢查：notes = 需注意（Native VLAN / Duplex 不一致）；info = 說明（只有一端回報的原因）
+    # 鄰居關係檢查：notes = 需注意（Native VLAN / Duplex / Port-channel）；info = 說明（只有一端回報的原因）
     managed_ids = {node["id"] for node, _i, _n in managed}
-    labels = {node["id"]: node["label"] for node in nodes}
+    infra = nodes + [x for x in ext.items if x["role"] in TOPO_INFRA_ROLES]
+    labels = {n["id"]: n["label"] for n in infra}
     protos_of = {node["id"]: {p_ for nb in nbrs for p_ in nb.proto.split(" + ")} for node, _i, nbrs in managed}
+    lag_known = {node["id"]: bool(info.lags and info.lags.known) for node, info, _ in managed}
+    port_lag = {node["id"]: info.lags.of_port() if info.lags else {} for node, info, _ in managed}
+    lag_peers: Dict[Tuple[str, str], set] = {}
     for e in edges.values():
         notes, info_ = [], []
         both_managed = e["a"] in managed_ids and e["b"] in managed_ids
@@ -5363,69 +5762,98 @@ def build_topology(results: List["FileResult"]) -> Dict:
                 notes.append(f"Native VLAN 不一致：{labels[e['a']]} {e['pa']} 端 {vb}、{labels[e['b']]} {e['pb']} 端 {va}")
             if da and db and da.lower() != db.lower():
                 notes.append(f"Duplex 不一致：{labels[e['a']]} {e['pa']} 端 {db}、{labels[e['b']]} {e['pb']} 端 {da}")
+        for side, key, port in (("a", "ka", "pa"), ("b", "kb", "pb")):
+            lag = e["l" + side] = port_lag.get(e[side], {}).get(e[key])
+            if lag is None:
+                continue
+            lag_peers.setdefault((e[side], lag.name), set()).add(e["b" if side == "a" else "a"])
+            flag = lag.members.get(e[key], "")
+            if flag in PO_FLAG_BAD:
+                notes.append(f"{labels[e[side]]} {e[port]} 沒有綁進 {lag.name}（{flag} = {PO_FLAG_BAD[flag]}）")
+            if lag.vpc_state == "down":
+                notes.append(f"{labels[e[side]]} vPC {lag.vpc}（{lag.name}）狀態為 down")
+        if both_managed and not e["mgmt"] and bool(e["la"]) != bool(e["lb"]) and lag_known[e["a"]] and lag_known[e["b"]]:
+            has, no, port, lag = ("a", "b", "pb", e["la"]) if e["la"] else ("b", "a", "pa", e["lb"])
+            notes.append(f"只有一端設 Port-channel：{labels[e[has]]} 是 {lag.name}，{labels[e[no]]} {e[port]} 不在 Port-channel 裡")
         e["notes"], e["info"] = notes, info_
 
-    # 只連到一台的 AP / 電話 / 終端 → 群組
-    ext_deg: Dict[str, set] = {}
-    for e in edges.values():
-        for x, y in ((e["a"], e["b"]), (e["b"], e["a"])):
-            if x.startswith("x"):
-                ext_deg.setdefault(x, set()).add(y)
-    ext_by_id = {v["id"]: v for v in externals.values()}
-    groups: Dict[Tuple[str, str], Dict] = {}
-    grouped: Dict[str, str] = {}
-    for xid, parents in ext_deg.items():
-        x = ext_by_id[xid]
-        if x["role"] in TOPO_GROUP_ROLES and len(parents) == 1:
-            parent = next(iter(parents))
-            g = groups.get((parent, x["role"]))
-            if g is None:
-                g = groups[(parent, x["role"])] = {"id": f"g{len(groups)}", "kind": "group", "role": x["role"],
-                                                   "members": [], "label": ""}
-            g["members"].append(x)
-            grouped[xid] = g["id"]
-    for g in groups.values():
-        g["label"] = f"{TOPO_ROLE_NAME[g['role']]} ×{len(g['members'])}"
-        g["sub"] = "未收 Log 的鄰居"
+    pairs = _find_pairs(managed, list(edges.values()), by_ip)
 
-    links: Dict[frozenset, Dict] = {}
+    # 同一對設備的線合成一條 link；裡面依 Port-channel 分組成 bundles。管理線（mgmt0）另成一條，不和業務線混在一起
+    links: Dict[Tuple, Dict] = {}
     for e in edges.values():
-        a, b = grouped.get(e["a"], e["a"]), grouped.get(e["b"], e["b"])
-        k = frozenset((a, b))
+        k = (frozenset((e["a"], e["b"])), e["mgmt"])
         link = links.get(k)
         if link is None:
-            link = links[k] = {"id": f"l{len(links)}", "a": a, "b": b, "ports": []}
-        member = ext_by_id[e["b"]]["label"] if e["b"] in grouped else ""
-        flip = link["a"] != a
+            link = links[k] = {"id": f"l{len(links)}", "a": e["a"], "b": e["b"], "mgmt": e["mgmt"], "ports": [], "bundles": [],
+                               "lag_known": lag_known.get(e["a"], False) or lag_known.get(e["b"], False)}
+        flip = link["a"] != e["a"]
+        la, lb = (e["lb"], e["la"]) if flip else (e["la"], e["lb"])
         link["ports"].append({"a": e["pb"] if flip else e["pa"], "b": e["pa"] if flip else e["pb"],
-                              "proto": " / ".join(e["protos"]), "both": e["both"], "notes": e["notes"],
-                              "info": e["info"], "member": member})
+                              "pa": la.name if la else "", "pb": lb.name if lb else "",
+                              "proto": " / ".join(e["protos"]), "both": e["both"], "notes": e["notes"], "info": e["info"]})
+        if la is None and lb is None:
+            link["bundles"].append({"a": "", "b": "", "n": 1, "proto": "", "vpc": "", "mlag": False, "peer_link": False})
+            continue
+        # 同一條 Po：只有一端有 Port-channel 資料時，以有資料的那端為準
+        b = next((x for x in link["bundles"] if (la and x["a"] == la.name) or (lb and x["b"] == lb.name)), None)
+        if b is None:
+            b = {"a": "", "b": "", "n": 0, "proto": "", "vpc": "", "mlag": False, "peer_link": False}
+            link["bundles"].append(b)
+        b["a"], b["b"], b["n"] = b["a"] or (la.name if la else ""), b["b"] or (lb.name if lb else ""), b["n"] + 1
+        b["proto"] = b["proto"] or (la.proto if la else "") or (lb.proto if lb else "")
+        b["vpc"] = b["vpc"] or (la.vpc if la else "") or (lb.vpc if lb else "")
+        b["peer_link"] = b["peer_link"] or bool((la and la.peer_link) or (lb and lb.peer_link))
+        # 同一個 Po 接到兩台不同設備 → 對端一定是 vPC / VSX / MLAG（對端沒 Log 也看得出來）
+        b["mlag"] = b["mlag"] or any(lag and len(lag_peers[(nid, lag.name)]) > 1 for nid, lag in ((link["a"], la), (link["b"], lb)))
+    link_list = list(links.values())
+    infer_tiers(infra, link_list, pairs)
 
-    for g in groups.values():
-        g["members"] = [{"name": m["label"], "platform": m["info"][0][1], "ip": m["info"][1][1],
-                         "port": "、".join(m["seen"])} for m in sorted(g["members"], key=lambda m: natural_key(m["seen"][0]))]
-    out_nodes = nodes + [x for x in externals.values() if x["id"] not in grouped] + list(groups.values())
-    for x in externals.values():
-        x["info"].append(["發現於", "、".join(x.pop("seen"))])
+    # AP / 電話 / 終端 / 只有 MAC → 依「接在哪幾台」與類型收合
+    ends: Dict[Tuple, Dict] = {}
+    for x in ext.items:
+        if x["role"] in TOPO_INFRA_ROLES:
+            continue
+        parents = tuple(sorted({nid for nid, _ in x["seen"]}, key=natural_key))
+        g = ends.setdefault((parents, x["role"]), {"cat": x["role"], "parents": list(parents), "members": []})
+        g["members"].append({"name": x["label"], "platform": x["platform"], "ip": x["ids"]["ip"], "mac": x["info"][2][1].replace("N/A", ""),
+                             "port": "、".join(s for _, s in x["seen"])})
+    for g in ends.values():
+        g["members"].sort(key=lambda m: natural_key(m["port"]))
+    end_list = sorted(ends.values(), key=lambda g: (TOPO_END_ORDER.index(g["cat"]), natural_key(g["parents"][0])))
+    for x in ext.items:
+        x["info"].append(["發現於", "、".join(s for _, s in x["seen"])])
+        for k in ("seen", "ids", "platform"):
+            x.pop(k)
     for node in nodes:
         node.pop("sources", None)
-    no_nbr = [node["label"] for node, _i, nbrs in managed if not nbrs]
-    return {"nodes": out_nodes, "links": list(links.values()),
-            "stats": {"managed": len(nodes), "external": len(externals) - len(grouped), "grouped": len(grouped),
-                      "links": sum(len(link["ports"]) for link in links.values()),
-                      "warn": sum(1 for link in links.values() for p in link["ports"] if p["notes"])},
-            "no_neighbor": no_nbr}
+    count = lambda *cats: sum(len(g["members"]) for g in end_list if g["cat"] in cats)
+    return {"nodes": infra, "links": link_list, "pairs": pairs, "ends": end_list,
+            "stats": {"managed": len(nodes), "external": len(infra) - len(nodes),
+                      "grouped": count("ap", "phone", "host", "other"), "unidentified": count("mac"),
+                      "links": sum(len(ln["ports"]) for ln in link_list if not ln["mgmt"]),
+                      "mgmt": sum(len(ln["ports"]) for ln in link_list if ln["mgmt"]),
+                      "lags": sum(1 for ln in link_list for b in ln["bundles"] if b["a"] or b["b"]), "pairs": len(pairs),
+                      "warn": sum(1 for ln in link_list for p in ln["ports"] if p["notes"])},
+            "no_neighbor": [node["label"] for node, _i, nbrs in managed if not nbrs],
+            "no_lag": [node["label"] for node, info, _ in managed
+                       if node["role"] == "switch" and not (info.lags and info.lags.known)]}
 
 
 def topology_log_lines(topo: Dict) -> List[str]:
     st = topo["stats"]
-    lines = [f"拓樸解析完成：{st['managed']} 台有 Log 的設備、{st['external']} 台未收 Log 的設備、"
-             f"{st['grouped']} 個 AP / 電話 / 終端（已收合）、{st['links']} 條連線"]
+    lines = [f"拓樸解析完成：{st['managed']} 台有 Log 的設備、{st['external']} 台未收 Log 的網路設備、"
+             f"{st['links']} 條設備間連線（Port-channel {st['lags']} 組、vPC / VSX {st['pairs']} 對）"]
+    lines.append(f"  收在交換器上：{st['grouped']} 個 AP / 電話 / 終端；另有 {st['unidentified']} 個鄰居只有 MAC、"
+                 "無法識別，圖上預設不顯示" + (f"；{st['mgmt']} 條帶外管理線（mgmt0）預設不顯示" if st["mgmt"] else ""))
     if st["warn"]:
-        lines.append(f"  注意：{st['warn']} 條連線兩端的 Native VLAN / Duplex 不一致（CDP）")
+        lines.append(f"  注意：{st['warn']} 條連線需注意（Native VLAN / Duplex 不一致、Port-channel 成員沒有綁定）")
     if topo["no_neighbor"]:
         lines.append(f"  沒有 CDP / LLDP 鄰居資料：{'、'.join(topo['no_neighbor'])}"
                      "（Log 請加收 show cdp neighbors detail / show lldp neighbors detail）")
+    if topo["no_lag"]:
+        lines.append(f"  沒有 Port-channel 資料：{'、'.join(topo['no_lag'])}"
+                     "（Log 請加收 show etherchannel summary；NX-OS：show port-channel summary、show vpc）")
     return lines
 
 
@@ -5465,137 +5893,173 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>__TITLE__</title>
 <style>
-  :root { --bg:#f5f7fa; --panel:#ffffff; --ink:#1d2433; --muted:#667085; --line:#c3cad5; --edge:#8f9bb0;
-          --accent:#2f6fd0; --warn:#e8590c; --hl:#f59f00; --shadow:0 6px 24px rgba(16,24,40,.12);
-          --firewall:#d9480f; --router:#7048e8; --switch:#2f6fd0; --wlc:#0c8599; --ap:#2b8a3e;
-          --phone:#e67700; --host:#6c757d; --other:#6c757d; color-scheme: light; }
-  [data-theme="dark"] { --bg:#11151c; --panel:#1b212b; --ink:#e6e9ef; --muted:#98a2b3; --line:#3a4454; --edge:#66748a;
-          --accent:#6ea8fe; --warn:#ff922b; --hl:#ffd43b; --shadow:0 6px 24px rgba(0,0,0,.45);
-          --firewall:#ff8a5b; --router:#b197fc; --switch:#6ea8fe; --wlc:#3bc9db; --ap:#69db7c;
-          --phone:#ffc078; --host:#adb5bd; --other:#adb5bd; color-scheme: dark; }
+  :root { --bg:#f4f6fa; --panel:#ffffff; --ink:#1b2333; --muted:#5d687c; --line:#d2d9e4; --band:#eaeff6;
+          --accent:#2563c9; --hl:#e8890c; --shadow:0 6px 24px rgba(16,24,40,.12);
+          --firewall:#d9480f; --router:#7048e8; --wan:#96700b; --core:#4338ca; --dist:#1f6fd0; --access:#46708a;
+          --wlc:#0b7a6b; --ap:#2b8a3e; --phone:#c2670a; --host:#6c757d; --other:#8b7355; --mac:#8c95a5;
+          --single:#8793a8; --lag:#1f6fd0; --vpc:#9333c9; --warn:#e03e1a; color-scheme: light; }
+  [data-theme="dark"] { --bg:#10141b; --panel:#1a202a; --ink:#e6e9ef; --muted:#9aa5b8; --line:#364052; --band:#161c26;
+          --accent:#74abff; --hl:#ffd43b; --shadow:0 6px 24px rgba(0,0,0,.45);
+          --firewall:#ff8a5b; --router:#b197fc; --wan:#e0b84c; --core:#a5a2ff; --dist:#6ea8fe; --access:#8fb8cf;
+          --wlc:#4fd1bd; --ap:#69db7c; --phone:#ffb366; --host:#adb5bd; --other:#cdb591; --mac:#8590a3;
+          --single:#66748a; --lag:#5b9bff; --vpc:#cf8dfb; --warn:#ff7a55; color-scheme: dark; }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink);
-               font: 14px/1.5 "Segoe UI", "Microsoft JhengHei", "PingFang TC", "Noto Sans TC", system-ui, sans-serif; }
-  header { position: absolute; inset: 0 0 auto 0; min-height: 56px; display: flex; flex-wrap: wrap; gap: 8px 16px;
-           align-items: center; justify-content: space-between; padding: 8px 14px; background: var(--panel);
-           border-bottom: 1px solid var(--line); z-index: 3; }
-  header .title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
-  header .title b { font-size: 16px; }
+               font: 14px/1.5 "Segoe UI", "Microsoft JhengHei", "PingFang TC", "Noto Sans TC", "Noto Sans CJK TC", system-ui, sans-serif; }
+  body { display: flex; flex-direction: column; overflow: hidden; }
+  header { flex: none; background: var(--panel); border-bottom: 1px solid var(--line); padding: 8px 14px; display: grid; gap: 7px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
+  .bar b.title { font-size: 16px; }
+  .bar .sp { flex: 1; }
   #stats { color: var(--muted); font-size: 13px; }
-  #chips { display: inline-flex; flex-wrap: wrap; gap: 6px; }
-  .chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 10px; border-radius: 20px; font-size: 12px;
-          border: 1px solid var(--line); cursor: pointer; background: transparent; color: var(--ink); }
-  .chip.warn { border-color: var(--warn); color: var(--warn); }
-  .tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-  .tools input[type=search] { width: 220px; padding: 5px 10px; border-radius: 8px; border: 1px solid var(--line);
-                              background: var(--bg); color: var(--ink); font: inherit; }
-  .tools label { font-size: 13px; color: var(--muted); display: inline-flex; gap: 4px; align-items: center; cursor: pointer; }
-  button.btn { padding: 5px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel);
-               color: var(--ink); font: inherit; font-size: 13px; cursor: pointer; }
-  button.btn:hover { border-color: var(--accent); color: var(--accent); }
-  #stage { position: absolute; inset: 56px 0 26px 0; overflow: hidden; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+  .seg button { border: 0; border-right: 1px solid var(--line); background: transparent; color: var(--ink); font: inherit;
+                font-size: 13px; padding: 5px 12px; cursor: pointer; white-space: nowrap; }
+  .seg button:last-child { border-right: 0; }
+  .seg button[aria-pressed="true"] { background: var(--accent); color: var(--panel); font-weight: 600; }
+  .lbl { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .chips { display: inline-flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px 2px 8px; border-radius: 20px; font: inherit;
+          font-size: 12.5px; border: 1px solid var(--line); cursor: pointer; background: transparent; color: var(--muted); }
+  .chip i { width: 10px; height: 10px; border-radius: 3px; border: 2px solid var(--c, var(--muted)); background: transparent; }
+  .chip[aria-pressed="true"] { color: var(--ink); border-color: var(--c, var(--muted)); }
+  .chip[aria-pressed="true"] i { background: var(--c, var(--muted)); }
+  .chip[aria-pressed="false"] { opacity: .75; border-style: dashed; }
+  .chip span { font-variant-numeric: tabular-nums; }
+  .chip.alert { color: var(--warn); border-color: var(--warn); }
+  input[type=search] { width: 210px; padding: 5px 10px; border-radius: 8px; border: 1px solid var(--line);
+                       background: var(--bg); color: var(--ink); font: inherit; font-size: 13px; }
+  button.btn { padding: 5px 11px; border-radius: 8px; border: 1px solid var(--line); background: transparent;
+               color: var(--ink); font: inherit; font-size: 13px; cursor: pointer; white-space: nowrap; }
+  #cats .btn { padding: 2px 10px; font-size: 12.5px; }
+  button.btn:hover, .seg button:hover:not([aria-pressed="true"]) { color: var(--accent); }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  #stage { position: relative; flex: 1; min-height: 0; overflow: hidden; }
   #svg { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; user-select: none; }
   #svg.panning { cursor: grabbing; }
-  .link line { stroke: var(--edge); stroke-width: 2; }
-  .link .hit { stroke: transparent; stroke-width: 14; cursor: pointer; }
-  .link.oneside line.vis { stroke-dasharray: 7 5; }
-  .link.warn line.vis { stroke: var(--warn); stroke-width: 2.5; }
-  .link text { font-size: 11px; fill: var(--muted); paint-order: stroke; stroke: var(--bg); stroke-width: 4px;
-               pointer-events: none; }
-  .link.sel line.vis { stroke: var(--hl); stroke-width: 3.5; }
-  .node { cursor: pointer; }
-  .node rect.card { fill: var(--panel); stroke-width: 2; }
-  .node rect.back { fill: var(--panel); stroke-width: 1.5; opacity: .9; }
-  .node.external rect.card { stroke-dasharray: 5 4; }
-  .node text.label { font-size: 13px; font-weight: 600; fill: var(--ink); }
-  .node text.sub { font-size: 11px; fill: var(--muted); }
-  .node .icon { fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-  .node.sel rect.card { stroke: var(--hl) !important; stroke-width: 3.5; }
-  .node.match rect.card { stroke-width: 3.5; }
-  .dim { opacity: .18; }
-  .badge { font-size: 10px; font-weight: 700; fill: #fff; }
-  .section-label { font-size: 12px; fill: var(--muted); }
-  #panel { position: absolute; top: 66px; right: 12px; width: 360px; max-width: calc(100% - 24px);
-           max-height: calc(100% - 100px); overflow: auto; background: var(--panel); border: 1px solid var(--line);
-           border-radius: 12px; box-shadow: var(--shadow); padding: 12px 14px 14px; display: none; z-index: 4; }
+  .s-band { fill: var(--band); }
+  .s-bandname { font-size: 18px; font-weight: 700; fill: var(--muted); }
+  .s-bandsub { font-size: 14px; fill: var(--muted); }
+  .s-frame { fill: none; stroke: var(--line); stroke-width: 1.5; }
+  .s-frame.fill { fill: var(--band); }
+  .s-frame.vpc { stroke: var(--vpc); stroke-dasharray: 6 4; }
+  .s-frametext { font-size: 13px; font-weight: 600; fill: var(--muted); paint-order: stroke; stroke: var(--bg); stroke-width: 5px; stroke-linejoin: round; }
+  .s-frametext.inband { stroke: var(--band); }
+  .s-frametext.vpc { fill: var(--vpc); }
+  .s-w { fill: none; stroke: var(--single); stroke-width: 1.6; }
+  .s-w.lag { stroke: var(--lag); stroke-width: 3; }
+  .s-w.vpc { stroke: var(--vpc); stroke-width: 3; }
+  .s-w.peer { stroke: var(--vpc); stroke-width: 5; }
+  .s-w.thin { stroke-width: 1.4; }
+  .s-w.mgmt { stroke: var(--wlc); stroke-width: 1.3; stroke-dasharray: 2 4; }
+  .s-w.warn { stroke: var(--warn); }
+  .s-w.oneside { stroke-dasharray: 7 5; }
+  .s-hit { fill: none; stroke: transparent; stroke-width: 13; cursor: pointer; }
+  .s-ring { fill: none; stroke: var(--lag); stroke-width: 1.8; }
+  .s-ring.vpc { stroke: var(--vpc); }
+  .s-t { font-size: 12.5px; fill: var(--muted); paint-order: stroke; stroke: var(--bg); stroke-width: 4px; stroke-linejoin: round; pointer-events: none; }
+  .s-t.lag { fill: var(--lag); } .s-t.vpc { fill: var(--vpc); } .s-t.warn { fill: var(--warn); }
+  .s-t.inband { stroke: var(--band); }
+  .s-node { cursor: pointer; }
+  .s-card { fill: var(--panel); stroke: var(--c); stroke-width: 1.6; }
+  .s-back { fill: var(--panel); stroke: var(--c); stroke-width: 1.2; }
+  .s-node.external .s-card { stroke-dasharray: 5 4; }
+  .s-name { font-size: 14px; font-weight: 600; fill: var(--ink); }
+  .s-sub { font-size: 11.5px; fill: var(--muted); }
+  .s-sub.lag { fill: var(--lag); } .s-sub.vpc { fill: var(--vpc); } .s-sub.warn { fill: var(--warn); font-weight: 600; }
+  .s-icon { fill: none; stroke: var(--c); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .s-badge { fill: var(--c); } .s-badgetext { font-size: 10px; font-weight: 700; fill: var(--panel); }
+  .s-pill { font-size: 11.5px; font-weight: 600; fill: var(--c); }
+  .s-node.sel .s-card { stroke: var(--hl); stroke-width: 3; }
+  .s-node.match .s-card { stroke: var(--hl); stroke-width: 3; }
+  .s-dim { opacity: .14; }
+  .s-hl { fill: none; stroke: var(--hl); stroke-width: 2.6; pointer-events: none; }
+  .s-hltext { font-size: 13px; font-weight: 600; fill: var(--ink); paint-order: stroke; stroke: var(--bg); stroke-width: 5px; stroke-linejoin: round; pointer-events: none; }
+  #panel { position: absolute; top: 10px; right: 12px; width: 440px; max-width: calc(100% - 24px); max-height: calc(100% - 20px);
+           overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow);
+           padding: 12px 14px 14px; display: none; z-index: 4; }
   #panel.show { display: block; }
-  #panel h3 { margin: 0 28px 4px 0; font-size: 16px; word-break: break-all; }
+  #panel.wide { width: 720px; }
+  #panel h3 { margin: 0 28px 2px 0; font-size: 16px; word-break: break-all; }
   #panel .kind { color: var(--muted); font-size: 12px; margin-bottom: 8px; }
   #panel .close { position: absolute; top: 8px; right: 8px; border: 0; background: transparent; color: var(--muted);
                   font-size: 18px; cursor: pointer; line-height: 1; }
-  #panel table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 4px 0 10px; }
-  #panel th, #panel td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--line); vertical-align: top;
-                         word-break: break-word; }
-  #panel th { color: var(--muted); font-weight: 500; white-space: nowrap; width: 1%; }
+  #panel table { width: 100%; border-collapse: collapse; font-size: 12.5px; margin: 4px 0 10px; }
+  #panel th, #panel td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
+  #panel td:first-child { white-space: nowrap; } #panel.wide td:first-child { white-space: normal; }
+  #panel th { color: var(--muted); font-weight: 500; white-space: nowrap; }
   #panel h4 { margin: 10px 0 2px; font-size: 13px; color: var(--muted); }
-  #panel .note { color: var(--warn); font-size: 12px; }
-  #panel .info { color: var(--muted); font-size: 12px; }
-  #panel .actions { display: flex; gap: 6px; flex-wrap: wrap; }
-  #legend { position: absolute; left: 12px; bottom: 34px; background: var(--panel); border: 1px solid var(--line);
-            border-radius: 10px; padding: 6px 10px; font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap;
-            gap: 4px 12px; max-width: calc(100% - 24px); z-index: 2; }
-  #legend span { display: inline-flex; align-items: center; gap: 5px; }
-  #legend i { display: inline-block; width: 14px; height: 10px; border-radius: 3px; border: 2px solid; }
-  #legend b { display: inline-block; width: 22px; border-top: 2px solid var(--edge); }
-  footer { position: absolute; inset: auto 0 0 0; height: 26px; padding: 3px 14px; font-size: 12px; color: var(--muted);
-           border-top: 1px solid var(--line); background: var(--panel); white-space: nowrap; overflow: hidden;
-           text-overflow: ellipsis; }
-  .empty { position: absolute; inset: 56px 0 26px 0; display: none; align-items: center; justify-content: center;
-           color: var(--muted); text-align: center; padding: 20px; }
-  @media (max-width: 640px) { #panel { top: auto; bottom: 34px; right: 12px; max-height: 55%; }
-                              .tools input[type=search] { width: 150px; } }
+  #panel .note { color: var(--warn); font-size: 12px; } #panel .info { color: var(--muted); font-size: 12px; }
+  #panel .actions { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; align-items: center; }
+  #panel a.go { color: var(--accent); cursor: pointer; text-decoration: underline; }
+  #legend { flex: none; display: flex; flex-wrap: wrap; gap: 2px 16px; padding: 5px 14px; font-size: 12px; color: var(--muted);
+            background: var(--panel); border-top: 1px solid var(--line); align-items: center; }
+  #legend span { display: inline-flex; align-items: center; gap: 6px; }
+  #legend svg { display: block; }
+  .empty { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; color: var(--muted); text-align: center; padding: 20px; }
+  @media (max-width: 640px) { #panel { top: auto; bottom: 8px; max-height: 60%; } input[type=search] { width: 150px; } #legend { display: none; } }
 </style>
 </head>
 <body>
 <header>
-  <div class="title"><b>__TITLE__</b><span id="stats"></span><span id="chips"></span></div>
-  <div class="tools">
-    <input type="search" id="q" placeholder="搜尋 Hostname / IP / 序號 / 型號" aria-label="搜尋設備">
-    <label><input type="checkbox" id="show-groups" checked> 顯示 AP / 電話 / 終端</label>
+  <div class="bar"><b class="title">__TITLE__</b><span id="stats"></span><span class="chips" id="alerts"></span></div>
+  <div class="bar">
+    <span class="lbl">版面</span><div class="seg" id="layouts" role="group" aria-label="版面"></div>
+    <span class="sp"></span>
+    <input type="search" id="q" placeholder="搜尋 Hostname / IP / 序號 / MAC" aria-label="搜尋設備">
     <button class="btn" type="button" id="fit">全部顯示</button>
     <button class="btn" type="button" id="relayout">重新排列</button>
-    <button class="btn" type="button" id="list-btn">連線清單</button>
+    <button class="btn" type="button" id="list-btn">清單</button>
     <button class="btn" type="button" id="svg-btn">匯出 SVG</button>
   </div>
+  <div class="chips" id="cats" role="group" aria-label="顯示類別（點一下開 / 關）"></div>
 </header>
 <div id="stage">
-  <svg id="svg" xmlns="http://www.w3.org/2000/svg" aria-label="網路拓樸圖">
-    <g id="vp"><g id="links"></g><g id="labels"></g><g id="nodes"></g></g>
-  </svg>
+  <svg id="svg" xmlns="http://www.w3.org/2000/svg" aria-label="網路拓樸圖"><g id="vp"></g></svg>
+  <div class="empty" id="empty">沒有可畫的設備：Log 需要有 show cdp neighbors detail / show lldp neighbors detail（AOS-CX：show lldp neighbor-info detail）。</div>
+  <aside id="panel" aria-live="polite"></aside>
 </div>
-<div class="empty" id="empty">沒有可畫的設備：Log 需要有 show cdp neighbors detail / show lldp neighbors detail（AOS-CX：show lldp neighbor-info detail）。</div>
-<aside id="panel" aria-live="polite"></aside>
 <div id="legend"></div>
-<footer>Network Analysis Tool __VERSION__ · 點設備看型號 / 序號 / 版本 / 管理 IP · 拖曳空白處移動、滾輪縮放、拖曳設備調整位置</footer>
 <script type="application/json" id="topo-data">__DATA__</script>
 <script>
 (() => {
   "use strict";
   const D = JSON.parse(document.getElementById("topo-data").textContent);
   const NS = "http://www.w3.org/2000/svg";
-  const W = 156, H = 50, GX = 34, GY = 120, MAXROW = 12;
-  const ROLE = { firewall: "防火牆", router: "路由器", switch: "交換器", wlc: "無線控制器", ap: "AP",
-                 phone: "IP 電話", host: "終端", other: "其他" };
-  const KIND = { managed: "有 Log 的設備", external: "未收 Log 的設備（CDP / LLDP 發現）", group: "未收 Log 的鄰居（已收合）" };
+  const CAT = { firewall: "防火牆", router: "路由器", wan: "邊界 / WAN 交換器", core: "核心 / Spine", dist: "匯聚 / Leaf", access: "存取交換器",
+                wlc: "無線控制器", ap: "AP", phone: "IP 電話", host: "伺服器 / 終端", other: "其他", mac: "只有 MAC（無法識別）" };
+  const PILL = { ap: "AP", phone: "電話", host: "終端", other: "其他", mac: "MAC" };
+  const ENDS = ["ap", "phone", "host", "other", "mac"];
+  const TIERS = ["edge", "core", "dist", "access"];
+  const TIER = { edge: "邊界 / 服務", core: "核心 / Spine", dist: "匯聚 / Leaf", access: "存取" };
+  const LAYOUTS = [["tier", "1 三層式架構"], ["logic", "2 邏輯簡圖"], ["block", "3 區塊圖"], ["tree", "4 左右樹狀"], ["radial", "5 放射狀"]];
   const ICON = {
     firewall: "M3 5h14v10H3zM3 8.3h14M3 11.7h14M7 5v3.3M12 5v3.3M9.5 8.3v3.4M5 11.7V15M14.5 11.7V15",
     router: "M10 3.5a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13M10 6v8M6 10h8M8.4 7.6 10 6l1.6 1.6M8.4 12.4 10 14l1.6-1.6",
     switch: "M2.5 6h15v8h-15zM5.5 9h7l-1.6-1.6M14.5 11h-7l1.6 1.6",
     wlc: "M3 11h14v5H3zM10 11V6M7 4.2a4.3 4.3 0 0 1 6 0M5.3 2.6a6.8 6.8 0 0 1 9.4 0M6 13.5h1M9 13.5h1",
-    ap: "M10 15.5h.01M7 12.6a4.3 4.3 0 0 1 6 0M4.6 10a7.6 7.6 0 0 1 10.8 0M2.4 7.4a10.6 10.6 0 0 1 15.2 0",
-    phone: "M6.5 3h7v14h-7zM8.5 14.5h3M8 5.5h4v3H8z",
-    host: "M3 4h14v9H3zM7.5 16.5h5M10 13v3.5",
-    other: "M10 3.5a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13M8 8a2 2 0 1 1 2.8 1.8c-.6.3-.8.7-.8 1.4M10 13.6h.01",
   };
   const $ = (id) => document.getElementById(id);
-  const svg = $("svg"), vp = $("vp"), gLinks = $("links"), gLabels = $("labels"), gNodes = $("nodes"), panel = $("panel");
-  const el = (tag, attrs = {}, parent) => {
+  const svg = $("svg"), vp = $("vp"), panel = $("panel");
+  const el = (tag, attrs, parent, text) => {
     const e = document.createElementNS(NS, tag);
-    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+    for (const k in attrs) e.setAttribute(k, attrs[k]);
+    if (text != null) e.textContent = text;
     if (parent) parent.appendChild(e);
     return e;
   };
   const h = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
+  const natural = new Intl.Collator("en", { numeric: true, sensitivity: "base" }).compare;
+  const sum = (a, f) => a.reduce((s, x) => s + f(x), 0);
+  const mctx = document.createElement("canvas").getContext("2d");
+  const FONT = '"Segoe UI","Microsoft JhengHei","PingFang TC","Noto Sans TC","Noto Sans CJK TC",system-ui,sans-serif';
+  const textW = (s, px, w = 400) => { mctx.font = `${w} ${px}px ${FONT}`; return mctx.measureText(s).width; };
+  const clip = (s, max, px, w) => {
+    s = String(s || "");
+    if (textW(s, px, w) <= max) return s;
+    while (s.length > 1 && textW(s + "…", px, w) > max) s = s.slice(0, -1);
+    return s + "…";
+  };
 
   // 主題：嵌在網頁版時跟著外層，單獨開啟時跟著系統設定
   function syncTheme() {
@@ -5610,173 +6074,737 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
   } catch (e) { /* 跨來源時略過 */ }
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", syncTheme);
 
-  const nodes = D.nodes.map((n) => Object.assign({ x: 0, y: 0 }, n));
-  const byId = new Map(nodes.map((n) => [n.id, n]));
-  const links = D.links.filter((l) => byId.has(l.a) && byId.has(l.b));
-  let root = null, showGroups = true, selected = null, sectionY = null;
-  const view = { x: 40, y: 40, k: 1 };
-
-  const visible = () => nodes.filter((n) => showGroups || n.kind !== "group");
-  const linkNotes = (l) => l.ports.flatMap((p) => p.notes);
-  const linkInfo = (l) => l.ports.flatMap((p) => p.info || []);
-  const oneSide = (l) => l.ports.some((p) => !p.both);
+  // ── 資料與狀態 ──
+  const nodes = D.nodes, byId = new Map(nodes.map((n) => [n.id, n])), links = D.links, mgmtN = sum(links.filter((l) => l.mgmt), (l) => l.ports.length);
+  nodes.forEach((n) => { n.tier0 = n.tier; });
+  const cat = (n) => (n.role !== "switch" ? n.role : n.tier === "edge" ? "wan" : n.tier || "access");
+  const S = { layout: "tier", off: new Set(ENDS), src: new Set(), cross: false, mgmt: false };
+  const KEY = "nat-topology-view";                 // 只記版面與類別開關，不存任何設備資料
+  try {
+    const old = JSON.parse(localStorage.getItem(KEY) || "{}");
+    if (LAYOUTS.some(([k]) => k === old.layout)) S.layout = old.layout;
+    if (Array.isArray(old.off)) S.off = new Set(old.off.filter((c) => c in CAT));
+  } catch (e) { /* 瀏覽器不允許儲存時用預設值 */ }
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify({ layout: S.layout, off: [...S.off] })); } catch (e) { /* 略過 */ } };
+  let selected = null, query = "", scene = null;
+  const view = { x: 0, y: 0, k: 1 };
   const other = (l, id) => (l.a === id ? l.b : l.a);
+  const isLag = (b) => !!(b.a || b.b);
+  const notesOf = (l) => l.ports.flatMap((p) => p.notes);
+  const pairOf = (id) => D.pairs.find((p) => p.a === id || p.b === id);
+  const isPeer = (l) => D.pairs.some((p) => (p.a === l.a && p.b === l.b) || (p.a === l.b && p.b === l.a));
 
-  // ── 排版：從頂層設備（預設：連線最多的有 Log 設備）做 BFS 分層，再以重心法減少交叉 ──
-  function layout() {
-    const vis = new Set(visible().map((n) => n.id));
-    const adj = new Map([...vis].map((id) => [id, []]));
-    for (const l of links) if (vis.has(l.a) && vis.has(l.b)) { adj.get(l.a).push(l.b); adj.get(l.b).push(l.a); }
-    const infraDeg = (id) => adj.get(id).filter((x) => byId.get(x).kind !== "group").length;
-    const score = (n) => (n.kind === "managed" ? 1e4 : n.kind === "external" ? 5e3 : 0) + infraDeg(n.id) * 10 + adj.get(n.id).length;
-    const cands = [...vis].map((id) => byId.get(id)).sort((a, b) => score(b) - score(a));
-    if (root && vis.has(root)) cands.unshift(byId.get(root));
-    const seen = new Set(), comps = [];
-    for (const c of cands) {
-      if (seen.has(c.id)) continue;
-      const layers = [], queue = [[c.id, 0]];
-      seen.add(c.id);
+  function linkKind(ls) {                          // 一組連線的類型：vpc / lag / single
+    const bs = ls.flatMap((l) => l.bundles);
+    if (bs.some((b) => b.vpc || b.mlag)) return "vpc";
+    return bs.length && bs.every(isLag) ? "lag" : "single";
+  }
+  const lineCls = (ls, extra = "") => {
+    const ps = ls.flatMap((l) => l.ports);
+    return ["s-w", linkKind(ls), extra, ps.some((p) => p.notes.length) ? "warn" : "", ps.every((p) => !p.both) ? "oneside" : ""].filter(Boolean).join(" ");
+  };
+  function linkText(l) {                           // 線上的文字：Po10 ⇄ Po1 LACP ×2
+    const parts = l.bundles.filter(isLag).map((b) => {
+      const po = b.a && b.b && b.a !== b.b ? `${b.a} ⇄ ${b.b}` : b.a || b.b;
+      return `${b.vpc ? `vPC ${b.vpc} · ` : ""}${po}${b.proto ? " " + b.proto : ""}${b.n > 1 ? " ×" + b.n : ""}`;
+    });
+    const single = l.bundles.filter((b) => !isLag(b)).length;
+    if (single > 1) parts.push(`${single} 條`);
+    return parts.join("、");
+  }
+  function uplink(n, ls) {                         // 存取交換器卡片上的上行摘要
+    const ports = sum(ls, (l) => l.ports.length), kind = linkKind(ls);
+    const mine = ls.flatMap((l) => l.bundles.filter(isLag).map((b) => (l.a === n.id ? b.a : b.b))).filter(Boolean);
+    const vpc = ls.flatMap((l) => l.bundles.map((b) => b.vpc)).find(Boolean);
+    const po = [...new Set(mine)].join("/");
+    const warn = ls.some((l) => notesOf(l).length);
+    const text = kind === "vpc" ? [vpc ? `vPC ${vpc}` : "vPC", po].filter(Boolean).join(" · ") + ` ×${ports}`
+      : kind === "lag" ? `${po || "Po"} ×${ports}` : ports > 1 ? `${ports} 條${ls.some((l) => l.lag_known) ? "（無 Po）" : ""}` : ls.length && ls[0].ports[0] ? "單線" : "";
+    return { kind, text, warn, ports };
+  }
+  const endsOf = (ids) => {                        // 這幾台設備上（已開啟的）AP / 電話 / 終端 / MAC 數量
+    const set = new Set(ids), out = {};
+    for (const g of D.ends) if (!S.off.has(g.cat) && set.has(g.parents.find((p) => byId.has(p) && set.has(p)))) out[g.cat] = (out[g.cat] || 0) + g.members.length;
+    return ENDS.filter((c) => out[c]).map((c) => [c, out[c]]);
+  };
+
+  // ── 目前顯示的設備 → 單位（vPC 一對算一個）、存取交換器的上層、區塊 ──
+  function model() {
+    const vis = nodes.filter((n) => !S.off.has(cat(n)) && !S.src.has(n.kind));
+    const on = new Set(vis.map((n) => n.id));
+    const L = links.filter((l) => on.has(l.a) && on.has(l.b) && !l.mgmt);     // 管理線不參與排版
+    const mgmt = S.mgmt ? links.filter((l) => on.has(l.a) && on.has(l.b) && l.mgmt) : [];
+    const adj = new Map(vis.map((n) => [n.id, []]));
+    for (const l of L) { adj.get(l.a).push([l, byId.get(l.b)]); adj.get(l.b).push([l, byId.get(l.a)]); }
+    const lone = vis.filter((n) => !adj.get(n.id).length).sort((a, b) => natural(a.label, b.label));
+    const live = vis.filter((n) => adj.get(n.id).length);
+    const units = new Map(), unitOf = new Map();
+    for (const p of D.pairs) {
+      const a = byId.get(p.a), b = byId.get(p.b);
+      if (!on.has(p.a) || !on.has(p.b) || a.tier !== b.tier || a.tier === "access" || !adj.get(p.a).length || !adj.get(p.b).length) continue;
+      const u = { id: p.id, nodes: [a, b].sort((x, y) => natural(x.label, y.label)), pair: p, tier: a.tier };
+      units.set(u.id, u); unitOf.set(p.a, u); unitOf.set(p.b, u);
+    }
+    for (const n of live) if (!unitOf.has(n.id)) { const u = { id: n.id, nodes: [n], tier: n.tier || "access" }; units.set(u.id, u); unitOf.set(n.id, u); }
+
+    // 存取交換器：上層 = 最近的一層（匯聚 → 核心 → 邊界）；只接在另一台存取交換器後面 → 串接
+    const used = new Set(), par = new Map(), subs = new Map();
+    const acc = live.filter((n) => n.tier === "access" || !n.tier);
+    const rank = { edge: 0, core: 1, dist: 2 };
+    for (const n of acc) {
+      const up = adj.get(n.id).filter(([, o]) => o.tier in rank);
+      if (!up.length) continue;
+      const best = Math.max(...up.map(([, o]) => rank[o.tier]));
+      const ups = up.filter(([, o]) => rank[o.tier] === best);
+      par.set(n.id, ups.map(([, o]) => o.id)); ups.forEach(([l]) => used.add(l.id));
+    }
+    const queue = acc.filter((n) => par.has(n.id)).map((n) => n.id);
+    const seen = new Set(queue);
+    const rest = acc.filter((n) => !seen.has(n.id)).sort((a, b) => adj.get(b.id).length - adj.get(a.id).length);
+    const walk = () => {
       while (queue.length) {
-        const [id, d] = queue.shift();
-        (layers[d] = layers[d] || []).push(id);
-        const next = adj.get(id).slice().sort((a, b) => (byId.get(a).kind === "group") - (byId.get(b).kind === "group"));
-        for (const x of next) if (!seen.has(x)) { seen.add(x); queue.push([x, d + 1]); }
-      }
-      comps.push(layers);
-    }
-    const singles = comps.filter((L) => L.length === 1 && L[0].length === 1).map((L) => L[0][0]);
-    const multi = comps.filter((L) => !(L.length === 1 && L[0].length === 1));
-    let ox = 0, maxY = 0;
-    for (const layers of multi) {
-      const pos = new Map();
-      layers.forEach((L) => L.forEach((id, i) => pos.set(id, i)));
-      const order = (L, ref) => {
-        const rs = new Set(ref);
-        const bc = (id) => {
-          const ps = adj.get(id).filter((x) => rs.has(x)).map((x) => pos.get(x));
-          return ps.length ? ps.reduce((a, b) => a + b, 0) / ps.length : pos.get(id);
-        };
-        const keyed = L.map((id) => [bc(id), id]).sort((a, b) => a[0] - b[0]);
-        keyed.forEach(([, id], i) => { L[i] = id; pos.set(id, i); });
-      };
-      for (let it = 0; it < 4; it++) {                  // 最後一輪由上往下：子設備排在父設備下方
-        for (let d = layers.length - 2; d >= 0; d--) order(layers[d], layers[d + 1]);
-        for (let d = 1; d < layers.length; d++) order(layers[d], layers[d - 1]);
-      }
-      const placed = [];
-      let y = 0, width = 1;
-      for (const L of layers) {
-        for (let i = 0; i < L.length; i += MAXROW) {
-          const row = L.slice(i, i + MAXROW);
-          placed.push([row, y]);
-          width = Math.max(width, row.length);
-          y += H + 48;
+        const id = queue.shift();
+        for (const [l, o] of adj.get(id)) if (o.tier === "access" && !seen.has(o.id)) {
+          seen.add(o.id); used.add(l.id); (subs.get(id) || subs.set(id, []).get(id)).push(o); queue.push(o.id);
         }
-        y += GY - 48;
       }
-      const compW = width * (W + GX);
-      for (const [row, yy] of placed) {
-        const rowW = row.length * (W + GX);
-        row.forEach((id, i) => { const n = byId.get(id); n.x = ox + (compW - rowW) / 2 + i * (W + GX); n.y = yy; maxY = Math.max(maxY, yy); });
-      }
-      ox += compW + 110;
+    };
+    walk();
+    for (const n of rest) if (!seen.has(n.id)) { seen.add(n.id); par.set(n.id, []); queue.push(n.id); walk(); }
+    const blocks = new Map();
+    for (const n of acc.filter((x) => par.has(x.id)).sort((a, b) => natural(a.label, b.label))) {
+      const ps = par.get(n.id).slice().sort((a, b) => natural(byId.get(a).label, byId.get(b).label));
+      const ls = adj.get(n.id).filter(([, o]) => ps.includes(o.id)).map(([l]) => l);
+      const up = uplink(n, ls), kind = up.kind === "single" && ps.length > 1 ? (ls.some((l) => l.lag_known) ? "dual" : "dual0") : up.kind;
+      const key = ps.join("|") + "#" + kind;
+      const b = blocks.get(key) || blocks.set(key, { id: "b" + blocks.size, parents: ps, kind, items: [] }).get(key);
+      const push = (x, depth, xls) => {
+        b.items.push({ n: x, depth, links: xls, up: uplink(x, xls) });
+        for (const c of (subs.get(x.id) || []).sort((p, q) => natural(p.label, q.label))) push(c, depth + 1, adj.get(c.id).filter(([, o]) => o.id === x.id).map(([l]) => l));
+      };
+      push(n, 0, ls);
     }
-    sectionY = singles.length ? (multi.length ? maxY + H + GY : 0) : null;
-    singles.forEach((id, i) => {
-      const n = byId.get(id);
-      n.x = (i % MAXROW) * (W + GX);
-      n.y = (sectionY || 0) + 28 + Math.floor(i / MAXROW) * (H + 34);
+    const order = { vpc: 0, lag: 1, dual: 2, dual0: 2, single: 3 };
+    const blist = [...blocks.values()].sort((a, b) => order[a.kind] - order[b.kind] || b.items.length - a.items.length);
+
+    // 匯聚群：共用下層區塊的匯聚設備排在一起
+    const root = new Map([...units.keys()].map((k) => [k, k]));
+    const find = (x) => { while (root.get(x) !== x) x = root.get(x); return x; };
+    for (const b of blist) {
+      const us = [...new Set(b.parents.map((p) => unitOf.get(p)).filter((u) => u.tier === "dist").map((u) => u.id))];
+      us.slice(1).forEach((u) => root.set(find(u), find(us[0])));
+    }
+    const clusters = new Map();
+    for (const u of [...units.values()].filter((x) => x.tier === "dist").sort((a, b) => natural(a.nodes[0].label, b.nodes[0].label))) {
+      const r = find(u.id);
+      (clusters.get(r) || clusters.set(r, { units: [], blocks: [] }).get(r)).units.push(u);
+    }
+    for (const b of blist) {
+      const du = b.parents.map((p) => unitOf.get(p)).find((u) => u.tier === "dist");
+      const key = du ? find(du.id) : "up:" + b.parents.join("|");
+      (clusters.get(key) || clusters.set(key, { units: [], blocks: [] }).get(key)).blocks.push(b);
+    }
+    const clist = [...clusters.values()].sort((a, b) => !a.blocks.length - !b.blocks.length || !a.units.length - !b.units.length);
+    const tierUnits = (t) => [...units.values()].filter((u) => u.tier === t).sort((a, b) => natural(a.nodes[0].label, b.nodes[0].label));
+
+    // 沒有畫在區塊裡的連線；存取交換器的「其他連線」預設收起來（可打開），但不能讓設備看起來沒接線
+    const restL = L.filter((l) => !used.has(l.id));
+    const drawn = new Set();
+    for (const l of L) if (used.has(l.id)) { drawn.add(l.a); drawn.add(l.b); }
+    const isAcc = (id) => !["edge", "core", "dist"].includes(byId.get(id).tier);
+    const main = restL.filter((l) => !isAcc(l.a) && !isAcc(l.b));
+    main.forEach((l) => { if (!isPeer(l)) { drawn.add(l.a); drawn.add(l.b); } });
+    const cross = restL.filter((l) => isAcc(l.a) || isAcc(l.b));
+    const need = cross.filter((l) => !drawn.has(l.a) || !drawn.has(l.b));
+    return { vis, live, lone, L, adj, units, unitOf, blocks: blist, clusters: clist, tierUnits, main, cross, mgmt, lines: main.concat(S.cross ? cross : need), hidden: S.cross ? 0 : cross.length - need.length };
+  }
+
+  const KINDTEXT = { vpc: "vPC 雙上行", lag: "Port-channel 上行", dual: "雙上行（沒有 Port-channel）", dual0: "雙上行（Log 沒有 Port-channel 資料）", single: "單一上行" };
+  const blockTitle = (b, short) => {
+    const base = b.parents.length ? KINDTEXT[b.kind] : "沒有上層設備";
+    if (short) return `${b.kind === "dual" ? "雙上行，無 Po" : b.kind === "dual0" ? "雙上行" : base} · ${b.items.length} 台`;
+    const only = b.parents.length === 1 && pairOf(b.parents[0]) ? `，只接 ${byId.get(b.parents[0]).label}` : "";
+    return `${base}${only}（${b.items.length} 台）`;
+  };
+
+  // ── 排版共用 ──
+  const CW = 212, CH = 44, DW = 214, PG = 64;      // 存取卡片、匯聚 / 核心卡片、vPC 兩台的間距
+  const cardH = (n, base) => base + (endsOf([n.id]).length ? 17 : 0);
+  const mk = (cards, n, x, y, w, hh, style, extra) => cards.set(n.id, Object.assign({ id: n.id, n, x, y, w, h: hh, style }, extra));
+  const unitW = (u, w = DW, g = PG) => u.nodes.length * w + (u.nodes.length - 1) * g;
+  function placeUnit(cards, frames, u, x, y, w = DW, base = 46) {
+    const hh = Math.max(...u.nodes.map((n) => cardH(n, base)));
+    u.nodes.forEach((n, i) => mk(cards, n, x + i * (w + PG), y, w, hh, "std"));
+    if (u.pair) frames.push({ of: u.nodes.map((n) => n.id), pad: [12, 24, 12, 12], cls: "vpc", text: pairText(u.pair) });
+    return hh;
+  }
+  const pairText = (p) => `${p.kind}${p.domain ? " Domain " + p.domain : ""}${p.peer_link ? " · peer-link " + p.peer_link : ""}`;
+  // 依想要的 x 排一列，不重疊；整列置中在想要的位置附近
+  function spread(list, gap) {
+    list.sort((a, b) => a.want - b.want);
+    let x = -Infinity;
+    for (const o of list) { o.x = Math.max(o.want - o.w / 2, x); x = o.x + o.w + gap; }
+    const shift = list.length ? sum(list, (o) => o.want - o.w / 2 - o.x) / list.length : 0;
+    list.forEach((o) => { o.x += shift; });
+  }
+  // 邊界設備分列：直接接內部的在下排，只接在邊界設備後面的（例：防火牆接 WAN 交換器）往上一排
+  function edgeRows(m) {
+    const us = m.tierUnits("edge"), depth = new Map();
+    const nb = (u) => u.nodes.flatMap((n) => m.adj.get(n.id).map(([, o]) => m.unitOf.get(o.id))).filter((v) => v !== u);
+    let cur = us.filter((u) => nb(u).some((v) => v.tier !== "edge"));
+    if (!cur.length) cur = us.slice(0, 1);
+    for (let d = 0; cur.length; d++) {
+      cur.forEach((u) => depth.set(u.id, d));
+      cur = us.filter((u) => !depth.has(u.id) && nb(u).some((v) => depth.get(v.id) === d));
+    }
+    const rows = [];
+    for (const u of us) { const d = Math.min(depth.get(u.id) ?? 0, 2); (rows[d] = rows[d] || []).push(u); }
+    return rows.filter(Boolean).reverse();
+  }
+  const cx = (c) => c.x + c.w / 2, cy = (c) => c.y + c.h / 2;
+  const unitCx = (cards, u) => sum(u.nodes, (n) => cx(cards.get(n.id))) / u.nodes.length;
+  function wantX(m, cards, u, fallback) {
+    const xs = u.nodes.flatMap((n) => m.adj.get(n.id).map(([, o]) => cards.get(o.id))).filter(Boolean).map(cx);
+    return xs.length ? sum(xs, (v) => v) / xs.length : fallback;
+  }
+
+  const beside = (x, y, ang, off) => { const a = Math.abs(((ang % 180) + 180) % 180); return a > 28 && a < 152 ? { tx: x + off + 4, ty: y + 4, anchor: "start" } : { tx: x, ty: y - off - 1 }; };
+  // 一般連線：依相對位置選上下 / 左右邊，同一邊的線依對端位置分散，避免全擠在一點
+  function straight(cards, list, horizontal) {
+    const ends = [], side = new Map();
+    for (const l of list) {
+      const a = cards.get(l.a), b = cards.get(l.b);
+      if (!a || !b) continue;
+      const same = horizontal ? Math.abs(cx(a) - cx(b)) < 60 : Math.abs(cy(a) - cy(b)) < 24;
+      const peer = isPeer(l);
+      let sa, sb;
+      if (peer || (same && !horizontal && Math.abs(cx(a) - cx(b)) < a.w + 120)) { const r = cx(a) < cx(b); [sa, sb] = same && horizontal ? (cy(a) < cy(b) ? ["b", "t"] : ["t", "b"]) : r ? ["r", "l"] : ["l", "r"]; }
+      else if (same) [sa, sb] = horizontal ? ["r", "r"] : ["b", "b"];
+      else if (horizontal) [sa, sb] = cx(a) < cx(b) ? ["r", "l"] : ["l", "r"];
+      else [sa, sb] = cy(a) < cy(b) ? ["b", "t"] : ["t", "b"];
+      const w = { l, a, b, sa, sb, same, peer };
+      ends.push(w);
+      for (const [c, s, o] of [[a, sa, b], [b, sb, a]]) { const k = c.id + s; (side.get(k) || side.set(k, []).get(k)).push([w, c, s, o]); }
+    }
+    for (const arr of side.values()) {
+      const s = arr[0][2], vert = s === "t" || s === "b";
+      arr.sort((p, q) => (vert ? cx(p[3]) - cx(q[3]) : cy(p[3]) - cy(q[3])));
+      arr.forEach(([w, c], i) => {
+        const t = (i + 1) / (arr.length + 1);
+        const pt = vert ? [c.x + c.w * (0.12 + 0.76 * t), s === "t" ? c.y : c.y + c.h] : [s === "l" ? c.x : c.x + c.w, c.y + c.h * t];
+        if (w.a === c && w.sa === s && !w.pa) w.pa = pt; else w.pb = pt;
+      });
+    }
+    return ends.map((w) => {
+      const [x1, y1] = w.pa, [x2, y2] = w.pb;
+      const bow = (x2 - x1) * 0.5;
+      let d = horizontal && !w.peer ? `M${x1} ${y1}C${x1 + bow} ${y1} ${x2 - bow} ${y2} ${x2} ${y2}` : `M${x1} ${y1}L${x2} ${y2}`, mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+      if (w.same && !w.peer && w.sa === w.sb) {      // 同一層的兩台：走弧線
+        const bend = Math.min(60, 18 + Math.abs(horizontal ? y2 - y1 : x2 - x1) * 0.1);
+        d = horizontal ? `M${x1} ${y1}C${x1 + bend} ${y1} ${x2 + bend} ${y2} ${x2} ${y2}` : `M${x1} ${y1}C${x1} ${y1 + bend} ${x2} ${y2 + bend} ${x2} ${y2}`;
+        if (horizontal) mx += bend * 0.75; else my += bend * 0.75;
+      } else if (!w.peer && !horizontal) { const t = y2 > y1 ? 0.66 : 0.34; mx = x1 + (x2 - x1) * t; my = y1 + (y2 - y1) * t; }
+      const text = w.peer ? "" : linkText(w.l);
+      const ang = Math.atan2(y2 - y1, x2 - x1) * 180 / Math.PI;
+      const ring = !w.peer && w.l.bundles.some((b) => isLag(b)) ? { x: mx, y: my, a: ang, cls: linkKind([w.l]) } : null;
+      return Object.assign({ d, cls: w.peer ? "s-w peer" : lineCls([w.l]), links: [w.l], text, ring, tcls: linkKind([w.l]) }, beside(mx, my, ang, ring ? 10 : 4));
     });
   }
 
-  // ── 繪製 ──
-  const nodeEls = new Map(), linkEls = new Map();
-  const truncate = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
-  const center = (n) => [n.x + W / 2, n.y + H / 2];
-
-  function render() {
-    gLinks.replaceChildren(); gNodes.replaceChildren(); gLabels.replaceChildren();
-    nodeEls.clear(); linkEls.clear();
-    const vis = new Set(visible().map((n) => n.id));
-    for (const l of links) {
-      if (!vis.has(l.a) || !vis.has(l.b)) continue;
-      const g = el("g", { class: "link" + (linkNotes(l).length ? " warn" : "") + (oneSide(l) ? " oneside" : "") }, gLinks);
-      const line = el("line", { class: "vis" }, g), hit = el("line", { class: "hit" }, g);
-      const label = l.ports.length > 1 ? el("text", { "text-anchor": "middle", dy: "-4" }, g) : null;
-      if (label) label.textContent = `×${l.ports.length}`;
-      el("title", {}, hit).textContent = l.ports.map((p) => `${byId.get(l.a).label} ${p.a} ↔ ${byId.get(l.b).label} ${p.b}`).join("\n");
-      hit.addEventListener("click", (e) => { e.stopPropagation(); select({ link: l }); });
-      linkEls.set(l.id, { g, line, hit, label, l });
+  // 區塊的梳狀接線：上層 → 匯合點（vPC 畫橢圓）→ 主幹 → 每台一條短線
+  function comb(cards, b, horizontal) {
+    const ws = [], first = b.items.filter((i) => i.depth === 0);
+    const all = first.flatMap((i) => i.links);
+    if (!b.parents.length || !first.length) return chain(cards, b, ws);
+    const ps = b.parents.map((p) => cards.get(p)).filter(Boolean);
+    const kc = b.kind.startsWith("dual") ? "single" : b.kind;
+    const cs = first.map((i) => cards.get(i.n.id));
+    const rails = [...new Set(cs.map((c) => (horizontal ? 0 : c.x)))].sort((p, q) => p - q);
+    if (horizontal) {
+      const rx = Math.min(...cs.map((c) => c.x)) - 26, y0 = Math.min(...cs.map(cy)), y1 = Math.max(...cs.map(cy)), jy = (y0 + y1) / 2;
+      ps.forEach((p, i) => ws.push({ d: `M${p.x + p.w} ${cy(p)}L${rx - 46} ${jy + (i - (ps.length - 1) / 2) * 9}L${rx} ${jy + (i - (ps.length - 1) / 2) * 9}`, cls: `s-w ${kc}`, links: all.filter((l) => l.a === p.id || l.b === p.id) }));
+      ws.push({ d: `M${rx} ${y0}L${rx} ${y1}`, cls: `s-w ${kc}`, links: all });
+      if (b.kind === "vpc" || b.kind === "lag") ws.push({ ringOnly: { x: rx - 24, y: jy, rx: 5, ry: 5 + ps.length * 4.5, cls: kc } });
+      first.forEach((i, k) => ws.push({ d: `M${rx} ${cy(cs[k])}L${cs[k].x} ${cy(cs[k])}`, cls: lineCls(i.links), links: i.links }));
+      return chain(cards, b, ws);
     }
-    if (sectionY !== null && nodes.some((n) => vis.has(n.id))) {
-      const t = el("text", { class: "section-label", x: 0, y: sectionY + 16 }, gLabels);
-      t.textContent = "沒有連線的設備（Log 沒有鄰居資料，或鄰居都不在這批 Log 內）";
+    const top = Math.min(...cs.map((c) => c.y)), bus = top - 20;
+    const x0 = rails[0] - 16, x1 = rails[rails.length - 1] - 16, right = Math.max(...cs.map((c) => c.x + c.w));
+    const jx = Math.max(x0, Math.min(right, (x0 + right) / 2));
+    ps.forEach((p, i) => { const jxi = jx + (i - (ps.length - 1) / 2) * 11; ws.push({ d: `M${cx(p)} ${p.y + p.h}L${jxi} ${bus - 30}L${jxi} ${bus}`, cls: `s-w ${kc}`, links: all.filter((l) => l.a === p.id || l.b === p.id) }); });
+    const half = (ps.length - 1) / 2 * 11;
+    ws.push({ d: `M${Math.min(x0, jx - half)} ${bus}L${Math.max(x1, jx + half)} ${bus}`, cls: `s-w ${kc}`, links: all });
+    if (b.kind === "vpc" || b.kind === "lag") ws.push({ ringOnly: { x: jx, y: bus - 16, rx: 5 + ps.length * 5.5, ry: 5, cls: kc } });
+    ws.push({ textOnly: blockTitle(b, true), tx: jx + 12 + ps.length * 6, ty: bus - 12, anchor: "start", tcls: kc + " inband" });
+    for (const r of rails) {
+      const col = cs.filter((c) => c.x === r), x = r - 16;
+      ws.push({ d: `M${x} ${bus}L${x} ${Math.max(...col.map(cy))}`, cls: `s-w ${kc}`, links: all });
     }
-    for (const n of visible()) {
-      const color = `var(--${n.role})`;
-      const g = el("g", { class: `node ${n.kind}` }, gNodes);
-      if (n.kind === "group") {
-        el("rect", { class: "back", x: 8, y: -8, width: W, height: H, rx: 10, stroke: color }, g);
-        el("rect", { class: "back", x: 4, y: -4, width: W, height: H, rx: 10, stroke: color }, g);
-      }
-      el("rect", { class: "card", width: W, height: H, rx: 10, stroke: color }, g);
-      el("path", { class: "icon", d: ICON[n.role] || ICON.other, stroke: color, transform: "translate(9 15)" }, g);
-      el("text", { class: "label", x: 36, y: 22 }, g).textContent = truncate(n.label, 15);
-      el("text", { class: "sub", x: 36, y: 38 }, g).textContent = truncate(n.sub || ROLE[n.role] || "", 19);
-      const stack = (n.info || []).find((r) => r[0] === "類型");
-      const m = stack && /×(\d+)/.exec(stack[1]);
-      if (m) {
-        el("rect", { x: W - 30, y: -9, width: 34, height: 18, rx: 9, fill: color }, g);
-        el("text", { class: "badge", x: W - 13, y: 4, "text-anchor": "middle" }, g).textContent = `×${m[1]}`;
-      }
-      el("title", {}, g).textContent = `${n.label}${n.sub ? "\n" + n.sub : ""}`;
-      attachDrag(g, n);
-      nodeEls.set(n.id, g);
+    first.forEach((i, k) => {
+      const c = cs[k], near = rails.reduce((p, q) => (Math.abs(q - c.x) < Math.abs(p - c.x) ? q : p));
+      ws.push({ d: `M${near - 16} ${cy(c)}L${c.x} ${cy(c)}`, cls: lineCls(i.links), links: i.links });
+    });
+    return chain(cards, b, ws);
+  }
+  function chain(cards, b, ws) {                   // 串接在另一台存取交換器後面
+    for (const i of b.items) if (i.depth) {
+      const c = cards.get(i.n.id), p = cards.get(other(i.links[0], i.n.id));
+      if (c && p) ws.push({ d: `M${p.x + 8} ${p.y + p.h}L${p.x + 8} ${cy(c)}L${c.x} ${cy(c)}`, cls: lineCls(i.links, "thin"), links: i.links });
     }
-    positions();
-    applyHighlight();
+    return ws;
+  }
+  function loneRow(m, cards, texts, x0, y, width) {
+    if (!m.lone.length) return y;
+    texts.push({ x: x0, y: y + 14, cls: "s-frametext", text: `沒有連線的設備（${m.lone.length} 台）：Log 沒有鄰居資料、只有管理線，或相連的設備被篩選隱藏` });
+    const per = Math.max(1, Math.floor(width / (CW + 16)));
+    m.lone.forEach((n, i) => mk(cards, n, x0 + (i % per) * (CW + 16), y + 26 + Math.floor(i / per) * (CH + 26), CW, cardH(n, CH), "acc"));
+    return y + 26 + Math.ceil(m.lone.length / per) * (CH + 26);
   }
 
-  function positions() {
-    for (const n of visible()) nodeEls.get(n.id)?.setAttribute("transform", `translate(${n.x} ${n.y})`);
-    for (const { line, hit, label, l } of linkEls.values()) {
-      const [x1, y1] = center(byId.get(l.a)), [x2, y2] = center(byId.get(l.b));
-      for (const ln of [line, hit]) { ln.setAttribute("x1", x1); ln.setAttribute("y1", y1); ln.setAttribute("x2", x2); ln.setAttribute("y2", y2); }
-      if (label) { label.setAttribute("x", (x1 + x2) / 2); label.setAttribute("y", (y1 + y2) / 2); }
+  // ── 版面 1：三層式架構（邊界 / 核心 / 匯聚 / 存取，各一條橫帶） ──
+  function layTier(m) {
+    const cards = new Map(), frames = [], bands = [], texts = [];
+    const colW = CW + 32, GAP = 40, r = svg.getBoundingClientRect(), aspect = Math.max(1.1, r.width / Math.max(300, r.height));
+    const rowH = CH + 9 + (S.off.size < ENDS.length || ENDS.some((c) => !S.off.has(c)) ? 17 : 0);
+    const dims = (rows) => m.clusters.map((c) => {
+      const bw = c.blocks.map((b) => Math.max(Math.ceil(b.items.length / rows) * colW, 240));
+      const uw = c.units.length ? sum(c.units, (u) => unitW(u) + 40) - 40 : 0;
+      return { c, bw, uw, w: Math.max(uw + 24, sum(bw, (x) => x + 26) - 26) };
+    });
+    let best = null;
+    for (let rows = 3; rows <= 24; rows++) {
+      const d = dims(rows), W = sum(d, (x) => x.w + GAP), used = Math.max(0, ...m.blocks.map((b) => Math.min(rows, b.items.length)));
+      const H = 560 + used * rowH, score = Math.abs(Math.log(W / H / aspect));
+      if (!best || score < best.score - 1e-6) best = { rows, d, W, score };
     }
+    const total = Math.max(best.W - GAP, 700);
+    // 先排匯聚與存取，再依下層位置決定核心與邊界的位置
+    const eRows = edgeRows(m), eH = eRows.length ? eRows.length * 92 + 24 : 0;
+    const cores = m.tierUnits("core"), hasDist = m.clusters.some((c) => c.units.length);
+    const yEdge = 0, yCore = yEdge + (eH ? eH + 34 : 0), coreH = cores.length ? 110 : 0;
+    const yDist = yCore + (coreH ? coreH + 78 : 0), distH = hasDist ? 112 : 0;
+    const yAcc = yDist + (distH ? distH + 18 : 0);
+    let x = (total - (best.W - GAP)) / 2, bottom = yAcc;
+    for (const { c, bw, uw, w } of best.d) {
+      let ux = x + (w - uw) / 2;
+      for (const u of c.units) { placeUnit(cards, frames, u, ux, yDist + 40); ux += unitW(u) + 40; }
+      let bx = x + (w - (sum(bw, (v) => v + 26) - 26)) / 2;
+      c.blocks.forEach((b, k) => {
+        const cols = Math.ceil(b.items.length / best.rows), per = Math.ceil(b.items.length / cols);
+        for (let q = 0; q < cols; q++) {
+          let y = yAcc + 92;
+          for (const it of b.items.slice(q * per, (q + 1) * per)) {
+            const hh = cardH(it.n, CH), ind = Math.min(it.depth, 3) * 20;
+            mk(cards, it.n, bx + q * colW + 30 + ind, y, CW - ind, hh, "acc", { up: it.up });
+            y += hh + 9;
+          }
+          bottom = Math.max(bottom, y);
+        }
+        bx += bw[k] + 26;
+      });
+      x += w + GAP;
+    }
+    const cw = sum(cores, (u) => unitW(u)), gap = cores.length > 1 ? Math.min(260, Math.max(50, (total * 0.7 - cw) / (cores.length - 1))) : 0;
+    let xx = total / 2 - (cw + gap * (cores.length - 1)) / 2;
+    for (const u of cores) { placeUnit(cards, frames, u, xx, yCore + 40); xx += unitW(u) + gap; }
+    for (let i = eRows.length - 1; i >= 0; i--) {
+      const list = eRows[i].map((u) => ({ u, w: unitW(u), want: wantX(m, cards, u, total / 2) }));
+      spread(list, 46);
+      list.forEach((o) => placeUnit(cards, frames, o.u, o.x, yEdge + 30 + i * 92));
+    }
+    const xs = [...cards.values()], left = Math.min(0, ...xs.map((c) => c.x)) - 160, rightX = Math.max(total, ...xs.map((c) => c.x + c.w)) + 40;
+    const cnt = (t) => m.live.filter((n) => (n.tier || "access") === t).length;
+    const band = (t, y, hh) => { if (cnt(t)) bands.push({ x: left, y, w: rightX - left, h: hh, name: TIER[t], sub: `${cnt(t)} 台` }); };
+    band("edge", yEdge, eH); band("core", yCore, coreH); band("dist", yDist, distH); band("access", yAcc, bottom - yAcc + 16);
+    loneRow(m, cards, texts, left + 20, bottom + 50, rightX - left - 40);
+    return { cards, frames, bands, texts, wires: () => straight(cards, m.lines).concat(m.blocks.flatMap((b) => comb(cards, b))) };
+  }
+
+  // ── 版面 2：邏輯簡圖（vPC 兩台合成一台、存取交換器合成一張卡） ──
+  function layLogic(m) {
+    const cards = new Map(), frames = [], bands = [], texts = [], UW = 224, UH = 80;
+    const put = (id, x, y, o) => cards.set(id, Object.assign({ id, x, y, w: UW, h: UH, style: "unit" }, o));
+    const cl = m.clusters.map((c) => ({ c, w: Math.max(c.units.length, c.blocks.length, 1) * (UW + 30) - 30 }));
+    const total = Math.max(sum(cl, (o) => o.w + 50) - 50, 800);
+    const eRows = edgeRows(m), hasCore = !!m.tierUnits("core").length, hasDist = m.clusters.some((c) => c.units.length), r = svg.getBoundingClientRect();
+    const steps = Math.max(1, eRows.length + hasCore + hasDist), step = Math.min(300, Math.max(165, total * r.height / Math.max(1, r.width) / (steps + 0.6)));
+    const yCore = eRows.length * step, yDist = yCore + (hasCore ? step : 0), yAcc = yDist + (hasDist ? step : 0);
+    let x = (total - (sum(cl, (o) => o.w + 50) - 50)) / 2;
+    for (const { c, w } of cl) {
+      c.units.forEach((u, i) => put(u.id, x + w / 2 - (c.units.length * (UW + 30) - 30) / 2 + i * (UW + 30), yDist, { u }));
+      c.blocks.forEach((b, i) => put(b.id, x + w / 2 - (c.blocks.length * (UW + 30) - 30) / 2 + i * (UW + 30), yAcc, { b, h: 94 }));
+      x += w + 50;
+    }
+    const cores = m.tierUnits("core"), g = cores.length > 1 ? Math.min(220, Math.max(40, (total * 0.6 - cores.length * UW) / (cores.length - 1))) : 0;
+    cores.forEach((u, i) => put(u.id, total / 2 - (cores.length * UW + (cores.length - 1) * g) / 2 + i * (UW + g), yCore, { u }));
+    // 單位之間的連線合併
+    const agg = new Map(), uid = new Map();
+    for (const u of m.units.values()) if (u.tier !== "access") u.nodes.forEach((n) => uid.set(n.id, u.id));
+    for (const b of m.blocks) b.items.forEach((i) => uid.set(i.n.id, b.id));
+    for (const l of m.L) {
+      const a = uid.get(l.a), b = uid.get(l.b);
+      if (!a || !b || a === b) continue;
+      const k = [a, b].sort().join("|");
+      (agg.get(k) || agg.set(k, { a, b, ls: [] }).get(k)).ls.push(l);
+    }
+    for (let i = eRows.length - 1; i >= 0; i--) {
+      const list = eRows[i].map((u) => {
+        const xs = [...agg.values()].filter((g2) => g2.a === u.id || g2.b === u.id).map((g2) => cards.get(g2.a === u.id ? g2.b : g2.a)).filter(Boolean).map(cx);
+        return { u, w: UW, want: xs.length ? sum(xs, (v) => v) / xs.length : total / 2 };
+      });
+      spread(list, 40);
+      list.forEach((o) => put(o.u.id, o.x, i * step, { u: o.u }));
+    }
+    const groups = [...agg.values()];
+    const wires = () => {
+      const out = [], side = new Map();
+      for (const gr of groups) {
+        const a = cards.get(gr.a), b = cards.get(gr.b);
+        if (!a || !b) continue;
+        const same = Math.abs(a.y - b.y) < 20, [up, dn] = a.y <= b.y ? [a, b] : [b, a];
+        const w = { gr, up, dn, same };
+        for (const [c, s, o] of same ? [[up, "b", dn], [dn, "b", up]] : [[up, "b", dn], [dn, "t", up]]) { const k = c.id + s; (side.get(k) || side.set(k, []).get(k)).push([w, c, s, o]); }
+        out.push(w);
+      }
+      for (const arr of side.values()) {
+        arr.sort((p, q) => cx(p[3]) - cx(q[3]));
+        arr.forEach(([w, c, s], i) => { const pt = [c.x + c.w * (i + 1) / (arr.length + 1), s === "t" ? c.y : c.y + c.h]; if (c === w.up) w.p1 = pt; else w.p2 = pt; });
+      }
+      return out.map(({ gr, p1, p2, same }) => {
+        const [x1, y1] = p1, [x2, y2] = p2, n = sum(gr.ls, (l) => l.ports.length), po = sum(gr.ls, (l) => l.bundles.filter(isLag).length), kind = linkKind(gr.ls);
+        const text = gr.ls.length === 1 && linkText(gr.ls[0]) ? linkText(gr.ls[0]) : kind === "vpc" ? `vPC · ${n} 條線` : po ? `${po} 組 Po · ${n} 條線` : `${n} 條線`;
+        const t = same ? 0.5 : 0.7, mx = x1 + (x2 - x1) * t, my = y1 + (y2 - y1) * t + (same ? 34 : 0), ang = Math.atan2(y2 - y1, x2 - x1) * 180 / Math.PI;
+        const bad = gr.ls.filter((l) => notesOf(l).length).length, cls = gr.ls.length > 1 ? lineCls(gr.ls).replace(" warn", "") : lineCls(gr.ls);
+        return Object.assign({ d: same ? `M${x1} ${y1}C${x1} ${y1 + 46} ${x2} ${y2 + 46} ${x2} ${y2}` : `M${x1} ${y1}L${x2} ${y2}`, cls, links: gr.ls,
+                 text: text + (bad && gr.ls.length > 1 ? `（⚠ ${bad}）` : ""), tcls: kind, ring: kind === "single" ? null : { x: mx, y: my, a: ang, cls: kind } },
+                 beside(mx, my, ang, kind === "single" ? 3 : 10));
+      });
+    };
+    let bottom = Math.max(0, ...[...cards.values()].map((c) => c.y + c.h));
+    loneRow(m, cards, texts, 0, bottom + 50, total);
+    return { cards, frames, bands, texts, wires };
+  }
+
+  const bothEdge = (l) => byId.get(l.a).tier === "edge" && byId.get(l.b).tier === "edge";
+  // ── 版面 3：區塊圖（每組匯聚與它的存取交換器放在同一個框，框內代表相連，只畫到核心的線） ──
+  function layBlock(m) {
+    const cards = new Map(), frames = [], bands = [], texts = [], TW = 212, TH = 40, eRows = edgeRows(m), eH = Math.max(0, ...eRows.map((r) => r.length * 68)) + 44;
+    const boxes = m.clusters.map((c) => {
+      const n = sum(c.blocks, (b) => b.items.length), uw = c.units.length ? sum(c.units, (u) => unitW(u) + 30) - 30 : 0;
+      const cols = Math.max(Math.ceil(uw / (TW + 10)), n > 24 ? 4 : n > 6 ? 3 : 2), w = Math.max(cols * (TW + 10) - 10, uw) + 36;
+      const accH = sum(c.blocks, (b) => 24 + Math.ceil(b.items.length / cols) * (TH + 8 + (b.items.some((i) => endsOf([i.n.id]).length) ? 15 : 0)));
+      return { c, cols, w, uw, accH, h: (c.units.length ? 106 : 34) + accH + 14 };
+    });
+    // 分到核心的上方 / 下方，兩邊寬度盡量接近
+    const top = [], bot = [];
+    if (boxes.length > 3) { let a = 0, b = 0; for (const o of boxes.slice().sort((p, q) => q.w - p.w)) { if (b <= a) { bot.push(o); b += o.w; } else { top.push(o); a += o.w; } } } else bot.push(...boxes);
+    const rowW = (r) => sum(r, (o) => o.w + 36) - 36, hTop = Math.max(0, ...top.map((o) => o.h));
+    const total = Math.max(rowW(top), rowW(bot), 700), yCore = top.length ? hTop + Math.max(120, eH / 2 + 12) : 0, yBot = yCore + 46 + Math.max(150, eH / 2 + 12);
+    const draw = (row, up) => {
+      let x = (total - rowW(row)) / 2;
+      for (const o of row) {
+        const y = up ? hTop - o.h : yBot, dy = up ? y + o.h - 62 : y + 44;
+        const f = { x, y, w: o.w, h: o.h, cls: "fill", text: "", back: true };
+        frames.push(f);
+        let ux = x + (o.w - o.uw) / 2;
+        for (const u of o.c.units) { placeUnit(cards, frames, u, ux, dy); ux += unitW(u) + 30; }
+        let ay = up ? y + 12 : y + (o.c.units.length ? 110 : 34);
+        if (!o.c.units.length) f.text = o.c.blocks[0] && o.c.blocks[0].parents.length ? `直接接 ${o.c.blocks[0].parents.map((p) => byId.get(p).label).join("、")}` : "";
+        for (const b of o.c.blocks) {
+          texts.push({ x: x + 18, y: ay + 14, cls: "s-frametext " + (b.kind === "vpc" ? "vpc" : ""), text: blockTitle(b) });
+          ay += 22;
+          const rh = TH + 8 + (b.items.some((i) => endsOf([i.n.id]).length) ? 15 : 0);
+          b.items.forEach((it, i) => mk(cards, it.n, x + 18 + (i % o.cols) * (TW + 10), ay + Math.floor(i / o.cols) * rh, TW, rh - 8, "tile", { up: it.up }));
+          ay += Math.ceil(b.items.length / o.cols) * rh + 2;
+        }
+        o.x = x; x += o.w + 36;
+      }
+    };
+    draw(top, true); draw(bot, false);
+    const cores = m.tierUnits("core"), cw = cores.length ? sum(cores, (u) => unitW(u) + 80) - 80 : 0;
+    let x = total / 2 - cw / 2;
+    for (const u of cores) { placeUnit(cards, frames, u, x, yCore + 10); x += unitW(u) + 80; }
+    if (cores.length) frames.push({ x: total / 2 - cw / 2 - 24, y: yCore - 26, w: cw + 48, h: 96, cls: "", text: TIER.core, back: true });
+    // 邊界設備放在核心右側：接內部的在左欄，只接在邊界設備後面的往右排
+    if (eRows.length) {
+      const ex = total / 2 + cw / 2 + 90, yMid = yCore + 22, colsE = eRows.slice().reverse();
+      let w = 0, hh = 0;
+      colsE.forEach((us, k) => {
+        const list = us.map((u) => {
+          const ys = u.nodes.flatMap((n) => m.adj.get(n.id).map(([, o]) => cards.get(o.id))).filter(Boolean).map(cy);
+          return { u, w: 62, want: ys.length ? sum(ys, (v) => v) / ys.length : yMid };
+        });
+        spread(list, 6);
+        if (list.length > 1 && !k && list[list.length - 1].x + 62 - list[0].x > eH - 44) list.forEach((o, i) => { o.x = yMid - (eH - 44) / 2 + i * 68; });
+        const a0 = list[0].x, a1 = list[list.length - 1].x + 62, lim = (eH - 44) / 2;      // 不超出上下兩排區塊之間的空間
+        const shift = a0 < yMid - lim ? yMid - lim - a0 : a1 > yMid + lim ? yMid + lim - a1 : 0;
+        const cwid = Math.max(...us.map((u) => unitW(u)));
+        list.forEach((o) => placeUnit(cards, frames, o.u, ex + 16 + w, o.x + shift + 14));
+        hh = Math.max(hh, list.length * 68); w += cwid + 60;
+      });
+      const all = eRows.flat().flatMap((u) => u.nodes.map((n) => cards.get(n.id)));
+      const y0 = Math.min(...all.map((c) => c.y)) - 28;
+      frames.push({ x: ex, y: y0, w: w - 60 + 32, h: Math.max(...all.map((c) => c.y + c.h)) - y0 + 14, cls: "", text: TIER.edge, back: true });
+    }
+    const bottom = Math.max(0, ...[...cards.values()].map((c) => c.y + c.h));
+    loneRow(m, cards, texts, 0, bottom + 50, total);
+    const inBox = new Set(m.blocks.flatMap((b) => b.items.map((i) => i.n.id)));
+    return { cards, frames, bands, texts, wires: () => straight(cards, m.lines.filter(bothEdge), true).concat(straight(cards, m.lines.filter((l) => !bothEdge(l)).concat(m.blocks.filter((b) => !b.parents.some((p) => byId.get(p).tier === "dist")).flatMap((b) => b.items.flatMap((i) => i.links.filter((l) => !(inBox.has(l.a) && inBox.has(l.b)))))))) };
+  }
+
+  // ── 版面 4：左右樹狀（一台一列，名稱、型號、Port-channel、兩端 port 都看得到） ──
+  function layTree(m) {
+    const cards = new Map(), frames = [], bands = [], texts = [], RW = 668, RH = 27, X = { edge: 0, core: 310, dist: 620, access: 960 };
+    let y = 40;
+    for (const c of m.clusters) {
+      const y0 = y;
+      for (const b of c.blocks) {
+        texts.push({ x: X.access, y: y + 13, cls: "s-frametext " + (b.kind === "vpc" ? "vpc" : ""), text: blockTitle(b) });
+        y += 20;
+        for (const it of b.items) { const ind = Math.min(it.depth, 3) * 22; mk(cards, it.n, X.access + ind, y, RW - ind, RH, "row", { up: it.up, links: it.links }); y += RH + 4; }
+        y += 12;
+      }
+      const dh = c.units.length ? sum(c.units, (u) => u.nodes.length * 60 + 44) : 0;
+      if (y - y0 < dh) y = y0 + dh;
+      let dy = (y0 + y) / 2 - dh / 2 + 24;
+      for (const u of c.units) {
+        u.nodes.forEach((n, i) => mk(cards, n, X.dist, dy + i * 60, DW, 46, "std"));
+        if (u.pair) frames.push({ of: u.nodes.map((n) => n.id), pad: [12, 22, 12, 12], cls: "vpc", text: `${u.pair.kind}${u.pair.domain ? " Domain " + u.pair.domain : ""}` });
+        dy += u.nodes.length * 60 + 44;
+      }
+      y += 16;
+    }
+    const mid = Math.min(Math.max(y, 300) / 2, 400);
+    const col = (us, x) => {
+      const hs = us.map((u) => u.nodes.length * 60 + (u.pair ? 40 : 10)), H = sum(hs, (v) => v);
+      let yy = mid - H / 2;
+      us.forEach((u, k) => {
+        u.nodes.forEach((n, i) => mk(cards, n, x, yy + (u.pair ? 22 : 0) + i * 60, DW, 46, "std"));
+        if (u.pair) frames.push({ of: u.nodes.map((n) => n.id), pad: [12, 22, 12, 12], cls: "vpc", text: `${u.pair.kind}${u.pair.domain ? " Domain " + u.pair.domain : ""}` });
+        yy += hs[k];
+      });
+    };
+    col(m.tierUnits("core"), X.core);
+    const er = edgeRows(m);
+    const nearY = (u) => { const ys = u.nodes.flatMap((n) => m.adj.get(n.id).map(([, o]) => cards.get(o.id))).filter(Boolean).map(cy); return ys.length ? sum(ys, (v) => v) / ys.length : 0; };
+    for (let i = er.length - 1; i >= 0; i--) col(er[i].sort((a, b) => nearY(a) - nearY(b)), X.edge - (er.length - 1 - i) * 290);
+    for (const t of TIERS) if (m.live.some((n) => (n.tier || "access") === t)) texts.push({ x: X[t], y: 6, cls: "s-bandname", text: TIER[t] });
+    loneRow(m, cards, texts, X.access, y + 30, RW);
+    return { cards, frames, bands, texts, fitWidth: true, wires: () => straight(cards, m.lines, true).concat(m.blocks.flatMap((b) => comb(cards, b, true))) };
+  }
+
+  // ── 版面 5：放射狀（核心在中間，匯聚一圈，存取在外圈） ──
+  function layRadial(m) {
+    const cards = new Map(), frames = [], bands = [], texts = [], SW = 168, SH = 36;
+    const cores = m.tierUnits("core"), coreN = cores.flatMap((u) => u.nodes);
+    coreN.forEach((n, i) => mk(cards, n, -DW / 2, (i - (coreN.length - 1) / 2) * 62 - 22, DW, 44, "std"));
+    const sect = m.clusters.map((c) => ({ c, us: c.units, n: Math.max(sum(c.blocks, (b) => b.items.length), c.units.length * 2, 2) }));
+    m.tierUnits("edge").forEach((u) => {
+      const near = sect.find((s) => s.us.some((v) => v.tier === "dist" && v.nodes.some((x) => m.adj.get(x.id).some(([, o]) => u.nodes.some((y) => y.id === o.id)))));
+      (near || sect[sect.length - 1] || sect[sect.push({ c: { units: [], blocks: [] }, us: [], n: 0 }) - 1]).edge = ((near || sect[sect.length - 1]).edge || []).concat(u);
+    });
+    sect.forEach((s) => { s.n += (s.edge || []).length * 1.6; });
+    const tot = Math.max(sum(sect, (s) => s.n + 1), 6), R1 = Math.max(300, sect.length * 74), R2 = Math.max(R1 + 230, tot * 10.5);
+    let a = -Math.PI / 2;
+    for (const s of sect) {
+      const da = (s.n + 1) / tot * Math.PI * 2, mid = a + da / 2;
+      const ds = s.c.units.flatMap((u) => u.nodes);
+      ds.forEach((n, i) => {
+        const t = mid + (i - (ds.length - 1) / 2) * Math.min(0.5, 200 / R1);
+        mk(cards, n, Math.cos(t) * R1 * 1.25 - DW / 2, Math.sin(t) * R1 - 22 + (Math.abs(Math.cos(t)) > 0.8 ? 0 : (i % 2) * 6), DW, 44, "std");
+      });
+      const items = s.c.blocks.flatMap((b) => b.items).map((it) => ({ n: it.n, up: it.up })).concat((s.edge || []).flatMap((u) => u.nodes.map((n) => ({ n, edge: true }))));
+      items.forEach((it, i) => {
+        const t = a + da * (i + 1) / (items.length + 1), r = R2 + (i % 3) * 70;
+        mk(cards, it.n, Math.cos(t) * r * 1.25 - SW / 2, Math.sin(t) * r - SH / 2, SW, SH, "mini", { up: it.up });
+      });
+      a += da;
+    }
+    const all = [...cards.values()], heavy = (c) => (c.style === "mini" ? 1 : 0);
+    for (let it = 0, moved = true; it < 200 && moved; it++) {
+      moved = false;
+      for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) {
+        const p = all[i], q = all[j], ox = (p.w + q.w) / 2 + 10 - Math.abs(cx(p) - cx(q)), oy = (p.h + q.h) / 2 + 8 - Math.abs(cy(p) - cy(q));
+        if (ox <= 0 || oy <= 0) continue;
+        const wp = heavy(p), wq = heavy(q), t = wp + wq || 2, fp = (wp || (wq ? 0 : 1)) / t, fq = (wq || (wp ? 0 : 1)) / t;
+        moved = true;
+        if (oy < ox) { const s = cy(p) <= cy(q) ? -1 : 1; p.y += s * oy * fp; q.y -= s * oy * fq; } else { const s = cx(p) <= cx(q) ? -1 : 1; p.x += s * ox * fp; q.x -= s * ox * fq; }
+      }
+    }
+    const bottom = Math.max(0, ...[...cards.values()].map((c) => c.y + c.h)), left = Math.min(0, ...[...cards.values()].map((c) => c.x));
+    loneRow(m, cards, texts, left, bottom + 50, -2 * left);
+    const wires = () => {
+      const out = [];
+      const mid = (c) => [cx(c), cy(c)];
+      for (const l of m.lines) { const p = cards.get(l.a), q = cards.get(l.b); if (p && q) { const [x1, y1] = mid(p), [x2, y2] = mid(q); out.push({ d: `M${x1} ${y1}L${x2} ${y2}`, cls: isPeer(l) ? "s-w peer" : lineCls([l]), links: [l] }); } }
+      for (const b of m.blocks) for (const it of b.items) for (const l of it.links) {
+        const p = cards.get(l.a), q = cards.get(l.b); if (!p || !q) continue;
+        const [x1, y1] = mid(p), [x2, y2] = mid(q); out.push({ d: `M${x1} ${y1}L${x2} ${y2}`, cls: lineCls([l], "thin"), links: [l] });
+      }
+      return out;
+    };
+    return { cards, frames, bands, texts, wires };
+  }
+  const LAY = { tier: layTier, logic: layLogic, block: layBlock, tree: layTree, radial: layRadial };
+
+  // ── 繪製 ──
+  let gWire, gHl, cardEls = new Map(), wireEls = [];
+  function draw(refit) {
+    const m = model();
+    scene = LAY[S.layout](m);
+    scene.m = m;
+    const base = scene.wires;
+    scene.wires = () => base().concat(m.mgmt.map((l) => {
+      const a = cardOf(l.a), b = cardOf(l.b);
+      return a && b && a !== b ? { d: `M${cx(a)} ${cy(a)}L${cx(b)} ${cy(b)}`, cls: "s-w mgmt", links: [l] } : {};
+    }));
+    render();
+    if (refit) requestAnimationFrame(fit);
+    alerts(m);
+  }
+  function frameBox(f) {
+    if (!f.of) return f;
+    const cs = f.of.map((id) => scene.cards.get(id)).filter(Boolean), [l, t, r, b] = f.pad;
+    const x = Math.min(...cs.map((c) => c.x)) - l, y = Math.min(...cs.map((c) => c.y)) - t;
+    return { x, y, w: Math.max(...cs.map((c) => c.x + c.w)) + r - x, h: Math.max(...cs.map((c) => c.y + c.h)) + b - y };
+  }
+  function render() {
+    vp.replaceChildren(); cardEls = new Map();
+    const gBack = el("g", {}, vp); gWire = el("g", {}, vp); const gTop = el("g", {}, vp), gNode = el("g", {}, vp); gHl = el("g", {}, vp);
+    for (const b of scene.bands) {
+      el("rect", { class: "s-band", x: b.x, y: b.y, width: b.w, height: b.h, rx: 12 }, gBack);
+      el("text", { class: "s-bandname", x: b.x + 18, y: b.y + b.h / 2 - 2 }, gBack, b.name);
+      el("text", { class: "s-bandsub", x: b.x + 18, y: b.y + b.h / 2 + 17 }, gBack, b.sub);
+    }
+    scene.frameEls = scene.frames.map((f) => {
+      const g = el("g", {}, gBack), box = el("rect", { class: "s-frame " + f.cls, rx: 14 }, g);
+      return { f, box, t: f.text ? el("text", { class: "s-frametext " + (f.cls === "vpc" ? "vpc " : "") + (scene.bands.length || S.layout === "block" && f.cls === "vpc" ? "inband" : "") }, gTop, f.text) : null };
+    });
+    scene.frameEls.sort((a, b) => !!b.f.back - !!a.f.back).forEach((o) => gBack.appendChild(o.box.parentNode));
+    for (const t of scene.texts) el("text", { class: t.cls, x: t.x, y: t.y }, gBack, t.text);
+    for (const c of scene.cards.values()) cardEls.set(c.id, drawCard(gNode, c));
+    wires(); highlight();
+  }
+  function wires() {
+    gWire.replaceChildren(); wireEls = [];
+    for (const o of scene.frameEls) {
+      const b = frameBox(o.f);
+      for (const [k, v] of [["x", b.x], ["y", b.y], ["width", b.w], ["height", b.h]]) o.box.setAttribute(k, v);
+      if (o.t) { o.t.setAttribute("x", b.x + 12); o.t.setAttribute("y", b.y + 16); }
+    }
+    const texts = [];
+    for (const w of scene.wires()) {
+      if (w.d) {
+        const g = el("g", {}, gWire), ids = new Set(w.links.flatMap((l) => [l.a, l.b]));
+        el("path", { class: w.cls, d: w.d }, g);
+        const hit = el("path", { class: "s-hit", d: w.d }, g);
+        el("title", {}, hit, w.links.length > 6 ? `${w.links.length} 組連線（點存取交換器看細節）` : w.links.flatMap((l) => l.ports.map((p) => portLine(l, p))).join("\n"));
+        hit.addEventListener("click", (e) => { e.stopPropagation(); select({ links: w.links }); });
+        wireEls.push({ g, ids });
+      }
+      const rg = w.ring || w.ringOnly;
+      if (rg) wireEls.push({ ids: new Set(), g: el("ellipse", { class: "s-ring " + rg.cls, cx: rg.x, cy: rg.y, rx: rg.rx || 4, ry: rg.ry || 8, transform: rg.a != null ? `rotate(${rg.a} ${rg.x} ${rg.y})` : "" }, gWire) });
+      if (w.text || w.textOnly) texts.push(w);
+    }
+    for (const w of texts) wireEls.push({ g: el("text", { class: "s-t " + (w.tcls || "") + (w.cls && / warn/.test(w.cls) ? " warn" : ""), x: w.tx, y: w.ty, "text-anchor": w.anchor || "middle" }, gWire, w.text || w.textOnly), ids: new Set((w.links || []).flatMap((l) => [l.a, l.b])) });
+    for (const [id, g] of cardEls) { const c = scene.cards.get(id); g.setAttribute("transform", `translate(${c.x} ${c.y})`); }
+  }
+  const portLine = (l, p) => `${byId.get(l.a).label} ${p.a}${p.pa ? `（${p.pa}）` : ""} ↔ ${byId.get(l.b).label} ${p.b}${p.pb ? `（${p.pb}）` : ""}`;
+  function pills(g, ids, x, y) {
+    for (const [c, n] of endsOf(ids)) { const s = `${PILL[c]} ${n}`; el("text", { class: "s-pill", x, y, style: `--c:var(--${c})` }, g, s); x += textW(s, 11.5, 600) + 10; }
+  }
+  function drawCard(parent, c) {
+    const n = c.n, main = n || (c.u ? c.u.nodes[0] : c.b.items[0].n);
+    const color = c.b ? "--access" : "--" + cat(main);
+    const g = el("g", { class: "s-node " + (n ? n.kind : c.u && c.u.nodes.every((x) => x.kind === "external") ? "external" : ""), style: `--c:var(${color})` }, parent);
+    const icon = ICON[main.role] || ICON.switch, up = c.up;
+    if (c.b) { el("rect", { class: "s-back", x: 8, y: -8, width: c.w, height: c.h, rx: 10 }, g); el("rect", { class: "s-back", x: 4, y: -4, width: c.w, height: c.h, rx: 10 }, g); }
+    el("rect", { class: "s-card", width: c.w, height: c.h, rx: c.style === "row" ? 6 : 9 }, g);
+    const upCls = up ? "s-sub " + (up.warn ? "warn" : up.kind) : "";
+    const upTxt = up ? (up.warn ? "⚠ " : "") + up.text : "";
+    if (c.style === "std" || c.style === "acc" || c.style === "tile") {
+      const std = c.style === "std", tile = c.style === "tile", tx = std ? 34 : 10, y1 = tile ? 17 : 19, y2 = tile ? 32 : 36;
+      if (std) el("path", { class: "s-icon", d: icon, transform: "translate(8 13)" }, g);
+      const badge = n.units > 1 ? 28 : 0;
+      el("text", { class: "s-name", x: tx, y: y1 }, g, clip(n.label, c.w - tx - 8 - badge, 14, 600));
+      const uw = up ? textW(upTxt, 11.5, up.warn ? 600 : 400) + 8 : 0;
+      el("text", { class: "s-sub", x: tx, y: y2 }, g, clip(n.sub, c.w - tx - 6 - uw, 11.5));
+      if (up) el("text", { class: upCls, x: c.w - 8, y: y2, "text-anchor": "end" }, g, upTxt);
+      if (badge) { el("rect", { class: "s-badge", x: c.w - 32, y: y1 - 12, width: 25, height: 15, rx: 7.5 }, g); el("text", { class: "s-badgetext", x: c.w - 19.5, y: y1 - 1, "text-anchor": "middle" }, g, `×${n.units}`); }
+      pills(g, [n.id], tx, y2 + 16);
+    } else if (c.style === "mini") {
+      el("text", { class: "s-name", x: 9, y: 16 }, g, clip(n.label, c.w - 16, 14, 600));
+      el("text", { class: up ? upCls : "s-sub", x: 9, y: 30 }, g, clip(up ? upTxt : n.sub, c.w - 16, 11.5));
+    } else if (c.style === "row") {
+      el("text", { class: "s-name", x: 10, y: 18 }, g, clip(n.label, 172, 14, 600));
+      if (n.units > 1) { el("rect", { class: "s-badge", x: 186, y: 6, width: 25, height: 15, rx: 7.5 }, g); el("text", { class: "s-badgetext", x: 198.5, y: 17, "text-anchor": "middle" }, g, `×${n.units}`); }
+      el("text", { class: "s-sub", x: 220, y: 18 }, g, clip(n.sub, 100, 11.5));
+      el("text", { class: upCls, x: 326, y: 18 }, g, clip(upTxt, 124, 11.5));
+      const e = endsOf([n.id]), ports = (c.links || []).flatMap((l) => l.ports.map((p) => (l.a === n.id ? `${p.a} → ${p.b}` : `${p.b} → ${p.a}`))).join("、");
+      const pw = e.length ? sum(e, ([k, v]) => textW(`${PILL[k]} ${v}`, 11.5, 600) + 10) : 0;
+      el("text", { class: "s-sub", x: 456, y: 18 }, g, clip(ports, c.w - 464 - pw, 11.5));
+      if (pw) pills(g, [n.id], c.w - pw, 18);
+    } else {                                       // 邏輯簡圖：一個單位或一組存取交換器
+      const ids = c.b ? c.b.items.map((i) => i.n.id) : c.u.nodes.map((x) => x.id), tx = 40;
+      el("path", { class: "s-icon", d: icon, transform: "translate(10 11) scale(1.15)" }, g);
+      if (c.b) {
+        const mods = new Map(); c.b.items.forEach((i) => mods.set(i.n.sub, (mods.get(i.n.sub) || 0) + 1));
+        const phys = sum(c.b.items, (i) => i.n.units || 1);
+        el("text", { class: "s-name", x: tx, y: 24, style: "font-size:15px" }, g, `存取交換器 ×${c.b.items.length}`);
+        el("text", { class: "s-sub", x: tx, y: 41 }, g, clip([...mods].sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ×${v}`).join("、"), c.w - tx - 8, 11.5));
+        el("text", { class: "s-sub", x: tx, y: 57 }, g, phys > c.b.items.length ? `含 Stack 成員共 ${phys} 台` : "");
+        el("text", { class: "s-sub " + c.b.kind, x: tx, y: phys > c.b.items.length ? 73 : 57 }, g, c.b.kind === "dual" ? "雙上行，沒有 Port-channel" : c.b.kind === "dual0" ? "雙上行" : KINDTEXT[c.b.kind] || "");
+        pills(g, ids, tx, 88);
+      } else {
+        const two = c.u.nodes.length > 1;
+        c.u.nodes.forEach((x, i) => el("text", { class: "s-name", x: tx, y: (two ? 20 : 26) + i * 17 }, g, clip(x.label, c.w - tx - 8, 14, 600)));
+        const y = two ? 53 : 44;
+        el("text", { class: "s-sub", x: tx, y }, g, clip(c.u.nodes[0].sub + (c.u.nodes[0].units > 1 ? ` ×${c.u.nodes[0].units}` : ""), c.w - tx - 8, 11.5));
+        if (c.u.pair) el("text", { class: "s-sub vpc", x: tx, y: y + 16 }, g, `${c.u.pair.kind}${c.u.pair.domain ? " Domain " + c.u.pair.domain : ""}（兩台合一）`);
+        else pills(g, ids, tx, y + 16);
+      }
+    }
+    el("title", {}, g, n ? `${n.label}\n${n.sub}${up ? "\n" + up.text : ""}` : "點一下看清單");
+    drag(g, c);
+    return g;
   }
 
   // ── 縮放 / 平移 / 拖曳 ──
   const applyView = () => vp.setAttribute("transform", `translate(${view.x} ${view.y}) scale(${view.k})`);
+  function bounds() {
+    const r = [];
+    for (const c of scene.cards.values()) r.push([c.x, c.y - 24, c.x + c.w, c.y + c.h]);
+    for (const b of scene.bands) r.push([b.x, b.y, b.x + b.w, b.y + b.h]);
+    for (const f of scene.frames) { const b = frameBox(f); r.push([b.x, b.y, b.x + b.w, b.y + b.h]); }
+    for (const t of scene.texts) r.push([t.x, t.y - 14, t.x + 60, t.y]);
+    return r.length ? [Math.min(...r.map((x) => x[0])), Math.min(...r.map((x) => x[1])), Math.max(...r.map((x) => x[2])), Math.max(...r.map((x) => x[3]))] : null;
+  }
   function fit() {
-    const vis = visible();
-    if (!vis.length) return;
-    const xs = vis.map((n) => n.x), ys = vis.map((n) => n.y);
-    const x0 = Math.min(...xs) - 20, y0 = Math.min(...ys) - 30, x1 = Math.max(...xs) + W + 20, y1 = Math.max(...ys) + H + 20;
-    const r = svg.getBoundingClientRect();
-    const k = Math.min(2, Math.max(0.05, Math.min(r.width / (x1 - x0), (r.height - 80) / (y1 - y0))));
-    view.k = k; view.x = (r.width - (x1 - x0) * k) / 2 - x0 * k; view.y = Math.max(10, (r.height - (y1 - y0) * k) / 2) - y0 * k;
+    const b = bounds();
+    if (!b) return;
+    const r = svg.getBoundingClientRect(), [x0, y0, x1, y1] = [b[0] - 20, b[1] - 16, b[2] + 20, b[3] + 16];
+    const kw = r.width / (x1 - x0), k = scene.fitWidth ? Math.min(1.15, kw) : Math.min(1.4, Math.max(0.05, Math.min(kw, r.height / (y1 - y0))));
+    view.k = k; view.x = (r.width - (x1 - x0) * k) / 2 - x0 * k;
+    view.y = Math.max(0, (r.height - (y1 - y0) * k) / 2) - y0 * k;
     applyView();
   }
-  function centerOn(n) {
-    const r = svg.getBoundingClientRect();
-    view.k = Math.max(view.k, 0.9);
-    view.x = r.width / 2 - (n.x + W / 2) * view.k; view.y = r.height / 2 - (n.y + H / 2) * view.k;
-    applyView();
+  const cardOf = (id) => scene.cards.get(id) || [...scene.cards.values()].find((c) => (c.u && c.u.nodes.some((n) => n.id === id)) || (c.b && c.b.items.some((i) => i.n.id === id)));
+  function centerOn(id) {
+    const c = cardOf(id), r = svg.getBoundingClientRect();
+    if (!c) return;
+    view.k = Math.max(view.k, 0.9); view.x = r.width * 0.42 - cx(c) * view.k; view.y = r.height / 2 - cy(c) * view.k; applyView();
   }
   svg.addEventListener("wheel", (e) => {
     e.preventDefault();
     const r = svg.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
     const k = Math.min(3, Math.max(0.05, view.k * Math.exp(-e.deltaY * 0.0015)));
-    view.x = mx - (mx - view.x) * (k / view.k); view.y = my - (my - view.y) * (k / view.k); view.k = k;
-    applyView();
+    view.x = mx - (mx - view.x) * (k / view.k); view.y = my - (my - view.y) * (k / view.k); view.k = k; applyView();
   }, { passive: false });
   let pan = null;
   svg.addEventListener("pointerdown", (e) => {
-    if (e.target.closest(".node") || e.target.closest(".link")) return;
+    if (e.target.closest(".s-node") || e.target.closest(".s-hit")) return;
     pan = { sx: e.clientX, sy: e.clientY, x: view.x, y: view.y, moved: false };
-    svg.classList.add("panning");
-    svg.setPointerCapture(e.pointerId);
+    svg.classList.add("panning"); svg.setPointerCapture(e.pointerId);
   });
   svg.addEventListener("pointermove", (e) => {
     if (!pan) return;
@@ -5784,201 +6812,215 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     if (Math.abs(dx) + Math.abs(dy) > 3) pan.moved = true;
     view.x = pan.x + dx; view.y = pan.y + dy; applyView();
   });
-  svg.addEventListener("pointerup", () => {
-    if (pan && !pan.moved) select(null);
-    pan = null; svg.classList.remove("panning");
-  });
-  function attachDrag(g, n) {
+  svg.addEventListener("pointerup", () => { if (pan && !pan.moved) select(null); pan = null; svg.classList.remove("panning"); });
+  function drag(g, c) {
     let d = null;
-    g.addEventListener("pointerdown", (e) => {
-      e.stopPropagation();
-      d = { sx: e.clientX, sy: e.clientY, x: n.x, y: n.y, moved: false };
-      g.setPointerCapture(e.pointerId);
-    });
+    g.addEventListener("pointerdown", (e) => { e.stopPropagation(); d = { sx: e.clientX, sy: e.clientY, x: c.x, y: c.y, moved: false }; g.setPointerCapture(e.pointerId); });
     g.addEventListener("pointermove", (e) => {
       if (!d) return;
       const dx = (e.clientX - d.sx) / view.k, dy = (e.clientY - d.sy) / view.k;
-      if (Math.abs(dx) + Math.abs(dy) > 3) d.moved = true;
-      if (d.moved) { n.x = d.x + dx; n.y = d.y + dy; positions(); }
+      if (Math.abs(dx) + Math.abs(dy) > 3 / view.k) d.moved = true;
+      if (d.moved) { c.x = d.x + dx; c.y = d.y + dy; wires(); highlight(); }
     });
-    g.addEventListener("pointerup", () => { if (d && !d.moved) select({ node: n }); d = null; });
+    g.addEventListener("pointerup", () => { if (d && !d.moved) select(c.n ? { node: c.n } : { card: c }); d = null; });
   }
 
-  // ── 選取 / 搜尋 / 資訊卡 ──
-  let query = "";
-  const haystack = (n) => [n.label, n.sub, ...(n.info || []).map((r) => r[1]), ...(n.members || []).flatMap((m) => [m.name, m.ip, m.platform])]
-    .join(" ").toLowerCase();
-  function applyHighlight() {
-    const q = query.trim().toLowerCase();
-    const sel = selected && selected.node ? selected.node.id : null;
-    const near = new Set(sel ? [sel, ...links.filter((l) => l.a === sel || l.b === sel).map((l) => other(l, sel))] : []);
-    for (const [id, g] of nodeEls) {
-      const n = byId.get(id);
-      const match = q && haystack(n).includes(q);
-      g.classList.toggle("sel", id === sel);
-      g.classList.toggle("match", !!match);
-      g.classList.toggle("dim", (q && !match) || (sel && !near.has(id)));
+  // ── 選取 / 搜尋：選到的設備畫出它實際的每一條線與兩端 port ──
+  const hay = new Map(nodes.map((n) => [n.id, [n.label, n.sub, ...(n.info || []).map((r) => r[1])].join(" ").toLowerCase()]));
+  for (const g of D.ends) for (const p of g.parents) if (hay.has(p)) hay.set(p, hay.get(p) + " " + g.members.map((m) => `${m.name} ${m.ip} ${m.mac}`).join(" ").toLowerCase());
+  const cardIds = (c) => (c.n ? [c.n.id] : c.u ? c.u.nodes.map((n) => n.id) : c.b.items.map((i) => i.n.id));
+  function highlight() {
+    gHl.replaceChildren();
+    const q = query.trim().toLowerCase(), sel = selected && selected.node ? selected.node.id : null;
+    const mine = sel ? links.filter((l) => l.a === sel || l.b === sel) : [];
+    const near = new Set(sel ? [sel, ...mine.map((l) => other(l, sel))] : []);
+    for (const [id, g] of cardEls) {
+      const ids = cardIds(scene.cards.get(id)), match = q && ids.some((i) => hay.get(i).includes(q));
+      g.classList.toggle("sel", ids.includes(sel)); g.classList.toggle("match", !!match);
+      g.classList.toggle("s-dim", !!((q && !match) || (sel && !ids.some((i) => near.has(i)))));
     }
-    for (const { g, l } of linkEls.values()) {
-      g.classList.toggle("sel", !!(selected && selected.link === l));
-      g.classList.toggle("dim", (sel && l.a !== sel && l.b !== sel) || (q && !(haystack(byId.get(l.a)).includes(q) || haystack(byId.get(l.b)).includes(q))));
+    for (const w of wireEls) w.g.classList.toggle("s-dim", !!(sel || q));
+    if (!sel) return;
+    const a = cardOf(sel);
+    if (!a) return;
+    const labels = [];
+    for (const l of mine) {
+      const b = cardOf(other(l, sel));
+      if (!b || a === b) continue;
+      const ends = (p, o) => { const dx = cx(o) - cx(p), dy = cy(o) - cy(p), s = Math.min(p.w / 2 / Math.max(1e-6, Math.abs(dx)), p.h / 2 / Math.max(1e-6, Math.abs(dy))); return [cx(p) + dx * s, cy(p) + dy * s]; };
+      const [x1, y1] = ends(a, b), [x2, y2] = ends(b, a);
+      el("path", { class: "s-hl", d: `M${x1} ${y1}L${x2} ${y2}` }, gHl);
+      const f = l.a === sel, txt = l.ports.slice(0, 4).map((p) => (f ? `${p.a} ↔ ${p.b}` : `${p.b} ↔ ${p.a}`)).join("、") + (l.ports.length > 4 ? "…" : "");
+      labels.push([x1 + (x2 - x1) * 0.55, y1 + (y2 - y1) * 0.55, txt]);
     }
+    labels.sort((p, r) => p[1] - r[1]);
+    labels.forEach((t, i) => { for (let j = 0; j < i; j++) if (Math.abs(labels[j][1] - t[1]) < 14 && Math.abs(labels[j][0] - t[0]) < 150) t[1] = labels[j][1] + 14; });
+    if (labels.length <= 14) labels.forEach(([x, y, t]) => el("text", { class: "s-hltext", x, y, "text-anchor": "middle" }, gHl, t));
   }
+
+  // ── 資訊卡 ──
   function table(rows, head) {
     const t = h("table");
     if (head) { const tr = h("tr"); head.forEach((c) => tr.appendChild(h("th", c))); t.appendChild(tr); }
-    for (const r of rows) {
-      const tr = h("tr");
-      r.forEach((c, i) => tr.appendChild(h(i === 0 && !head ? "th" : "td", c)));
-      t.appendChild(tr);
-    }
+    for (const r of rows) { const tr = h("tr"); r.forEach((c, i) => { const td = h(i === 0 && !head ? "th" : "td"); if (c instanceof Node) td.append(c); else td.textContent = c; tr.appendChild(td); }); t.appendChild(tr); }
     return t;
   }
-  function closeBtn() { const b = h("button", "×", "close"); b.type = "button"; b.title = "關閉"; b.onclick = () => select(null); return b; }
+  const go = (n) => { const a = h("a", n.label, "go"); a.onclick = () => { select({ node: n }); centerOn(n.id); }; return a; };
+  const btn = (text, fn) => { const b = h("button", text, "btn"); b.type = "button"; b.onclick = fn; return b; };
+  function copyBtn(head, rows) {
+    const b = btn("複製（可貼到 Excel）", async () => {
+      const text = [head, ...rows].map((r) => r.map((c) => (c instanceof Node ? c.textContent : c)).join("\t")).join("\n");
+      try { await navigator.clipboard.writeText(text); } catch (e) { const ta = h("textarea"); ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove(); }
+      b.textContent = "已複製";
+    });
+    return b;
+  }
+  const poText = (p, flip) => { const [x, y] = flip ? [p.pb, p.pa] : [p.pa, p.pb]; return x && y && x !== y ? `${x} ⇄ ${y}` : x || y || "—"; };
+  function notes(ls) {
+    for (const t of new Set(ls.flatMap(notesOf))) panel.appendChild(h("div", "⚠ " + t, "note"));
+    for (const t of new Set(ls.flatMap((l) => l.ports.flatMap((p) => p.info)))) panel.appendChild(h("div", "ⓘ " + t, "info"));
+  }
+  const LISTS = {
+    links: ["設備間連線", ["A 端", "Port", "Po", "B 端", "Port", "vPC", "說明"], () => links.flatMap((l) => l.ports.map((p) => {
+      const b = l.bundles.find((x) => (p.pa && x.a === p.pa) || (p.pb && x.b === p.pb));
+      return [byId.get(l.a).label, p.a, poText(p), byId.get(l.b).label, p.b, b ? (b.peer_link ? "peer-link" : b.vpc || (b.mlag ? "是" : "")) : "", [...p.notes, ...p.info].join("；")];
+    }))],
+    ends: ["AP / 電話 / 終端", ["類別", "名稱", "平台", "IP", "接在"], () => D.ends.filter((g) => g.cat !== "mac").flatMap((g) => g.members.map((x) => [CAT[g.cat], x.name, x.platform, x.ip, x.port]))],
+    mac: ["只有 MAC（無法識別）", ["MAC", "接在"], () => D.ends.filter((g) => g.cat === "mac").flatMap((g) => g.members.map((x) => [x.name, x.port]))],
+  };
   function select(s) {
     selected = s;
-    panel.replaceChildren();
-    panel.classList.toggle("show", !!s);
-    applyHighlight();
+    panel.replaceChildren(); panel.className = s ? "show" : ""; panel.scrollTop = 0;
+    highlight();
     if (!s) return;
-    panel.appendChild(closeBtn());
+    const x = h("button", "×", "close"); x.type = "button"; x.title = "關閉"; x.onclick = () => select(null); panel.appendChild(x);
     if (s.node) {
-      const n = s.node;
+      const n = s.node, mine = links.filter((l) => l.a === n.id || l.b === n.id);
       panel.appendChild(h("h3", n.label));
-      panel.appendChild(h("div", `${ROLE[n.role] || n.role} · ${KIND[n.kind]}`, "kind"));
-      if (n.info) panel.appendChild(table(n.info));
-      if (n.members) {
-        panel.appendChild(h("h4", `成員（${n.members.length}）`));
-        panel.appendChild(table(n.members.map((m) => [m.name, m.platform, m.ip, m.port]), ["名稱", "平台", "IP", "連到"]));
+      panel.appendChild(h("div", `${CAT[cat(n)]} · ${n.kind === "managed" ? "有 Log" : "未收 Log（由鄰居的 CDP / LLDP 得知）"}`, "kind"));
+      panel.appendChild(table(n.info));
+      if (n.role === "switch") {
+        const act = h("div", null, "actions"), seg = h("div", null, "seg");
+        act.append(h("span", "層級", "lbl"));
+        for (const t of TIERS) { const b = h("button", TIER[t].split(" / ")[0]); b.type = "button"; b.setAttribute("aria-pressed", n.tier === t); b.onclick = () => { n.tier = t; n.tier_why = t === n.tier0 ? n.tier_why : "手動調整"; draw(true); chipsUI(); select({ node: n }); }; seg.append(b); }
+        act.append(seg, h("span", n.tier_why || "", "info")); panel.appendChild(act);
       }
-      const mine = links.filter((l) => l.a === n.id || l.b === n.id);
       if (mine.length) {
-        panel.appendChild(h("h4", `連線（${mine.reduce((a, l) => a + l.ports.length, 0)}）`));
+        panel.appendChild(h("h4", `設備間連線（${sum(mine, (l) => l.ports.length)}）`));
         const rows = [];
-        for (const l of mine) {
-          const flip = l.b === n.id, peer = byId.get(other(l, n.id));
-          for (const p of l.ports) rows.push([flip ? p.b : p.a, `${peer.label} ${p.member ? p.member + " " : ""}${flip ? p.a : p.b}`, p.proto + (p.both ? "" : "（單端）")]);
+        for (const l of mine.slice().sort((p, q) => natural(byId.get(other(p, n.id)).label, byId.get(other(q, n.id)).label))) {
+          const f = l.b === n.id;
+          for (const p of l.ports) { const b = l.bundles.find((v) => (p.pa && v.a === p.pa) || (p.pb && v.b === p.pb)); rows.push([f ? p.b : p.a, poText(p, f) + (b && b.vpc ? `（vPC ${b.vpc}）` : b && b.peer_link ? "（peer-link）" : ""), go(byId.get(other(l, n.id))), f ? p.a : p.b]); }
         }
-        panel.appendChild(table(rows, ["本端", "對端", "來源"]));
-        for (const note of new Set(mine.flatMap(linkNotes))) panel.appendChild(h("div", "⚠ " + note, "note"));
-        for (const note of new Set(mine.flatMap(linkInfo))) panel.appendChild(h("div", "ⓘ " + note, "info"));
+        panel.appendChild(table(rows, ["本端", "Port-channel", "對端", "對端 port"]));
+        notes(mine);
       }
-      if (n.kind !== "group") {
-        const act = h("div", null, "actions");
-        const b = h("button", "設為頂層並重新排列", "btn"); b.type = "button";
-        b.onclick = () => { root = n.id; layout(); render(); fit(); select({ node: n }); };
-        act.appendChild(b);
-        panel.appendChild(act);
+      for (const g of D.ends.filter((e) => e.parents.includes(n.id))) {
+        panel.appendChild(h("h4", `${CAT[g.cat]}（${g.members.length}）`));
+        panel.appendChild(table(g.members.map((x2) => (g.cat === "mac" ? [x2.name, x2.port] : [x2.name, x2.ip || x2.platform, x2.port])), g.cat === "mac" ? ["MAC", "接在"] : ["名稱", "IP / 平台", "接在"]));
       }
-    } else if (s.link) {
-      const l = s.link, a = byId.get(l.a), b = byId.get(l.b);
-      panel.appendChild(h("h3", `${a.label} ↔ ${b.label}`));
-      panel.appendChild(h("div", `${l.ports.length} 條連線`, "kind"));
-      panel.appendChild(table(l.ports.map((p) => [p.a, `${p.member ? p.member + " " : ""}${p.b}`, p.proto, p.both ? "兩端" : "單端"]),
-        [a.label, b.label, "來源", "回報"]));
-      for (const note of new Set(linkNotes(l))) panel.appendChild(h("div", "⚠ " + note, "note"));
-      for (const note of new Set(linkInfo(l))) panel.appendChild(h("div", "ⓘ " + note, "info"));
+    } else if (s.card) {
+      const c = s.card, ns = c.u ? c.u.nodes : c.b.items.map((i) => i.n);
+      panel.appendChild(h("h3", c.u ? ns.map((n) => n.label).join(" / ") : `存取交換器 ×${ns.length}`));
+      panel.appendChild(h("div", c.u && c.u.pair ? pairText(c.u.pair) + (c.u.pair.status ? ` · ${c.u.pair.status}` : "") + (c.u.pair.keepalive ? ` · keepalive：${c.u.pair.keepalive}` : "") : c.b ? blockTitle(c.b) : CAT[cat(ns[0])], "kind"));
+      panel.appendChild(table(ns.map((n) => { const it = c.b && c.b.items.find((i) => i.n === n); return [go(n), n.sub + (n.units > 1 ? ` ×${n.units}` : ""), it ? it.up.text : (n.info.find((r) => r[0] === "管理 IP" || r[0] === "IP") || [])[1] || ""]; }), ["設備", "型號", c.b ? "上行" : "管理 IP"]));
+    } else if (s.links) {
+      const ls = s.links, one = ls.length === 1;
+      panel.appendChild(h("h3", one ? `${byId.get(ls[0].a).label} ↔ ${byId.get(ls[0].b).label}` : `${ls.length} 組連線`));
+      panel.appendChild(h("div", `${sum(ls, (l) => l.ports.length)} 條線${one && linkText(ls[0]) ? " · " + linkText(ls[0]) : ""}${one && isPeer(ls[0]) ? " · peer-link" : ""}`, "kind"));
+      panel.appendChild(one ? table(ls[0].ports.map((p) => [p.a, poText(p), p.b, p.proto + (p.both ? "" : "（單端）")]), [byId.get(ls[0].a).label, "Port-channel", byId.get(ls[0].b).label, "來源"])
+        : table(ls.flatMap((l) => l.ports.map((p) => [go(byId.get(l.a)), p.a, go(byId.get(l.b)), p.b, poText(p)])), ["A", "Port", "B", "Port", "Po"]));
+      notes(ls);
     } else if (s.list) {
-      panel.appendChild(h("h3", "連線清單"));
-      const rows = [];
-      for (const l of links) for (const p of l.ports)
-        rows.push([`${byId.get(l.a).label} ${p.a}`, `${byId.get(l.b).label} ${p.member ? p.member + " " : ""}${p.b}`, p.proto,
-                   [...p.notes, ...(p.info || [])].join("；")]);
-      panel.appendChild(h("div", `${rows.length} 條`, "kind"));
-      const act = h("div", null, "actions");
-      const copy = h("button", "複製（可貼到 Excel）", "btn"); copy.type = "button";
-      copy.onclick = async () => {
-        const text = [["A 端", "B 端", "來源", "說明"], ...rows].map((r) => r.join("\t")).join("\n");
-        try { await navigator.clipboard.writeText(text); copy.textContent = "已複製"; }
-        catch (e) { const ta = h("textarea"); ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove(); copy.textContent = "已複製"; }
-      };
-      act.appendChild(copy);
-      panel.appendChild(act);
-      panel.appendChild(table(rows, ["A 端", "B 端", "來源", "說明"]));
-    } else if (s.missing) {
-      panel.appendChild(h("h3", "沒有鄰居資料的設備"));
-      panel.appendChild(h("div", "這些 Log 沒有 CDP / LLDP 鄰居，圖上只會單獨列出", "kind"));
-      panel.appendChild(table(D.no_neighbor.map((x) => [x])));
-      panel.appendChild(h("div", "Cisco：show cdp neighbors detail、show lldp neighbors detail；AOS-CX：show lldp neighbor-info detail"));
+      panel.classList.add("wide");
+      const [title, head, fn] = LISTS[s.list], rows = fn(), act = h("div", null, "actions"), seg = h("div", null, "seg");
+      for (const [k, v] of Object.entries(LISTS)) { const b = h("button", v[0]); b.type = "button"; b.setAttribute("aria-pressed", k === s.list); b.onclick = () => select({ list: k }); seg.append(b); }
+      panel.appendChild(h("h3", title)); act.append(seg, copyBtn(head, rows)); panel.appendChild(act);
+      panel.appendChild(h("div", `${rows.length} 筆` + (s.list === "mac" ? "：鄰居只送 MAC（沒有名稱、平台、描述），多半是電腦網卡自己送的 LLDP；可到該 port 用 show mac address-table 追查" : ""), "kind"));
+      panel.appendChild(table(rows, head));
+    } else if (s.names) {
+      panel.appendChild(h("h3", s.title)); panel.appendChild(h("div", s.hint, "kind"));
+      panel.appendChild(table(s.names.map((v) => [v])));
     }
   }
 
   // ── 工具列 ──
-  $("q").addEventListener("input", (e) => { query = e.target.value; applyHighlight(); });
-  $("q").addEventListener("keydown", (e) => {
-    if (e.key !== "Enter") return;
-    const q = query.trim().toLowerCase();
-    const n = q && visible().find((x) => haystack(x).includes(q));
-    if (n) { centerOn(n); select({ node: n }); }
-  });
-  $("show-groups").addEventListener("change", (e) => { showGroups = e.target.checked; layout(); render(); fit(); });
-  $("fit").addEventListener("click", fit);
-  $("relayout").addEventListener("click", () => { root = null; layout(); render(); fit(); });
-  $("list-btn").addEventListener("click", () => select({ list: true }));
-  $("svg-btn").addEventListener("click", () => {
-    const cs = getComputedStyle(document.documentElement);
-    const clone = svg.cloneNode(true);
-    clone.querySelector("#vp").setAttribute("transform", "");
-    const bb = vp.getBBox();
-    clone.setAttribute("viewBox", `${bb.x - 20} ${bb.y - 20} ${bb.width + 40} ${bb.height + 40}`);
-    clone.setAttribute("width", Math.round(bb.width + 40)); clone.setAttribute("height", Math.round(bb.height + 40));
-    let css = [...document.styleSheets[0].cssRules].map((r) => r.cssText).filter((t) => /^(\.link|\.node|\.badge|\.section-label|\.dim)/.test(t)).join("\n");
-    css = css.replace(/var\(--([\w-]+)\)/g, (_m, v) => cs.getPropertyValue("--" + v).trim());
-    clone.querySelectorAll("[stroke^='var('],[fill^='var(']").forEach((x) => {
-      for (const a of ["stroke", "fill"]) {
-        const v = x.getAttribute(a);
-        if (v && v.startsWith("var(")) x.setAttribute(a, cs.getPropertyValue(v.slice(4, -1)).trim());
-      }
-    });
-    const style = document.createElementNS(NS, "style"); style.textContent = css; clone.insertBefore(style, clone.firstChild);
-    const bg = document.createElementNS(NS, "rect");
-    for (const [k, v] of Object.entries({ x: bb.x - 20, y: bb.y - 20, width: bb.width + 40, height: bb.height + 40, fill: cs.getPropertyValue("--bg").trim() })) bg.setAttribute(k, v);
-    clone.insertBefore(bg, clone.querySelector("#vp"));
-    const blob = new Blob([new XMLSerializer().serializeToString(clone)], { type: "image/svg+xml" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob); a.download = (document.title || "topology") + ".svg";
-    document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-  });
-
-  // ── 標頭：統計與提示 ──
+  function chipsUI() {
+    const count = Object.fromEntries(Object.keys(CAT).map((c) => [c, 0]));
+    nodes.forEach((n) => { count[cat(n)]++; });
+    D.ends.forEach((g) => { count[g.cat] += g.members.length; });
+    const chip = (text, num, on, color, fn, title) => {
+      const b = h("button", null, "chip"); b.type = "button"; b.setAttribute("aria-pressed", on); if (color) b.style.setProperty("--c", `var(--${color})`);
+      if (title) b.title = title;
+      b.append(h("i"), text + " ", h("span", String(num))); b.onclick = fn; return b;
+    };
+    const flip = (set, k) => () => { if (set.has(k)) set.delete(k); else set.add(k); save(); chipsUI(); select(null); draw(true); };
+    const list = Object.keys(CAT).filter((c) => count[c]).map((c) => chip(CAT[c], count[c], !S.off.has(c), c, flip(S.off, c), S.off.has(c) ? "點一下顯示" : "點一下隱藏"));
+    const all = Object.keys(CAT).filter((c) => count[c]);
+    const tools = [btn("只看網路設備", () => { S.off = new Set(ENDS); save(); chipsUI(); draw(true); }), btn("全部開啟", () => { S.off = new Set(); save(); chipsUI(); draw(true); })];
+    const ext = nodes.filter((n) => n.kind === "external").length;
+    if (ext) list.push(chip("未收 Log 的設備", ext, !S.src.has("external"), "", flip(S.src, "external")));
+    if (mgmtN) list.push(chip("帶外管理線（mgmt）", mgmtN, S.mgmt, "wlc", () => { S.mgmt = !S.mgmt; chipsUI(); draw(false); }));
+    if (all.length) $("cats").replaceChildren(h("span", "顯示類別（點一下開 / 關）", "lbl"), ...list, ...tools);
+  }
+  function alerts(m) {
+    const out = [], add = (text, fn, cls) => { const b = h("button", text, "chip " + (cls || "")); b.type = "button"; b.onclick = fn; out.push(b); };
+    if (D.stats.warn) add(`⚠ ${D.stats.warn} 條連線需注意`, () => select({ links: links.filter((l) => notesOf(l).length) }), "alert");
+    if (m.cross.length) add(S.cross ? `隱藏存取層的其他連線（${m.cross.length}）` : m.hidden ? `另有 ${m.hidden} 組存取層的其他連線，點此顯示` : "", () => { S.cross = !S.cross; draw(false); });
+    if (D.no_neighbor.length) add(`${D.no_neighbor.length} 台沒有鄰居資料`, () => select({ names: D.no_neighbor, title: "沒有鄰居資料的設備", hint: "Cisco 加收 show cdp neighbors detail、show lldp neighbors detail；AOS-CX 加收 show lldp neighbor-info detail" }));
+    if (D.no_lag.length) add(`${D.no_lag.length} 台沒有 Port-channel 資料`, () => select({ names: D.no_lag, title: "沒有 Port-channel 資料的設備", hint: "加收 show etherchannel summary；NX-OS 加收 show port-channel summary、show vpc（有 show running-config 也可以）" }));
+    $("alerts").replaceChildren(...out.filter((b) => b.textContent));
+  }
+  function layoutUI() {
+    $("layouts").replaceChildren(...LAYOUTS.map(([k, name]) => { const b = h("button", name); b.type = "button"; b.dataset.layout = k; b.setAttribute("aria-pressed", S.layout === k); b.onclick = () => { S.layout = k; save(); layoutUI(); draw(true); }; return b; }));
+  }
   const st = D.stats;
-  $("stats").textContent = `${st.managed} 台有 Log · ${st.external} 台未收 Log · ${st.grouped} 個 AP / 電話 / 終端 · ${st.links} 條連線`;
-  const chips = $("chips");
-  if (st.warn) {
-    const c = h("button", `⚠ ${st.warn} 條連線需注意`, "chip warn"); c.type = "button";
-    c.onclick = () => select({ list: true });
-    chips.appendChild(c);
-  }
-  if (D.no_neighbor.length) {
-    const c = h("button", `${D.no_neighbor.length} 台沒有鄰居資料`, "chip"); c.type = "button";
-    c.onclick = () => select({ missing: true });
-    chips.appendChild(c);
-  }
-  const legend = $("legend");
-  for (const role of ["firewall", "router", "switch", "wlc", "ap", "phone", "host"]) {
-    if (!nodes.some((n) => n.role === role)) continue;
-    const s = h("span"); const i = h("i"); i.style.borderColor = `var(--${role})`; s.append(i, ROLE[role]); legend.appendChild(s);
-  }
-  for (const [cls, text] of [["", "兩端都回報"], ["dash", "只有一端回報"], ["warn", "需注意（Native VLAN / Duplex）"]]) {
-    const s = h("span"); const b = h("b");
-    if (cls === "dash") b.style.borderTopStyle = "dashed";
-    if (cls === "warn") b.style.borderTopColor = "var(--warn)";
-    s.append(b, text); legend.appendChild(s);
-  }
-  const s = h("span"); const i = h("i"); i.style.borderStyle = "dashed"; i.style.borderColor = "var(--muted)"; s.append(i, "未收 Log"); legend.appendChild(s);
-
-  if (!nodes.length) { $("empty").style.display = "flex"; $("legend").style.display = "none"; }
-  // 標頭在窄螢幕會換行：圖面與資訊卡從標頭下緣開始
-  const sizeStage = () => {
-    const hh = document.querySelector("header").offsetHeight;
-    $("stage").style.top = hh + "px"; $("empty").style.top = hh + "px";
-    panel.style.top = innerWidth > 640 ? hh + 10 + "px" : "";
-  };
-  sizeStage();
-  layout(); render();
-  requestAnimationFrame(fit);
-  window.addEventListener("resize", () => { sizeStage(); requestAnimationFrame(fit); });
+  $("stats").textContent = `${st.managed} 台有 Log · ${st.external} 台未收 Log 的網路設備 · 設備間 ${st.links} 條線 · Port-channel ${st.lags} 組 · vPC ${st.pairs} 對`;
+  $("q").addEventListener("input", (e) => { query = e.target.value; if (selected) select(null); else highlight(); });
+  $("q").addEventListener("keydown", (e) => {
+    const q = query.trim().toLowerCase();
+    if (e.key !== "Enter" || !q) return;
+    const n = nodes.find((x2) => hay.get(x2.id).includes(q) && cardOf(x2.id));
+    if (n) { centerOn(n.id); query = e.target.value = ""; select({ node: n }); }
+  });
+  $("fit").addEventListener("click", fit);
+  $("relayout").addEventListener("click", () => { nodes.forEach((n) => { n.tier = n.tier0; }); chipsUI(); select(null); draw(true); });
+  $("list-btn").addEventListener("click", () => select({ list: "links" }));
+  $("svg-btn").addEventListener("click", () => {
+    const cs = getComputedStyle(document.documentElement), b = bounds();
+    if (!b) return;
+    const [x, y, w, hh] = [b[0] - 24, b[1] - 24, b[2] - b[0] + 48, b[3] - b[1] + 48];
+    const out = svg.cloneNode(true); out.removeAttribute("id"); out.querySelector("#vp").removeAttribute("transform");
+    out.querySelectorAll(".s-hit").forEach((e) => e.remove());
+    out.setAttribute("viewBox", `${x} ${y} ${w} ${hh}`); out.setAttribute("width", Math.round(w)); out.setAttribute("height", Math.round(hh));
+    // Word / Visio 不支援 CSS 變數：類別顏色直接寫在每個圖形上
+    const prop = { "s-card": "stroke", "s-back": "stroke", "s-icon": "stroke", "s-badge": "fill", "s-pill": "fill" };
+    for (const [c, attr] of Object.entries(prop)) out.querySelectorAll("." + c).forEach((e) => {
+      const v = /--c:\s*var\(--([\w-]+)\)/.exec((e.closest("[style*='--c']") || e).getAttribute("style") || "");
+      e.setAttribute(attr, cs.getPropertyValue(v ? "--" + v[1] : "--muted").trim());
+    });
+    out.querySelectorAll("[style*='--c']").forEach((e) => e.removeAttribute("style"));
+    let css = [...document.styleSheets[0].cssRules].map((r) => r.cssText).filter((t) => t.startsWith(".s-")).join("\n");
+    css = css.replace(/(?:stroke|fill): var\(--c\);?/g, "").replace(/var\(--([\w-]+)\)/g, (_all, v) => cs.getPropertyValue("--" + v).trim()) + `\ntext{font-family:${FONT}}`;
+    out.insertBefore(el("rect", { x, y, width: w, height: hh, fill: cs.getPropertyValue("--bg").trim() }), out.firstChild);
+    out.insertBefore(el("style", {}, null, css), out.firstChild);
+    const a = h("a"); a.href = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(out)], { type: "image/svg+xml" }));
+    a.download = (document.title || "topology") + ".svg"; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  });
+  const lg = (inner, text) => { const s = h("span"); s.innerHTML = `<svg width="34" height="14" viewBox="0 0 34 14">${inner}</svg>`; s.append(text); return s; };
+  $("legend").append(
+    lg('<path class="s-w" d="M1 7H33"/>', "單線"),
+    lg('<path class="s-w lag" d="M1 7H33"/><ellipse class="s-ring" cx="17" cy="7" rx="4" ry="6"/>', "Port-channel（線上標 Po 編號、LACP、成員數）"),
+    lg('<path class="s-w vpc" style="stroke-width:2" d="M1 4H33M1 10H33"/><ellipse class="s-ring vpc" cx="17" cy="7" rx="4" ry="6.3"/>', "vPC / VSX（同一組 Port-channel 接到兩台）"),
+    lg('<path class="s-w peer" d="M1 7H33"/>', "peer-link"),
+    lg('<path class="s-w warn" d="M1 7H33"/>', "需注意"),
+    lg('<path class="s-w oneside" d="M1 7H33"/>', "只有一端回報"),
+    lg('<rect class="s-card" style="--c:var(--muted);stroke-dasharray:4 3" x="5" y="1.5" width="24" height="11" rx="3"/>', "未收 Log"),
+    h("span", "點設備看細節與實際 port · 拖曳空白處移動 · 滾輪縮放 · Network Analysis Tool __VERSION__"));
+  layoutUI(); chipsUI();
+  if (nodes.length) draw(true); else $("empty").style.display = "flex";
+  let rt = 0;
+  window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => { if (nodes.length) fit(); }, 120); });
   window.addEventListener("keydown", (e) => { if (e.key === "Escape") select(null); });
 })();
 </script>
