@@ -38,6 +38,7 @@ class Sandbox:
 
     def __init__(self, bats: dict, version="V99"):
         self.tmp = tempfile.mkdtemp(prefix="bat_test_")
+        self.last = ""
         bare = os.path.join(self.tmp, "tingchen0329", "Log_Analysis_Tool.git")
         os.makedirs(bare)
         git(bare, "init", "-q", "--bare", "-b", "main")
@@ -88,7 +89,8 @@ class Sandbox:
         with open(feed, "rb") as stdin:
             r = subprocess.run(["cmd", "/d", "/c", os.path.join(self.repo, name)], cwd=self.repo, stdin=stdin,
                                capture_output=True, env=ENV, timeout=180)
-        return r.returncode, (r.stdout + r.stderr).decode("utf-8", "replace")
+        self.last = (r.stdout + r.stderr).decode("utf-8", "replace")
+        return r.returncode, self.last
 
     def remote(self, *args):
         return git(self.tmp, "--git-dir", self.url[8:], *args, check=False)
@@ -109,6 +111,8 @@ def scenarios(bats):
             ok, detail = False, f"例外：{e}"
         finally:
             box.close()
+        if not ok and box.last:                        # 失敗時附上畫面輸出最後幾行，方便判斷原因
+            detail += "\n      " + "\n      ".join(box.last.strip().splitlines()[-14:])
         out.append((title, ok, detail))
 
     def special_message(b):
@@ -204,6 +208,15 @@ def main(argv=None) -> int:
     names = ("push_to_github.bat", "push_release_tag.bat")
     current = {n: open(os.path.join(ROOT, n), "rb").read() for n in names}
     failed = 0
+    diag = tempfile.mkdtemp()
+    with open(os.path.join(diag, "d.bat"), "w", newline="\r\n") as f:
+        f.write("@echo off\nset /p A=\necho A=[%A%]\npython -c \"print('child')\"\nset /p B=\necho B=[%B%]\n"
+                "git --version >nul\nset /p C=\necho C=[%C%]\n")
+    with open(os.path.join(diag, "in.txt"), "w", newline="\r\n") as f:
+        f.write("one\ntwo\nthree\n")
+    with open(os.path.join(diag, "in.txt"), "rb") as stdin:
+        r = subprocess.run(["cmd", "/d", "/c", os.path.join(diag, "d.bat")], stdin=stdin, capture_output=True)
+    print("診斷（set /p 讀檔案輸入）：", r.stdout.decode("utf-8", "replace").split())
     print("== 目前版本的 .bat ==")
     for title, ok, detail in scenarios(current):
         failed += not ok
