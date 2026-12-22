@@ -1,7 +1,7 @@
 """
 產生「Spine-Leaf + vPC + Port-channel」的合成 Log（假資料：文件保留 IP、虛構序號與 MAC）。
 
-  python tests/make_topology_vpc_fixtures.py                 → tests/fixtures/topology_vpc/（6 台，單元測試用）
+  python tests/make_topology_vpc_fixtures.py                 → tests/fixtures/topology_vpc/（6 台）與 topology_ha/（4 台），單元測試用
   python tests/make_topology_vpc_fixtures.py --large <資料夾>  → 約 70 台的大型環境（檢查版面可讀性用，不提交）
 
 小型情境（指令輸出依 Cisco NX-OS / IOS-XE 官方格式）：
@@ -9,6 +9,9 @@
                     ├─ vPC 11 ─┴── VPC-ACC-1（Po1 LACP ×2）：AP ×2（Cisco 預設名稱）、同廠牌 MAC 的電腦 ×3
                     ├─ vPC 12 ─┴── VPC-ACC-2（Po1 其中一條 suspended）
                     └── VPC-ACC-3（單一上行，沒有 Port-channel）── VMware 主機 ×1
+HA 情境：
+  HA-SW-1 ── HA-FW-A（有 Log，get system ha status 列出 HA-FW-B）      ── HA-WLC（C9800 HA SSO）
+  HA-SW-2 ── HA-FW-B（未收 Log，LLDP 得知）                          ── HA-WLC-stby（備機送的 CDP，和 HA-WLC 是同一套）
 """
 import argparse
 import os
@@ -17,9 +20,9 @@ from collections import defaultdict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from make_interface_fixtures import FX  # noqa: E402
-from make_topology_fixtures import cdp  # noqa: E402
+from make_topology_fixtures import cdp, lldp  # noqa: E402
 
-OUT = os.path.join(FX, "topology_vpc")
+OUT, OUT_HA = os.path.join(FX, "topology_vpc"), os.path.join(FX, "topology_ha")
 LONG = {"Eth": "Ethernet", "Te": "TenGigabitEthernet", "Gi": "GigabitEthernet", "Twe": "TwentyFiveGigE"}
 
 
@@ -40,6 +43,11 @@ def lldp_mac(local, mac, nxos=False):
             "Management Addresses - not advertised\n\n")
 
 
+def fixture(name: str) -> str:
+    with open(os.path.join(FX, name), encoding="utf-8") as f:
+        return f.read()
+
+
 class Net:
     """設備、連線、Port-channel → 每台一份 Log。"""
 
@@ -51,8 +59,8 @@ class Net:
         self.vpc = {}                           # host → dict(domain, role, peer_ip, my_ip)
         self.other = {}                         # 未收 Log 的設備：host → (platform, caps, ip)
 
-    def add(self, host, kind, model, ip, units=1):
-        self.dev[host] = dict(kind=kind, model=model, ip=ip, units=units, n=len(self.dev) + 1)
+    def add(self, host, kind, model, ip, units=1, ha=""):
+        self.dev[host] = dict(kind=kind, model=model, ip=ip, units=units, n=len(self.dev) + 1, ha=ha)
 
     def link(self, a, pa, b, pb):
         self.links.append((a, pa, b, pb))
@@ -71,13 +79,55 @@ class Net:
                 if me != host:
                     continue
                 d = self.dev.get(peer)
-                plat, caps, ip = (d["model"], "Router Switch IGMP", d["ip"]) if d else self.other[peer]
+                plat, caps, ip = (d["model"], "Router Switch IGMP", d["ip"]) if d else self.other[peer][:3]
+                if plat.startswith("FortiGate"):                  # FortiGate 只送 LLDP
+                    continue
                 name = f"{peer}(FDO{d['n']:05d}TV)" if d and d["kind"] == "nxos" else peer
                 out.append(cdp(name, long_name(mp), long_name(pp), platform=plat, caps=caps, ip=ip))
         return "".join(out)
 
+    def lldp_of(self, host, nxos):
+        """對端是 FortiGate / Juniper 這類只送 LLDP 的設備。"""
+        out = ""
+        for a, pa, b, pb in self.links:
+            for me, mp, peer, pp in ((a, pa, b, pb), (b, pb, a, pa)):
+                d = self.dev.get(peer)
+                plat, ip = (d["model"], d["ip"]) if d else (self.other.get(peer, ("", "", ""))[0], self.other.get(peer, ("", "", ""))[2])
+                if me != host or not plat.startswith("FortiGate"):
+                    continue
+                desc = f"{plat} v7.4.12,build2902,260101 (GA.M)"
+                if nxos:
+                    out += (f"Chassis id: aabb.cc0f.00{len(peer):02x}\nPort id: {pp}\nLocal Port id: {mp}\nPort Description: {pp}\n"
+                            f"System Name: {peer}\nSystem Description: {desc}\nTime remaining: 100 seconds\nSystem Capabilities: B, R\n"
+                            f"Enabled Capabilities: R\nManagement Address: {ip}\nVlan ID: not advertised\n\n")
+                else:
+                    out += lldp(mp, pp, peer, chassis=f"aabb.cc0f.00{len(peer):02x}", caps="R", ip=ip, desc=desc)
+        return out
+
     def log(self, host):
-        return self._nxos(host) if self.dev[host]["kind"] == "nxos" else self._ios(host)
+        return {"nxos": self._nxos, "ios": self._ios, "fgt": self._fgt, "wlc": self._wlc}[self.dev[host]["kind"]](host)
+
+    def _fgt(self, host):
+        """FortiGate：ha = 對端 Hostname（get system ha status 有成員名單）；空字串 = Log 沒有任何 HA 資料。"""
+        d = self.dev[host]
+        t = fixture("10.1.1.1@FGT-HQ-primary.log")
+        t = t.replace("Secondary   : FGT-HQ ", f"Secondary   : {d['ha']} ") if d["ha"] else t
+        t = t.replace("FGT-HQ", host).replace("FGT-HA", "DEMO-HA").replace("10.1.1.1", d["ip"])
+        t = t.replace("FG100FTK1900000", f"FG100FTK{d['n']:02d}0000").replace("FortiGate-100F", d["model"])
+        if not d["ha"]:
+            i, j = t.index(f"{host} # get system ha status"), t.index(f"{host} # execute sensor list")
+            t = "\n".join(ln for ln in (t[:i] + t[j:]).split("\n") if "HA mode" not in ln and "Cluster" not in ln)
+        cfg = "".join(f'    edit "LAG{po}"\n        set vdom "root"\n        set type aggregate\n        set member {" ".join(chr(34) + p + chr(34) for p in g["ports"])}\n    next\n'
+                      for po, g in self.lags[host].items())
+        return t.replace("config system interface\n", "config system interface\n" + cfg, 1)
+
+    def _wlc(self, host):
+        d = self.dev[host]
+        t = fixture("10.0.0.10@WLC-HA.log")
+        t = t.replace("WLC-HA", host).replace("10.0.0.1", d["ip"] + "0" if len(d["ip"].split(".")[3]) < 2 else "203.0.113.1")
+        t = t.replace("FCLTEST000", f"FCL{d['n']:03d}TV0").replace("AA:BB:CC:00:00:0", f"AA:BB:CC:0E:{d['n']:02X}:0")
+        t = t.replace("aabb.cc00.000", f"aabb.cc0e.{d['n']:02x}0").replace("C9800-L-C-K9", d["model"])
+        return t.replace(f"{host}#exit", f"{host}#show cdp neighbors detail\n{self.cdp_of(host)}\n{host}#exit")
 
     def _config(self, host, nxos):
         txt = ""
@@ -95,7 +145,7 @@ class Net:
 
     def _nxos(self, host):
         d = self.dev[host]
-        t = open(os.path.join(FX, "198.51.100.20@N9K-LEAF.log"), encoding="utf-8").read()
+        t = fixture("198.51.100.20@N9K-LEAF.log")
         t = t.replace("N9K-LEAF", host).replace("198.51.100.20", d["ip"]).replace("FDO00000TST", f"FDO{d['n']:05d}TV")
         t = t.replace("aa:bb:cc:00:20:01", f"aa:bb:cc:01:{d['n']:02x}:01").replace("C93180YC-FX", d["model"].replace("N9K-", ""))
         if host not in self.vpc:
@@ -115,7 +165,7 @@ class Net:
                       "\nGroup Port-       Type     Protocol  Member Ports\n      Channel\n" + "-" * 80 + f"\n{rows}\n")
         v = self.vpc.get(host)
         if v:
-            peer = next((po for po, g in self.lags[host].items() if g["peer"]), None)
+            peer = next((po for po, g in self.lags[host].items() if g["peer"]), 1)
             extra += (f"{host}# show vpc\nLegend:\n                (*) - local vPC is down, forwarding via vPC peer-link\n\n"
                       f"vPC domain id                     : {v['domain']}\nPeer status                       : peer adjacency formed ok\n"
                       "vPC keep-alive status             : peer is alive\nConfiguration consistency status  : success\n"
@@ -131,14 +181,15 @@ class Net:
         nb = self.cdp_of(host)
         if nb:
             extra += f"{host}# show cdp neighbors detail\n{nb}\n"
-        if self.extra[host]:
-            extra += f"{host}# show lldp neighbors detail\nCapability codes:\n  (R) Router, (B) Bridge\n{self.extra[host]}\n"
+        ld = self.lldp_of(host, True) + self.extra[host]
+        if ld:
+            extra += f"{host}# show lldp neighbors detail\nCapability codes:\n  (R) Router, (B) Bridge\n{ld}\n"
         t = t.replace(f"{host}# show logging", self._config(host, True) + "\n" + extra + f"{host}# show logging")
         return t
 
     def _ios(self, host):
         d = self.dev[host]
-        t = open(os.path.join(FX, "192.0.2.10@CORE-STK.log"), encoding="utf-8").read()
+        t = fixture("192.0.2.10@CORE-STK.log")
         t = t.replace("CORE-STK", host).replace("192.0.2.10", d["ip"]).replace("FOC0000TST", f"FOC{d['n']:04d}TV")
         t = t.replace("aa:bb:cc:00:0", f"aa:bb:cc:{d['n']:02x}:0").replace("C9300-48P", d["model"]).replace("C9300-24P", d["model"])
         if d["units"] < 3:                       # 合成 Stack 台數：刪掉多的成員
@@ -158,6 +209,7 @@ class Net:
                       f"------+-------------+-----------+{'-' * 47}\n{rows}\n")
         nb = self.cdp_of(host)
         cdp_extra, _, lldp_extra = self.extra[host].partition("@@LLDP@@")
+        lldp_extra = self.lldp_of(host, False) + lldp_extra
         extra += f"{host}#show cdp neighbors detail\n{nb}{cdp_extra}\n"
         if lldp_extra:
             extra += f"{host}#show lldp neighbors detail\n{lldp_extra}\n"
@@ -231,92 +283,122 @@ def small():
     return n
 
 
-def large():
-    """2 Spine、4 組 Leaf vPC、一組 Border Leaf、54 台存取（多數 vPC 雙上行）、WAN、WLC；防火牆等未收 Log。"""
+def ha():
+    """防火牆 HA（只有一台有 Log）、C9800 HA SSO（備機以 -stby 名稱送 CDP）。"""
     n = Net()
-    ip = iter([f"192.0.2.{i}" for i in range(1, 255)] + [f"198.51.100.{i}" for i in range(1, 255)])
-    spines = ["DEMO-SPINE-01", "DEMO-SPINE-02"]
-    for s in spines:
-        n.add(s, "nxos", "N9K-C9336C-FX2", next(ip))
-    pairs = [("DEMO-OFFICE-LEAF-1A", "DEMO-OFFICE-LEAF-1B"), ("DEMO-PLANT1-LEAF-2A", "DEMO-PLANT1-LEAF-2B"),
-             ("DEMO-PLANT2-LEAF-3A", "DEMO-PLANT2-LEAF-3B"), ("DEMO-LAB-LEAF-4A", "DEMO-LAB-LEAF-4B"),
-             ("DEMO-DMZLEAF-5A", "DEMO-DMZLEAF-5B")]
+    n.add("HA-SW-1", "ios", "C9300-48P", "192.0.2.231")
+    n.add("HA-SW-2", "ios", "C9300-48P", "192.0.2.232")
+    n.add("HA-FW-A", "fgt", "FortiGate-200F", "192.0.2.241", ha="HA-FW-B")
+    n.add("HA-WLC", "wlc", "C9800-40-K9", "192.0.2.24")
+    n.other["HA-FW-B"] = ("FortiGate-200F", "Router", "192.0.2.241")
+    n.other["HA-WLC-stby"] = ("cisco C9800-40-K9", "Router Switch IGMP", "192.0.2.24")
+    n.link("HA-SW-1", "Gi1/0/1", "HA-SW-2", "Gi1/0/1")
+    n.link("HA-SW-1", "Gi1/0/47", "HA-FW-A", "port1")
+    n.link("HA-SW-2", "Gi1/0/47", "HA-FW-B", "port1")
+    n.link("HA-SW-1", "Gi1/0/48", "HA-WLC", "Te0/1/0")
+    n.link("HA-SW-2", "Gi1/0/48", "HA-WLC-stby", "Te0/1/0")
+    return n
+
+
+def large(fw_ha="DEMO-FW-B"):
+    """
+    大型園區的常見結構（名稱與編號皆虛構）：2 Spine、2 組 Leaf vPC、1 台 vPC 對端沒看到的 Leaf、掛在 Leaf 下的 2 組延伸 Nexus vPC、
+    約 60 台存取、防火牆 HA（只有一台有 Log）、C9800 HA SSO、2 台 WAN 交換器與 4 個其他據點 / 電信設備。
+    """
+    n = Net()
+    ip = iter([f"192.0.2.{i}" for i in range(10, 255)] + [f"198.51.100.{i}" for i in range(1, 255)])
     port = defaultdict(int)
 
-    def nxt(h, start=0):
-        port[h] = max(port[h], start) + 1
-        return port[h]
+    def nxt(h):
+        port[h] += 1
+        return f"Eth1/{port[h]}"
 
-    for k, (a, b) in enumerate(pairs):
-        for h in (a, b):
-            n.add(h, "nxos", "N9K-C93180YC-FX3", next(ip))
-            for s in spines:
-                n.link(s, f"Eth1/{nxt(s)}", h, f"Eth1/{49 + spines.index(s)}")
-        n.pair(a, b, 10 + k)
+    spines = ["DEMO-SPINE-01", "DEMO-SPINE-02"]
+    for sp in spines:
+        n.add(sp, "nxos", "N9K-C9336C-FX2", next(ip))
+    office, plant, lab = ("DEMO-OFFICE-LEAF-1A", "DEMO-OFFICE-LEAF-1B"), ("DEMO-PLANT-LEAF-2A", "DEMO-PLANT-LEAF-2B"), "DEMO-LAB-LEAF-3A"
+    for h in (*office, *plant, lab):
+        n.add(h, "nxos", "N9K-C93180YC-FX3", next(ip))
+        for sp in spines:
+            n.link(sp, nxt(sp), h, f"Eth1/{51 + spines.index(sp)}")
+    for (a, b), dom in ((office, 20), (plant, 20)):                   # 兩組用了同一個 Domain ID（提醒用）
+        n.pair(a, b, dom)
         for q in (53, 54):
             n.link(a, f"Eth1/{q}", b, f"Eth1/{q}")
-        n.lag(a, 1, ["Eth1/53", "Eth1/54"], peer=True)
-        n.lag(b, 1, ["Eth1/53", "Eth1/54"], peer=True)
-    sizes = [17, 13, 11, 9]
+        for h in (a, b):
+            n.lag(h, 4096, ["Eth1/53", "Eth1/54"], peer=True)
+    n.vpc[lab] = dict(domain=30, role="primary", peer_ip="203.0.113.99", my_ip=n.dev[lab]["ip"])   # 對端沒有 Log、也看不到
+    for k, name in enumerate(("DEMO-NAS-SW", "DEMO-SRV-SW")):     # 掛在 Leaf 下的延伸 Nexus（雙層 vPC）
+        a, b = f"{name}-{1 + 2 * k}", f"{name}-{2 + 2 * k}"
+        for h in (a, b):
+            n.add(h, "nxos", "N9K-C93180YC-FX3", next(ip))
+        n.pair(a, b, 71 + k)
+        n.link(a, "Eth1/46", b, "Eth1/46")
+        n.link(a, "Eth1/47", b, "Eth1/47")
+        for h in (a, b):
+            n.lag(h, 4096, ["Eth1/46", "Eth1/47"], peer=True)
+            up = []
+            for i, lf in enumerate(office):
+                q = nxt(lf)
+                n.link(h, f"Eth1/{49 + i}", lf, q)
+                up.append(f"Eth1/{49 + i}")
+                n.lags[lf].setdefault(49 + k, dict(ports=[], proto="LACP", flags={}, vpc=49 + k, peer=False))["ports"].append(q)
+            n.lag(h, 49, up, vpc=49)
     seq = 0
-    for k, cnt in enumerate(sizes):
-        a, b = pairs[k]
+    for area, leafs, cnt in (("OFFICE", office, 18), ("PLANT", plant, 30), ("LAB", (lab,), 12)):
         for i in range(cnt):
             seq += 1
             poe = i % 4 == 3
-            host = f"{['OFFICE', 'PLANT1', 'PLANT2', 'LAB'][k]}-{i // 3 + 1}F-{'POE' if poe else 'SW'}{i + 1:02d}"
+            host = f"{area}-{i // 3 + 1}F-{'POE' if poe else 'SW'}{i + 1:02d}"
             units = 1 if poe else (i % 3) + 1
             n.add(host, "ios", "C9200L-24P-4X" if poe else "C9200L-48T-4X", next(ip), units=units)
-            pa, pb = nxt(a), nxt(b)
-            if i == cnt - 1:                                   # 每組最後一台：只有單一上行
-                n.link(a, f"Eth1/{pa}", host, "Te1/1/1")
-            else:
-                n.link(a, f"Eth1/{pa}", host, "Te1/1/1")
-                n.link(b, f"Eth1/{pb}", host, f"Te{min(units, 2)}/1/{1 if units > 1 else 2}")
-                n.lag(a, 100 + seq, [f"Eth1/{pa}"], vpc=100 + seq)
-                n.lag(b, 100 + seq, [f"Eth1/{pb}"], vpc=100 + seq)
-                n.lag(host, 1, ["Te1/1/1", f"Te{min(units, 2)}/1/{1 if units > 1 else 2}"],
-                      flags={f"Te{min(units, 2)}/1/{1 if units > 1 else 2}": "s"} if seq == 20 else {})
+            single = area != "LAB" and i == cnt - 1                    # 每組最後一台：單一上行
+            ups = []
+            for k, lf in enumerate(leafs[:1] if single else leafs):
+                q, mine = nxt(lf), f"Te{1 if k == 0 else min(units, 2)}/1/{1 if k == 0 or units > 1 else 2}"
+                n.link(lf, q, host, mine)
+                ups.append(mine)
+                if not single:
+                    n.lag(lf, 100 + seq, [q], vpc=100 + seq)
+            if not single:
+                n.lag(host, 48, ups, flags={ups[-1]: "s"} if seq == 22 else {})
             cd = ld = ""
-            if poe:
-                for q in range(1, 13):
-                    mac = f"AABB.CC{seq:02X}.{q:04X}"
-                    cd += ap(f"AP{mac}", f"Gi1/0/{q}", f"203.0.113.{(seq * 12 + q) % 250 + 1}")
-            else:
-                for q in range(1, 5):
-                    cd += phone(f"SEPAABBCC{seq:02X}{q:04X}", f"Gi1/0/{q}", f"203.0.113.{(seq * 4 + q) % 250 + 1}")
-                for q in range(1, 12):
-                    ld += lldp_mac(f"Gi1/0/{10 + q}", f"{['aabb', 'aabc', 'aabd', 'aabe', 'aabf'][q % 5]}.cc{seq:02x}.{q:04x}")
+            for q in range(1, 9 if poe else 1):
+                cd += ap(f"APAABB.CC{seq:02X}.{q:04X}", f"Gi1/0/{q}", f"203.0.113.{(seq * 12 + q) % 200 + 1}")
+            for q in range(1, 1 if poe else 3):
+                cd += phone(f"SEPAABBCC{seq:02X}{q:04X}", f"Gi1/0/{q}", f"203.0.113.{(seq * 4 + q) % 200 + 1}")
+            for q in range(1, 1 if poe else 14):
+                ld += lldp_mac(f"Gi1/0/{10 + q}", f"{['aabb', 'aabc', 'aabd', 'aabe', 'aabf'][q % 5]}.cc{seq:02x}.{q:04x}")
             n.extra[host] = cd + ("@@LLDP@@" + ld if ld else "")
-    # 邊界：WAN 交換器 ×2、防火牆（未收 Log）、WLC（未收 Log）、另一棟的 N3K（未收 Log）
-    ea, eb = pairs[4]
-    for i, w in enumerate(("DEMO-WAN-SW1", "DEMO-WAN-SW2")):
+    # 防火牆 HA：A 接 1A、B 接 1B；各自再接一台 WAN 交換器。B 沒有 Log
+    n.add("DEMO-FW-A", "fgt", "FortiGate-200F", "203.0.113.221", ha=fw_ha)
+    n.other["DEMO-FW-B"] = ("FortiGate-200F", "Router", "203.0.113.221")
+    for w in ("DEMO-WAN-SW1", "DEMO-WAN-SW2"):
         n.add(w, "ios", "C9200L-24T-4X", next(ip))
-        leaf = [ea, eb][i]
-        up = [f"Eth1/{nxt(leaf)}", f"Eth1/{nxt(leaf)}"]          # 一般 Port-channel（兩條都接同一台）
-        for q, port_ in enumerate(up, 1):
-            n.link(leaf, port_, w, f"Te1/1/{q}")
-        n.lag(leaf, 20, up)
-        n.lag(w, 1, ["Te1/1/1", "Te1/1/2"])
-        n.other[f"DEMO-FW-{i + 1}"] = ("FortiGate-201F", "Router", f"203.0.113.{251 + i}")
-        n.link(w, "Gi1/0/1", f"DEMO-FW-{i + 1}", "port1")
+    n.link("DEMO-WAN-SW1", "Te1/1/1", "DEMO-WAN-SW2", "Te1/1/1")
+    for fw, lf, w in (("DEMO-FW-A", office[0], "DEMO-WAN-SW1"), ("DEMO-FW-B", office[1], "DEMO-WAN-SW2")):
+        q = nxt(lf)
+        n.link(lf, q, fw, "x1")
+        n.lag(lf, 40, [q])
+        n.link(w, "Gi1/0/25", fw, "port1")
+        n.lag(w, 25, ["Gi1/0/25"])
+    n.lag("DEMO-FW-A", 1, ["x1"])
+    n.lag("DEMO-FW-A", 2, ["port1"])
+    for x, plat, w, q in (("BRANCH1-WAN-SW1", "cisco C9200L-48T-4X", "DEMO-WAN-SW1", 1), ("BRANCH2-WAN-SW1", "cisco C9200L-48T-4X", "DEMO-WAN-SW2", 1),
+                          ("BRANCH3-CORE.example.com", "cisco C9407R", "DEMO-WAN-SW1", 2), ("ISP-CPE-01", "cisco C8300-1N1S-4T2X", "DEMO-WAN-SW1", 3)):
+        n.other[x] = (plat, "Router Switch IGMP" if "ISP" not in x else "Router", f"203.0.113.{250 + q}")
+        n.link(w, f"Gi1/0/{q}", x, "Gi1/0/1")
+    n.link("DEMO-WAN-SW2", "Gi1/0/2", "BRANCH3-CORE.example.com", "Gi1/0/2")
+    # C9800 HA SSO：主機接 1A、備機（-stby）接 1B
+    n.add("DEMO-WLC", "wlc", "C9800-40-K9", "203.0.113.1")
+    n.other["DEMO-WLC-stby"] = ("cisco C9800-40-K9", "Router Switch IGMP", "203.0.113.10")
+    n.link(office[0], nxt(office[0]), "DEMO-WLC", "Te0/1/0")
+    n.link(office[1], nxt(office[1]), "DEMO-WLC-stby", "Te0/1/0")
     # 帶外管理交換器：接到每一台 Nexus 的 mgmt0，自己再單線上行
     n.add("DEMO-MGMT-SW1", "ios", "C9200L-48T-4X", next(ip))
-    n.link(pairs[0][1], f"Eth1/{nxt(pairs[0][1])}", "DEMO-MGMT-SW1", "Te1/1/1")
-    for q, h in enumerate(spines + [x for pr in pairs for x in pr], 1):
+    n.link(office[1], nxt(office[1]), "DEMO-MGMT-SW1", "Te1/1/1")
+    for q, h in enumerate([h for h, d in n.dev.items() if d["kind"] == "nxos"], 1):
         n.link(h, "mgmt0", "DEMO-MGMT-SW1", f"Gi1/0/{q}")
-    n.other["BRANCH-RT1"] = ("cisco C8300-1N1S-4T2X", "Router Source-Route-Bridge", "203.0.113.253")
-    n.link("DEMO-WAN-SW1", "Gi1/0/2", "BRANCH-RT1", "Gi0/0/0")
-    n.other["DEMO-WLC"] = ("cisco C9800-40-K9", "Router Switch IGMP", "203.0.113.250")
-    pa, pb = nxt(pairs[0][0]), nxt(pairs[0][1])
-    n.link(pairs[0][0], f"Eth1/{pa}", "DEMO-WLC", "Te0/1/0")
-    n.link(pairs[0][1], f"Eth1/{pb}", "DEMO-WLC", "Te0/1/1")
-    n.lag(pairs[0][0], 40, [f"Eth1/{pa}"], vpc=40)
-    n.lag(pairs[0][1], 40, [f"Eth1/{pb}"], vpc=40)
-    for x, k in (("PLANT2-SRV-SW1", 2), ("PLANT2-SRV-SW2", 2)):
-        n.other[x] = ("N3K-C3548P-XL", "Router Switch IGMP", "203.0.113.249")
-        for h in pairs[k]:
-            n.link(h, f"Eth1/{nxt(h)}", x, f"Eth1/{47 + pairs[k].index(h)}")
     return n
 
 
@@ -328,3 +410,4 @@ if __name__ == "__main__":
         large().write(a_.large)
     else:
         small().write(OUT)
+        ha().write(OUT_HA)

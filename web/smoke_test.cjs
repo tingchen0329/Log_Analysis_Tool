@@ -302,6 +302,19 @@ async function main() {
     if (s.pairs !== 1 || s.lags !== 5 || s.unidentified !== 6 || s.warn !== 1) fail(`vPC / Port-channel 結果不符：${JSON.stringify(s)}`);
     console.log(`✓ vPC / Port-channel：vPC ${s.pairs} 對、Port-channel ${s.lags} 組；${s.unidentified} 個只有 MAC 的鄰居不畫進圖`);
   }
+  // HA（V30）：topology_ha/ 子資料夾（防火牆 HA、C9800 HA SSO 備機）
+  const HFX = path.join(LOGS, "topology_ha");
+  if (fs.existsSync(HFX)) {
+    const haFiles = fs.readdirSync(HFX).map((name) => {
+      const buf = fs.readFileSync(path.join(HFX, name));
+      return { name, data: buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) };
+    });
+    const seen = new Set(messages.filter((m) => m.type === "topology-done"));
+    context.onmessage({ data: { type: "topology", files: haFiles } });
+    const s = (await waitFor((m) => m.type === "topology-done" && !seen.has(m), "HA 拓樸")).stats;
+    if (s.managed !== 4 || s.external !== 1 || s.ha !== 1) fail(`HA 結果不符：${JSON.stringify(s)}`);
+    console.log(`✓ HA：防火牆 HA ${s.ha} 對、WLC 備機併回主機`);
+  }
   // Log 事件（V28）：logevents/ 子資料夾 → 健康檢查結果帶 logEvents，報表多三個 Log 分頁
   const LFX = path.join(LOGS, "logevents");
   if (fs.existsSync(LFX)) {

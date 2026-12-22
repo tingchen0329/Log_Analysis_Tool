@@ -1,0 +1,67 @@
+HA-WLC#show version
+Cisco IOS XE Software, Version 17.09.08
+Cisco IOS Software [Cupertino], C9800 Software (C9800_IOSXE-K9), Version 17.9.8, RELEASE SOFTWARE (fc2)
+cisco C9800-40-K9 (KATAR) processor (revision KATAR) with 1634437K/6147K bytes of memory.
+Processor board ID FCL004TV02
+Base Ethernet MAC Address          : AA:BB:CC:0E:04:02
+HA-WLC#show inventory
+NAME: "Chassis 1", DESCR: "Cisco C9800-40-K9 Chassis"
+PID: C9800-40-K9      , VID: 02   , SN: FCL004TV01
+
+NAME: "Chassis 2", DESCR: "Cisco C9800-40-K9 Chassis"
+PID: C9800-40-K9      , VID: 02   , SN: FCL004TV02
+
+HA-WLC#show chassis
+Chassis/Stack Mac Address : aabb.cc0e.0401 - Local Mac Address
+Chassis#   Role    Mac Address     Priority Version  State                 IP
+-------------------------------------------------------------------------------------
+ 1       Standby  aabb.cc0e.0401     2      V02     Ready                169.254.10.11
+*2       Active   aabb.cc0e.0402     1      V02     Ready                169.254.10.12
+
+HA-WLC#show redundancy
+                 Hardware Mode = Duplex
+     Operating Redundancy Mode = sso
+HA-WLC#show redundancy states
+       my state = 13 -ACTIVE
+     peer state = 8  -STANDBY HOT
+HA-WLC#show process cpu sorted
+CPU utilization for five seconds: 3%/0%; one minute: 1%; five minutes: 2%
+HA-WLC#show process memory platform sorted
+System memory: 15838712K total, 4801984K used, 11036728K free,
+Lowest: 10996924K
+HA-WLC#show running-config
+hostname HA-WLC
+interface Vlan10
+ ip address 203.0.113.12 255.255.255.0 secondary
+ ip address 203.0.113.10 255.255.255.0
+!
+redun-management interface Vlan10 chassis 1 address 203.0.113.11 chassis 2 address 203.0.113.12
+wireless management interface Vlan10
+HA-WLC#show logging
+Sep 16 09:33:28.228: %SWPORT-4-MAC_CONFLICT: Chassis 2 Dynamic mac 0000.1111.2222 conflict
+HA-WLC#show ap summary
+Number of APs: 1
+
+AP Name                          Slots AP Model             Ethernet MAC   Radio MAC      CC   RD   IP Address                                State        Location
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------
+AP-TEST-01                       2     C9130AXI-T           0011.2233.4455 0011.2233.4460 TW   -T   203.0.113.101                                Registered   default location
+HA-WLC#show cdp neighbors detail
+-------------------------
+Device ID: HA-SW-1
+Entry address(es):
+  IP address: 192.0.2.231
+Platform: C9300-48P,  Capabilities: Router Switch IGMP
+Interface: TenGigabitEthernet0/1/0,  Port ID (outgoing port): GigabitEthernet1/0/48
+Holdtime : 150 sec
+
+Version :
+Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.9.4, RELEASE SOFTWARE (fc5)
+
+advertisement version: 2
+Native VLAN: 1
+Duplex: full
+Management address(es):
+  IP address: 192.0.2.231
+
+
+HA-WLC#exit

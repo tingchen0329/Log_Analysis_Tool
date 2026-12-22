@@ -1191,7 +1191,7 @@
     $("topo-frame").srcdoc = m.html;
     const s = m.stats;
     const chips = [["有 Log 的設備", s.managed, "lv-0"], ["未收 Log 的網路設備", s.external, "lv-x"], ["設備間連線", s.links, "lv-x"],
-                   ["Port-channel", s.lags, "lv-x"], ["vPC / VSX", s.pairs, "lv-x"], ["AP / 電話 / 終端", s.grouped, "lv-x"]];
+                   ["Port-channel", s.lags, "lv-x"], ["vPC / VSX", s.pairs, "lv-x"], ["HA", s.ha, "lv-x"], ["AP / 電話 / 終端", s.grouped, "lv-x"]];
     if (s.unidentified) chips.push(["只有 MAC（不顯示）", s.unidentified, "lv-x"]);
     if (s.warn) chips.push(["需注意的連線", s.warn, "lv-2"]);
     if (m.noNeighbor.length) chips.push(["沒有鄰居資料", m.noNeighbor.length, "lv-1"]);

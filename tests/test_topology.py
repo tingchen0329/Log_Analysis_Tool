@@ -1,5 +1,5 @@
 """
-拓樸解析測試（V27）：CDP / LLDP 鄰居欄位、對端類型判斷、節點合併（主機名稱 / 序號 / 只在名稱像 ID 時才用 IP）、
+拓樸解析測試：CDP / LLDP 鄰居欄位、對端類型判斷、節點合併（主機名稱 / 序號 / 只在名稱像 ID 時才用 IP）、
 連線去重與 Native VLAN 不一致、AP / 電話收合、拓樸圖 HTML 輸出。合成 Log 由 tests/make_topology_fixtures.py 產生。
 """
 import json
@@ -13,7 +13,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 import Cisco_Log_Analysis as cla  # noqa: E402
 
+sys.path.insert(0, HERE)
 TOPO = os.path.join(HERE, "fixtures", "topology")
+HA = os.path.join(HERE, "fixtures", "topology_ha")
 
 CDP_SAMPLE = """\
 -------------------------
@@ -129,7 +131,8 @@ class TestBuildTopology(unittest.TestCase):
         st = self.topo["stats"]
         self.assertEqual((st["managed"], st["external"], st["links"], st["warn"]), (7, 2, 8, 1))
         self.assertEqual((st["grouped"], st["unidentified"], st["lags"], st["pairs"], st["mgmt"]), (8, 0, 0, 0, 0))
-        self.assertIn("TOPO-FW", self.topo["no_neighbor"])
+        # C1300 的 Log 沒有鄰居資料要提醒；FortiGate 由對端交換器看到就不用
+        self.assertEqual(self.topo["no_neighbor"], ["TOPO-C1300"])
         self.assertTrue(any(line.startswith("拓樸解析完成：7 台有 Log 的設備") for line in self.logs))
 
     def test_managed_node_popup_info(self):
@@ -315,6 +318,105 @@ class TestVpcTopology(unittest.TestCase):
         self.assertEqual(json.dumps(cla.build_topology(results)), json.dumps(cla.build_topology(results)))
 
 
+class TestHaTopology(unittest.TestCase):
+    """HA：FortiGate 成員名單、推測配對、C9800 HA SSO 備機（-stby）。"""
+
+    def build(self, edit=None, drop=()):
+        """複製 topology_ha 的 Log（edit：{檔名片段: 改寫函式}），回傳拓樸。"""
+        with tempfile.TemporaryDirectory() as d:
+            for name in os.listdir(HA):
+                if any(x in name for x in drop):
+                    continue
+                with open(os.path.join(HA, name), encoding="utf-8") as f:
+                    text = f.read()
+                for k, fn in (edit or {}).items():
+                    text = fn(text) if k in name else text
+                with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+                    f.write(text)
+            return cla.analyze_topology(d, log=lambda _m: None)
+
+    @staticmethod
+    def no_ha(text):
+        """Log 完全沒有 HA 資料：拿掉 get system ha status 與 Current HA mode。"""
+        text = re.sub(r"(?ms)^\S+ # get system ha status\n.*?(?=^\S+ # )", "", text)
+        return re.sub(r"(?m)^(?:Current HA mode|Cluster).*\n", "", text)
+
+    @staticmethod
+    def no_members(text):
+        """只知道有開 HA（get system status），沒有成員名單。"""
+        return re.sub(r"(?ms)^\S+ # get system ha status\n.*?(?=^\S+ # )", "", text)
+
+    @staticmethod
+    def pair(topo):
+        by_id = {n["id"]: n["label"] for n in topo["nodes"]}
+        p = [x for x in topo["pairs"] if x["kind"] == "HA"]
+        return {by_id[p[0]["a"]], by_id[p[0]["b"]]} if p else set(), (p or [None])[0]
+
+    def test_member_list_confirms_pair(self):
+        """一台有 Log、一台只在 LLDP 看到：成員名單點名 → 確認是 HA。"""
+        topo = self.build()
+        names, p = self.pair(topo)
+        self.assertEqual(names, {"HA-FW-A", "HA-FW-B"})
+        self.assertEqual((p["sure"], p["mode"], p["roles"]), (True, "Active-Passive", ["Primary", "Secondary"]))
+        self.assertEqual((topo["stats"]["ha"], topo["stats"]["pairs"], topo["notices"]), (1, 0, []))
+        a, b = (next(n for n in topo["nodes"] if n["label"] == x) for x in ("HA-FW-A", "HA-FW-B"))
+        self.assertEqual((a["units"], b["kind"], a["tier"], b["tier"]), (1, "external", "edge", "edge"))
+        self.assertNotEqual(dict(a["info"])["序號"], dict(b["info"])["序號"])
+
+    def test_guess_is_marked_unconfirmed(self):
+        """沒有成員名單：同型號 + 管理 IP 相同 / 名稱只差一段 → 標示待確認，並告訴要收哪個指令。"""
+        for fn in (self.no_ha, self.no_members):
+            topo = self.build({"HA-FW-A": fn})
+            names, p = self.pair(topo)
+            self.assertEqual(names, {"HA-FW-A", "HA-FW-B"})
+            self.assertFalse(p["sure"])
+            self.assertIn("名稱只差一段", p["why"])
+            self.assertIn("get system ha status", topo["notices"][0]["text"])
+
+    def test_standalone_is_not_paired(self):
+        topo = self.build({"HA-FW-A": lambda t: re.sub(r"(?m)^Current HA mode.*$", "Current HA mode: standalone", self.no_members(t))})
+        self.assertEqual((self.pair(topo)[0], topo["stats"]["ha"], topo["notices"]), (set(), 0, []))
+
+    def test_ha_on_but_peer_unseen(self):
+        """有開 HA，但沒有成員名單、鄰居也看不到另一台：提醒加收指令，不亂配。"""
+        topo = self.build({"HA-FW-A": self.no_members, "HA-SW-2": lambda t: t.replace("HA-FW-B", "EDGE-RTR").replace("FortiGate-200F", "Juniper")})
+        self.assertEqual(self.pair(topo)[0], set())
+        self.assertEqual([x["title"] for x in topo["notices"]], ["HA-FW-A：有開 HA，看不出對端"])
+
+    def test_wlc_standby_is_same_device(self):
+        """C9800 HA SSO 備機以「名稱-stby」送 CDP：和主機是同一套，不另外畫一台，線畫實線。"""
+        topo = self.build()
+        labels = {n["label"]: n for n in topo["nodes"]}
+        self.assertNotIn("HA-WLC-stby", labels)
+        wlc = labels["HA-WLC"]
+        self.assertTrue(wlc["ha"])
+        mine = [l for l in topo["links"] if wlc["id"] in (l["a"], l["b"])]
+        self.assertEqual(len(mine), 2)
+        stby = [p for l in mine for p in l["ports"] if not p["both"]]
+        self.assertEqual(len(stby), 1)
+        self.assertTrue(stby[0]["nodata"])
+        self.assertIn("備機", stby[0]["info"][0])
+
+    def test_helpers(self):
+        self.assertEqual([cla.short_host(x) for x in ("SW1.example.com", "TPE.F3.SW01", "SW2")], ["SW1", "TPE.F3.SW01", "SW2"])
+        self.assertEqual([cla.base_host(x) for x in ("WLC-stby", "WLC-stby.example.com", "WLC")], ["WLC", "WLC", "WLC"])
+        self.assertTrue(cla._alike_names("DC1-FW-01", "DC2-FW-01") and cla._alike_names("FW-A", "FW-B"))
+        self.assertFalse(cla._alike_names("DC1-FW-01", "DC2-FW-02") or cla._alike_names("FW-A", "FW-A") or cla._alike_names("CORE", "EDGE"))
+
+
+class TestVpcNotices(unittest.TestCase):
+    def test_missing_peer_and_duplicate_domain(self):
+        """vPC 對端沒看到；同一個 Domain ID 用在兩組設備（Cisco 文件 116271）。"""
+        import make_topology_vpc_fixtures as gen
+        with tempfile.TemporaryDirectory() as d:
+            gen.large().write(d)
+            topo = cla.analyze_topology(d, log=lambda _m: None)
+        titles = [x["title"] for x in topo["notices"]]
+        self.assertIn("DEMO-LAB-LEAF-3A：找不到 vPC 對端", titles)
+        self.assertIn("vPC Domain 20 用在 2 組設備", titles)
+        self.assertEqual((topo["stats"]["pairs"], topo["stats"]["ha"]), (4, 1))
+
+
 class TestIdentity(unittest.TestCase):
     def test_mac_names(self):
         for name in ("aabb.cc10.0001", "aa:bb:cc:10:00:01", "AA-BB-CC-10-00-01", "aabbcc100001"):
@@ -347,8 +449,9 @@ class TestIdentity(unittest.TestCase):
 
 class TestTiers(unittest.TestCase):
     @staticmethod
-    def tiers(models, links, pairs=()):
-        nodes = [{"id": k, "label": k, "role": "firewall" if k.startswith("FW") else "switch", "sub": m} for k, m in models.items()]
+    def tiers(models, links, pairs=(), external=()):
+        nodes = [{"id": k, "label": k, "role": "firewall" if k.startswith("FW") else "switch", "sub": m,
+                  "kind": "external" if k in external else "managed"} for k, m in models.items()]
         lk = [{"a": a, "b": b, "mgmt": bool(rest)} for a, b, *rest in links]
         cla.infer_tiers(nodes, lk, [{"a": a, "b": b} for a, b in pairs])
         return {n["id"]: n["tier"] for n in nodes}
@@ -369,6 +472,15 @@ class TestTiers(unittest.TestCase):
         t = self.tiers({"SYS": "C9200L-48T-4X", "CORE1": "N9K-C9336C-FX2", "LEAF1": "N9K-C93180YC-FX3", "LEAF2": "N9K-C93180YC-FX3"},
                        [("SYS", "CORE1", 1), ("SYS", "LEAF1", 1), ("SYS", "LEAF2", 1), ("SYS", "LEAF1"), ("CORE1", "LEAF1"), ("CORE1", "LEAF2")])
         self.assertEqual((t["SYS"], t["CORE1"], t["LEAF1"]), ("access", "core", "dist"))
+
+    def test_other_site_core_is_edge(self):
+        """別的據點的核心（名稱有 CORE、沒有 Log、只接在 WAN 交換器後面）不算這個據點的核心。"""
+        models = {"SITE-CORE": "N9K-C9336C-FX2", "SITE-LEAF1": "N9K-C93180YC-FX3", "WAN-SW1": "C9200L-24T-4X", "BRANCH-CORE": "C9407R"}
+        links = [("SITE-CORE", "SITE-LEAF1"), ("SITE-LEAF1", "WAN-SW1"), ("WAN-SW1", "BRANCH-CORE")]
+        self.assertEqual(self.tiers(models, links, external=("BRANCH-CORE",)),
+                         {"SITE-CORE": "core", "SITE-LEAF1": "dist", "WAN-SW1": "edge", "BRANCH-CORE": "edge"})
+        # 只收到 WAN 交換器的 Log：核心雖然沒有 Log，仍是核心
+        self.assertEqual(self.tiers({"WAN-SW1": "C9200L-24T-4X", "SITE-CORE": "C9407R"}, [("WAN-SW1", "SITE-CORE")], external=("SITE-CORE",))["SITE-CORE"], "core")
 
     def test_management_ports(self):
         sw, rt = {"role": "switch"}, {"role": "router"}

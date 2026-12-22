@@ -4,7 +4,7 @@
 
 ![Python](https://img.shields.io/badge/Python-3.8%2B-blue?logo=python)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Web-lightgrey)
-![Version](https://img.shields.io/badge/Version-V29-green)
+![Version](https://img.shields.io/badge/Version-V30-green)
 
 ---
 
@@ -110,7 +110,7 @@ python Cisco_Log_Analysis.py <Log資料夾> --all -o 報表.xlsx
 
 👉 **https://tingchen0329.github.io/Log_Analysis_Tool/**
 
-1. 開啟網頁，等右上角顯示「就緒（V29）」。
+1. 開啟網頁，等右上角顯示「就緒（V30）」。
 2. 把 Log 資料夾或檔案拖曳到網頁（或按「選擇資料夾」「選擇檔案」，會一併讀取子資料夾）。
    展開「檔案清單」可取消不要分析的檔案（預設全選；「Select All」全選 ↔ 全不選；按住 Shift 可連續勾選）。
 3. 按「開始分析」→「下載 Excel 報表」（預設同時產出介面健康檢查報表，兩份都可下載）。
@@ -336,13 +336,13 @@ V28 起，介面健康檢查報表多三個分頁：**Log 事件**、**Log 事�
 
 輸出是單一 HTML 檔，不連外、不需安裝，雙擊即可開啟，也可以直接寄給同事。
 
-**五種版面**（圖上方切換，會記住上次的選擇）
+**五種版面**（圖左側切換，會記住上次的選擇）
 
 | 版面 | 畫法 | 適合 |
 |---|---|---|
-| 1 三層式架構（預設） | 邊界 / 核心 / 匯聚 / 存取各一條橫帶；存取交換器掛在所屬匯聚的下方 | 平常看架構、放進維護報告 |
-| 2 邏輯簡圖 | vPC 兩台合成一台、同一組存取交換器合成一張卡，線上標總條數 | 給主管、簡報 |
-| 3 區塊圖 | 一組匯聚與它的存取交換器放同一個框，只畫到核心的線 | 依棟別 / 樓層看、列印 |
+| 1 三層式架構（預設） | 邊界 / 核心 / 匯聚 / 存取各一條橫帶；邊界再分防火牆、無線控制器、WAN、其他據點；存取交換器依上行方式分組，掛在所屬匯聚的下方 | 平常看架構、放進維護報告 |
+| 2 邏輯簡圖 | vPC / HA 兩台合成一台、同一組存取交換器合成一張卡，線上標總條數 | 給主管、簡報 |
+| 3 區塊圖 | 一組匯聚與它的存取交換器放同一個框，只畫到核心的線；防火牆、WAN、其他據點由左到右排 | 依棟別 / 樓層看、列印 |
 | 4 左右樹狀 | 一台一列：名稱、型號、vPC / Po、兩端 port | 對線、查 port |
 | 5 放射狀 | 核心在中間、存取在外圈 | 看整體規模 |
 
@@ -356,14 +356,18 @@ V28 起，介面健康檢查報表多三個分頁：**Log 事件**、**Log 事�
 | 藍色粗線 + 橢圓 | Port-channel，線上標兩端 Po 編號、協定、成員數（例：`Po20 ⇄ Po1 LACP ×2`） |
 | 紫色兩條線 + 橢圓 | vPC / VSX：同一組 Port-channel 接到兩台；存取交換器的卡片標 `vPC 編號 · Po ×條數` |
 | 紫色虛線框 + 粗線 | vPC 的兩台設備（標 Domain 與 peer-link） |
+| 橘色虛線框 | 防火牆 HA 的兩台（標 Active-Passive / Active-Active 與 Primary / Secondary）；灰色虛線框「可能是 HA（待確認）」是推測的 |
 | 橘紅色 | 需注意（見下方判斷規則） |
 
 **操作**
 
-- 類別開關：防火牆、路由器、邊界 / WAN 交換器、核心、匯聚、存取、WLC、AP、IP 電話、伺服器 / 終端、只有 MAC、未收 Log 的設備、帶外管理線（mgmt）各一個按鈕，點一下顯示 / 隱藏。預設只顯示網路設備
+- 左側面板分成版面、網路設備、端點、連線、提醒五區（☰ 可收起）。每一類設備各一個開關，預設只顯示網路設備
+- **復原 / 重做**（Ctrl+Z / Ctrl+Y）：拖曳設備看完線後按「復原」（或圖左上角「放回原位」），位置回來、縮放不變；換版面、篩選、調整層級、「重新排列」也都可以復原，並回到當時的畫面
+- **只看這台和相連設備**：點設備 → 資訊卡的按鈕，其他設備先藏起來；圖左上角「看全部」回到整張圖
+- 提醒：需注意的連線、可能是 HA 待確認、找不到 vPC 對端、vPC Domain ID 重複、沒有鄰居 / Port-channel 資料的設備，點一下看說明
 - AP / 電話 / 終端不畫成獨立的節點：打開後以「AP 12」「電話 4」標在所接的交換器上，點交換器看名稱、IP 與 port
 - 點設備：型號、序號（Stack / HA 每台都列）、版本、管理 IP，圖上直接畫出它實際的每一條線與兩端 port；層級判斷不對時可在這裡改
-- 「清單」：設備間連線（含 Po / vPC）、AP / 電話 / 終端、只有 MAC 的鄰居，都可複製貼到 Excel
+- 「清單」：設備間連線（含 Po / vPC）、vPC / HA 配對（角色、狀態、判斷依據）、AP / 電話 / 終端、只有 MAC 的鄰居，都可複製貼到 Excel
 - 搜尋 Hostname / IP / 序號 / MAC（MAC 會找到它接的交換器）；拖曳設備、滾輪縮放；匯出 SVG（可放進 Word / Visio）
 
 **判斷規則**
@@ -375,13 +379,17 @@ V28 起，介面健康檢查報表多三個分頁：**Log 事件**、**Log 事�
 | 層級 | 防火牆 / 路由器 / WLC → 邊界；其餘依序看名稱（core、spine、leaf、dist、agg、acc、wan…）→ 型號（例：C9336C 為 Spine、C93180YC 為 Leaf、C9200L 為存取）→ 連線位置（接最多交換器的為核心） |
 | Port-channel | `show etherchannel summary` / `show port-channel summary` 優先，沒收時從 running-config（`channel-group`）與 `show interfaces`（Members in this channel）判斷 |
 | vPC 是哪兩台 | peer-link 成員 port 的 CDP 鄰居 → `peer-keepalive destination` 的 IP → 同一個 Domain 剛好兩台；對端沒收 Log 時，同一個 Po 接到兩台設備也視為 vPC / MLAG |
+| 防火牆 HA | `get system ha status` 的成員名單有另一台的 Hostname → 確認是 HA，標角色與狀態（[Fortinet 說明](https://docs.fortinet.com/document/fortigate/7.4.6/administration-guide/63913)）。沒有名單時，另一台同型號、而且管理 IP 相同或名稱只差一段 → 標「可能是 HA（待確認）」；Log 寫 standalone 的不配對 |
+| WLC HA | C9800 HA SSO 的備機以「名稱-stby」送 CDP / LLDP，和主機併成同一套（標 HA） |
+| vPC Domain ID 重複 | 兩組以上的 vPC 用同一個 Domain ID 會提醒：同一個二層網路內要唯一（[Cisco 116271](https://www.cisco.com/c/en/us/support/docs/switches/nexus-5000-series-switches/116271-problem-vpc-00.html)）；兩組之間沒有二層互通、或已手動設 system-mac 則沒有影響 |
+| 其他據點 | 沒有 Log、又只接在防火牆 / WAN 交換器後面的設備，名稱有 CORE 也歸在邊界的「其他據點 / 電信」 |
 | 管理線 | 任一端是 mgmt0（Catalyst 為 Gi0/0、Fa0）：另成一類、不參與層級判斷，預設不顯示 |
 | 同一條線 | 兩端都回報只畫一次；只有一端回報時以虛線表示並提示要補收的指令 |
 | 需注意 | 兩端 CDP 宣告的 Native VLAN 或 Duplex 不一致（`%CDP-4-NATIVE_VLAN_MISMATCH` / `DUPLEX_MISMATCH`）；Port-channel 成員沒有綁定（s suspended、I individual、D down）；vPC 狀態 down；兩端 Log 都有、但只有一端設 Port-channel |
 | 沒有 Log 的鄰居類型 | CDP Capabilities（Router / Switch / Trans-Bridge / Host / Phone）、LLDP 能力代碼（B 橋接、R 路由、T 電話、W 無線 AP、S 終端）與平台名稱；VMware / Linux / Windows 主機即使宣告 Bridge 也歸為伺服器 |
 
 **需要的指令**：Cisco `show cdp neighbors detail`、`show lldp neighbors detail`、`show etherchannel summary`（NX-OS 為 `show port-channel summary`、`show vpc`）；AireOS / C1300 `show cdp neighbors detail`；AOS-CX `show lldp neighbor-info detail`。
-FortiGate 目前不解析鄰居，連線由對端交換器的 LLDP 帶出（FortiGate 介面需開啟 LLDP 傳送：`set lldp-transmission enable`）。
+FortiGate 目前不解析鄰居，連線由對端交換器的 LLDP 帶出（FortiGate 介面需開啟 LLDP 傳送：`set lldp-transmission enable`）；要確認 HA 是哪兩台，防火牆請加收 `get system ha status`。
 
 ---
 
@@ -582,7 +590,7 @@ tests/make_interface_fixtures.py  產生介面健康檢查合成 Log（tests/fix
 tests/make_fiber_fixtures.py   產生光纖鏈路合成 Log（tests/fixtures/fiber/，兩端以 CDP / LLDP 配對）
 tests/test_topology.py         拓樸解析單元測試
 tests/make_topology_fixtures.py  產生拓樸合成 Log（tests/fixtures/topology/）
-tests/make_topology_vpc_fixtures.py  產生 Spine-Leaf + vPC 合成 Log（tests/fixtures/topology_vpc/；--large 產生約 70 台的大型環境）
+tests/make_topology_vpc_fixtures.py  產生 Spine-Leaf + vPC、HA 合成 Log（tests/fixtures/topology_vpc/、topology_ha/；--large 產生約 75 台的大型環境）
 tests/test_logevents.py        Log 事件交叉分析單元測試
 tests/make_logevent_fixtures.py  產生 Log 事件合成 Log（tests/fixtures/logevents/）
 tests/test_privacy_check.py    推送前隱私檢查單元測試
