@@ -6,8 +6,9 @@
   3. 推送前隱私檢查（tools/privacy_check.py），沒通過就停止（commit 留在本機，不會建立 tag）
   4. 輸入版本 tag（例：v28，直接 Enter 略過）→ 推送 main 與版本 tag（v* tag 會觸發 GitHub Actions 打包 exe）
 
-為什麼由 Python 讀輸入：cmd 的 set /p 在 UTF-8 頁碼（chcp 65001）下讀不到導向的輸入，而且 commit 訊息含
-" & | < > ^ % ! 時，在 .bat 裡展開會中斷或被當成指令執行；Python 直接把訊息寫進暫存檔交給 git commit -F。
+為什麼由 Python 讀輸入：commit 訊息含 " & | < > ^ % ! 時，在 .bat 裡展開會中斷或被當成指令執行；
+cmd 的 set /p 在 chcp 65001（.bat 要顯示中文所需）之後也讀不到導向的輸入（Windows 實機測試）。
+所以 push_to_github.bat 只放英文、不切換頁碼，中文提示與輸入都在這裡；訊息寫進暫存檔交給 git commit -F。
 回傳值：0 = 完成；1 = 停止（畫面上有原因）
 """
 import os

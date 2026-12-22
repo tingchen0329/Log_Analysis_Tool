@@ -221,12 +221,17 @@ def main(argv=None) -> int:
                 "python -c \"import subprocess as s;s.run(['git','--version'],capture_output=True,stdin=s.DEVNULL);"
                 "print('E=['+input()+']')\"\n"
                 "py -3 -c \"print('F=['+input()+']')\"\n")
+    with open(os.path.join(diag, "d3.bat"), "w", newline="\r\n") as f:
+        f.write("@echo off\n"
+                "python -c \"import subprocess as s;s.run(['git','--version'],capture_output=True);print('G=['+input()+']')\"\n"
+                "py -3 -c \"print('H=['+input()+']')\"\n")
     with open(os.path.join(diag, "in.txt"), "w", newline="\r\n") as f:
         f.write("one\ntwo\nthree\n")
-    for name in ("d.bat", "d2.bat"):
+    for name in ("d.bat", "d2.bat", "d3.bat"):
         with open(os.path.join(diag, "in.txt"), "rb") as stdin:
             r = subprocess.run(["cmd", "/d", "/c", os.path.join(diag, name)], stdin=stdin, capture_output=True)
-        print(f"診斷 {name}（導向的鍵盤輸入）：", r.stdout.decode("utf-8", "replace").split())
+        print(f"診斷 {name}（導向的鍵盤輸入）：", r.stdout.decode("utf-8", "replace").split(),
+              (r.stderr.decode("utf-8", "replace").strip().splitlines() or [""])[-1])
     print("== 目前版本的 .bat ==")
     for title, ok, detail in scenarios(current):
         failed += not ok
