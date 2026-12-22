@@ -13,7 +13,7 @@ push_to_github.bat / push_release_tag.bat 推送前會自動執行；也可以�
 規則
   A. 客戶關鍵字（只放在你電腦上的 privacy_denylist.txt，不會提交）：客戶主機名稱前綴、序號前綴、網段、
      公司名稱、帳號…。每行一筆，不分大小寫；「re:」開頭為正規表示式；「#」開頭為註解。
-  B. 不該出現在 Repo 的檔案：*.log / *.conf / *.cfg / *.txt / *.xlsx / *.csv / *.pcap / *.zip / *.bundle / 金鑰檔…
+  B. 不該出現在 Repo 的檔案：*.log / *.conf / *.cfg / *.txt / *.xlsx / *.csv / *.pcap / *.zip / *.bundle / *.db / 金鑰檔…
      （tests/fixtures/ 的合成測試資料與 requirements*.txt 除外）
   C. 密碼與金鑰的格式：GitHub Token、私鑰、Cisco type 7 / 6 / 5 / 8 / 9 密碼、VPN 預共享金鑰、SNMP community、
      TACACS / RADIUS key、FortiGate「set password ENC」、Aruba「password ciphertext」…
@@ -29,7 +29,7 @@ DENYLIST_NAME = "privacy_denylist.txt"
 ALLOWED_PREFIXES = ("tests/fixtures/",)
 ALLOWED_FILES = ("requirements.txt", "requirements-build.txt", "web/requirements-web.txt")
 BLOCKED_EXT = (".log", ".conf", ".cfg", ".txt", ".xlsx", ".xls", ".csv", ".pcap", ".pcapng", ".cap", ".zip", ".7z",
-               ".rar", ".pem", ".key", ".pfx", ".p12", ".ppk", ".kdbx", ".env", ".bundle")
+               ".rar", ".pem", ".key", ".pfx", ".p12", ".ppk", ".kdbx", ".env", ".bundle", ".db", ".sqlite", ".sqlite3")
 SECRET_RULES = [
     ("GitHub Token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})")),
     ("私鑰", re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----")),
@@ -165,17 +165,28 @@ def scan_tree(rev: str, deny: list, findings: list):
         scan_text(f"{rev}:{path}", blob.decode("utf-8", "replace"), deny, findings)
 
 
+def scan_paths(paths: list, label: str, deny: list, findings: list):
+    """新增 / 修改 / 改名後的檔名：不該提交的檔案類型、檔名含客戶關鍵字（二進位檔沒有 +++ 行，要另外檢查）。"""
+    for path in paths:
+        if blocked_path(path):
+            findings.append(f"{label}:{path}  不該提交的檔案類型（客戶 Log / 報表 / 金鑰）")
+        for lbl, rx in deny:
+            if rx.search(path):
+                findings.append(f"{label}:{path}  檔名含客戶關鍵字（{mask(lbl)}）")
+
+
+def changed_paths(*diff_args: str) -> list:
+    """git diff-tree / diff 的 --name-only：--no-renames 讓改名 / 複製也當成新增，-z 避免特殊字元被引號包住。"""
+    out = git(*diff_args, "--name-only", "-z", "--no-renames", "--diff-filter=AM")
+    return [p for p in out.split("\0") if p]
+
+
 def scan_patch(patch: str, label: str, deny: list, findings: list):
-    """只看新增的行（+），以及新增的檔名。"""
+    """只看新增的行（+）；檔名另由 scan_paths 檢查。"""
     path, no = "?", 0
     for line in patch.splitlines():
         if line.startswith("+++ b/"):
             path = line[6:]
-            if blocked_path(path):
-                findings.append(f"{label}:{path}  不該提交的檔案類型（客戶 Log / 報表 / 金鑰）")
-            for lbl, rx in deny:
-                if rx.search(path):
-                    findings.append(f"{label}:{path}  檔名含客戶關鍵字（{mask(lbl)}）")
         elif line.startswith("@@"):
             m = re.search(r"\+(\d+)", line)
             no = int(m.group(1)) - 1 if m else 0
@@ -200,7 +211,8 @@ def main(argv=None) -> int:
     deny = load_denylist(root, args.allow_no_denylist, args.open_editor)
     findings: list = []
     if args.staged:
-        scan_patch(git("diff", "--cached", "-U0", "--no-color"), "staged", deny, findings)
+        scan_paths(changed_paths("diff", "--cached"), "staged", deny, findings)
+        scan_patch(git("diff", "--cached", "-U0", "--no-color", "--no-renames"), "staged", deny, findings)
     else:
         scan_tree("HEAD", deny, findings)
         upstream = git("rev-parse", "--verify", "-q", "origin/main", check=False).strip()
@@ -209,7 +221,8 @@ def main(argv=None) -> int:
         else:
             commits = git("rev-list", f"{upstream}..HEAD").split() if upstream else git("rev-list", "HEAD").split()
         for c in commits:
-            patch = git("show", "--format=", "-U0", "--no-color", "--diff-filter=AM", c)
+            scan_paths(changed_paths("diff-tree", "-r", "--root", "--no-commit-id", c), c[:8], deny, findings)
+            patch = git("show", "--format=", "-U0", "--no-color", "--no-renames", "--diff-filter=AM", c)
             scan_patch(patch, c[:8], deny, findings)
             msg = git("log", "-1", "--format=%B", c)
             sub: list = []

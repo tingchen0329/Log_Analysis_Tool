@@ -503,8 +503,8 @@ Log 與報表含有大量可以拿來攻擊客戶網路的資訊。本 Repo 是*
 
 1. **第一次執行**時會用 `privacy_denylist.example` 建立 `privacy_denylist.txt` 並開啟，請換成你的客戶關鍵字（客戶名稱 / 簡稱、主機名稱前綴、序號前綴、內部網段），一行一筆，`re:` 開頭為正規表示式。
    這個檔案已列入 `.gitignore`，只留在你的電腦；放在 repo 資料夾或它的上一層都可以（多個 repo 複本共用一份）。
-2. 檢查範圍：目前版本的所有檔案與檔名，以及**每一個還沒推送的 commit**（含 commit 訊息，以及中途加入、後來又刪掉的內容）。
-3. 內建規則：不該提交的檔案類型（`.log` / `.conf` / `.cfg` / `.txt` / `.xlsx` / `.csv` / `.pcap` / 壓縮檔 / Git bundle / 金鑰檔，`tests/fixtures/` 除外）、密碼與金鑰格式（GitHub Token、私鑰、Cisco type 7 / 6 / 5 / 8 / 9、VPN 預共享金鑰、SNMP community、TACACS / RADIUS key、FortiGate `ENC`、Aruba ciphertext）。
+2. 檢查範圍：目前版本的所有檔案與檔名，以及**每一個還沒推送的 commit**（含 commit 訊息、中途加入後來又刪掉的內容、改名過的檔案，以及 `.xlsx` / `.pcap` 這類二進位檔的檔名）。
+3. 內建規則：不該提交的檔案類型（`.log` / `.conf` / `.cfg` / `.txt` / `.xlsx` / `.csv` / `.pcap` / 壓縮檔 / Git bundle / 資料庫檔 `.db` / 金鑰檔，`tests/fixtures/` 除外）、密碼與金鑰格式（GitHub Token、私鑰、Cisco type 7 / 6 / 5 / 8 / 9、VPN 預共享金鑰、SNMP community、TACACS / RADIUS key、FortiGate `ENC`、Aruba ciphertext）。
 4. 找到的內容只顯示前 2 個字元，不會在畫面上再洩漏一次。
 
 ```bash
@@ -550,6 +550,7 @@ tests/make_topology_fixtures.py  產生拓樸合成 Log（tests/fixtures/topolog
 tests/test_logevents.py        Log 事件交叉分析單元測試
 tests/make_logevent_fixtures.py  產生 Log 事件合成 Log（tests/fixtures/logevents/）
 tests/test_privacy_check.py    推送前隱私檢查單元測試
+tests/test_cli.py              CLI 錯誤處理單元測試（資料夾不存在、輸出路徑無法寫入）
 tests/compare_scenario.py      比對用的合成兩季情境（產生 tests/fixtures/compare_2026Q2/Q3.xlsx）
 tests/fixtures/                合成測試 Log 與範例報表（不含客戶資料）
 tests/compare_versions.py      新舊版本回歸比對（用真實 Log 在本機執行）

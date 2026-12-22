@@ -103,6 +103,41 @@ class PrivacyCheckTest(unittest.TestCase):
         self.assertNotIn("cfg.md:6", out)                               # 有 ignore 註解的行略過
         self.assertNotIn("0822455D0A16544541", out)
 
+    def write_bytes(self, rel, data):
+        path = os.path.join(self.repo, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)
+
+    def test_binary_report_added_then_deleted(self):
+        # xlsx 是二進位檔：git 的 patch 沒有「+++ b/」行，檔名要另外檢查（V28 修正）
+        self.write_bytes("Q4_report.xlsx", b"PK\x03\x04\x00\x00" + bytes(64))
+        self.git("add", "-f", "Q4_report.xlsx")
+        self.commit("report")
+        os.remove(os.path.join(self.repo, "Q4_report.xlsx"))
+        self.commit("remove report")
+        code, out = self.run_check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("Q4_report.xlsx", out)
+
+    def test_binary_staged(self):
+        self.write_bytes("dump.pcap", bytes(range(256)))
+        self.git("add", "-f", "dump.pcap")
+        code, out = self.run_check("--staged")
+        self.assertEqual(code, 1, out)
+        self.assertIn("staged:dump.pcap", out)
+
+    def test_rename_to_customer_name(self):
+        self.write("notes.md", "lab notes\n")
+        self.commit("notes")
+        self.git("mv", "notes.md", "ACME-site-notes.md")              # 內容沒變的改名：patch 沒有任何 + 行
+        self.commit("rename")
+        self.git("rm", "-q", "ACME-site-notes.md")
+        self.commit("remove")
+        code, out = self.run_check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("檔名含客戶關鍵字", out)
+
     def test_staged_only(self):
         self.write("wip.md", "ACME-SW-9\n")
         self.git("add", "wip.md")

@@ -205,9 +205,13 @@ async function compare(engine, oldFile, newFile) {
   }
   FS.mkdirTree("/out");
   const out = "/out/compare.xlsx";
-  const result = JSON.parse(runCompare(paths[0], paths[1], out));
-  resetDir(FS, "/cmp/old");
-  resetDir(FS, "/cmp/new");
+  let result;
+  try {
+    result = JSON.parse(runCompare(paths[0], paths[1], out));
+  } finally {                                  // Python 例外時也要清掉，避免兩份報表一直留在記憶體
+    resetDir(FS, "/cmp/old");
+    resetDir(FS, "/cmp/new");
+  }
   if (result.error) throw new Error(result.error);
   for (const text of result.lines) send("log", { text });
   const bytes = FS.readFile(out);
@@ -231,7 +235,11 @@ self.onmessage = (event) => {
       else if (msg.type === "topology") await topology(await ready, msg);
       else await analyze(await ready, msg);
     } catch (err) {
-      send("error", { job: msg.type, text: String(err && err.message ? err.message : err) });
+      // Python 例外（PythonError）的 message 是整段 Traceback：完整內容寫進 Log 視窗，狀態列只顯示最後一行
+      const full = String(err && err.message ? err.message : err).trim();
+      const lines = full.split("\n");
+      if (lines.length > 1) send("log", { text: full });
+      send("error", { job: msg.type, text: lines[lines.length - 1] });
     }
   });
 };

@@ -612,11 +612,16 @@
       if (!selected.has(candidate)) return candidate;
     }
   }
+  // 同一個檔案（檔名 + 大小 + 修改時間都相同）再拖一次不重複加入；同名但內容不同的才加編號
+  const sameFile = (a, b) => a.name === b.name && a.size === b.size && a.lastModified === b.lastModified;
   function addFiles(files) {
+    let dupes = 0;
     for (const file of files) {
-      if (accept(file)) selected.set(uniqueName(file.name), file);
-      else skipped++;
+      if (!accept(file)) skipped++;
+      else if ([...selected.values()].some((f) => sameFile(f, file))) dupes++;
+      else selected.set(uniqueName(file.name), file);
     }
+    if (dupes) logLine(`略過 ${dupes} 個已在清單中的檔案（同檔名、大小與修改時間）`);
     renderSelection();
   }
   const sortedNames = () => [...selected.keys()].sort((a, b) => a.localeCompare(b));
@@ -966,6 +971,7 @@
           setStatusTopology(`解析失敗：${m.text}`);
           logLine(`拓樸解析失敗：${m.text}`, "err");
         } else {
+          setProgress(0, 1);
           setStatus(`分析失敗：${m.text}`);
           logLine(`分析失敗：${m.text}`, "err");
         }

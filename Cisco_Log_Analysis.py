@@ -53,6 +53,8 @@
 #     重開機也會收），再與介面健康、光模組、CDP / LLDP 對端同時間的 Log、拓樸、CPU / 電源、設定變更交叉比對；
 #     一列 = 一台設備 × 一種事件 × 一個對象，放在介面健康檢查報表「Log 事件」「Log 事件統計」「Log 事件規則」分頁
 #   - 第一版支援 Cisco IOS / IOS-XE（含 C9800）與 NX-OS；維護報表不變
+#   - 程式檢視修正：沒有序號的重複 Log 不再被合併（次數偏低）、同序號出現在多個檔案時提醒、
+#     CLI 錯誤訊息（不丟 Traceback）、GUI 背景執行緒不讀 Tk 變數
 # V27 重點：
 #   - 拓樸解析：依 CDP / LLDP 鄰居（IOS / IOS-XE / NX-OS / C9800 / AireOS / C1300 / AOS-CX）畫出網路拓樸圖
 #     （單一 HTML、不連外），點設備顯示型號 / 序號 / 版本 / 管理 IP，點連線顯示兩端 port；
@@ -82,6 +84,7 @@ import ipaddress
 import json
 import math
 import os
+import pathlib
 import queue
 import re
 import sys
@@ -1961,6 +1964,8 @@ def analyze_folder(folder: str, log: Callable[[str], None] = print,
     """分析資料夾內所有 .log / .txt，回傳（設備列, AP 列, 各檔結果）。"""
     files = list_log_files(folder)
     total, results = len(files), []
+    if not files:
+        log(f"[WARN] 資料夾內沒有 Log 檔案（{' / '.join(LOG_EXTS)}）：{folder}")
     for i, path in enumerate(files, 1):
         r = analyze_file(path)
         results.append(r)
@@ -1977,7 +1982,29 @@ def analyze_folder(folder: str, log: Callable[[str], None] = print,
 
     devices = finalize_device_rows([row for r in results for row in r.rows])
     aps = finalize_ap_rows([ap for r in results for ap in r.aps])
+    for line in duplicate_device_warnings(devices):
+        log(line)
     return devices, aps, results
+
+
+def duplicate_device_warnings(devices: List[Dict]) -> List[str]:
+    """
+    同一個序號出現在不同檔案（不是 HA 兩份）：多半是同一台設備收了兩次、或複製了一份，報表會列兩次。
+    只提醒、不自動刪除（哪一份才是這次要交的 Log，由使用者決定）。
+    """
+    where: Dict[str, List[str]] = {}
+    for d in devices:
+        sn = str(d.get("Serial Number", "")).strip()
+        if sn and sn not in ("Unknown", "N/A", "-"):
+            where.setdefault(sn, []).append(str(d.get("Source File", "")))
+    by_files: Dict[Tuple[str, ...], List[str]] = {}            # Stack 各成員序號都重複：同一組檔案合併成一行
+    for sn, src in where.items():
+        files = tuple(sorted(set(src)))
+        if len(files) > 1:
+            by_files.setdefault(files, []).append(sn)
+    return [f"  [WARN] 序號 {'、'.join(sns)} 出現在 {len(files)} 個檔案（{'、'.join(files)}）："
+            "可能是同一台設備收了兩次，報表會列兩次；請移除其中一份後重新分析"
+            for files, sns in by_files.items()]
 
 
 # ==============================================================================
@@ -6086,7 +6113,11 @@ def _log_stamp(prefix: str) -> Tuple[tuple, str]:
 
 
 def parse_log_lines(text: str) -> List[LogLine]:
-    """Log 文字 → LogLine（舊 → 新）；同一行出現兩次只算一次（例：show logging 與 show tech 都有）。"""
+    """
+    一段 Log 文字 → LogLine（舊 → 新）。
+    同一段裡只略過「連序號都相同」的重複行；沒有序號的相同內容是真的發生多次
+    （例：時間戳記只到 uptime「1w2d:」、或同一秒內重複），全部保留，避免低估次數。
+    """
     out, seen = [], set()
     for raw in text.splitlines():
         if "%" not in raw:
@@ -6094,12 +6125,33 @@ def parse_log_lines(text: str) -> List[LogLine]:
         m = LOG_MSG_RE.search(raw)
         if not m:
             continue
-        line = LOG_SEQ_RE.sub("", (NXOS_VDC_TAG_RE.sub("", raw) if "%$" in raw else raw).strip())
-        if line in seen:
-            continue
-        seen.add(line)
+        clean = (NXOS_VDC_TAG_RE.sub("", raw) if "%$" in raw else raw).strip()
+        line = LOG_SEQ_RE.sub("", clean)
+        if line != clean:                              # 有序號：序號 + 內容都相同才是同一筆
+            if clean in seen:
+                continue
+            seen.add(clean)
         stamp, sync = _log_stamp(raw[:m.start()])
         out.append(LogLine(stamp, sync, m.group(1), int(m.group(2)), m.group(3), m.group(4).strip(), line))
+    return out
+
+
+def merge_log_lines(groups: List[List[LogLine]]) -> List[LogLine]:
+    """
+    多份 Log（同一台設備的 show logging / show logging logfile、或 HA 兩份檔案）合併：
+    內容相同的行取「各份中最多的次數」，不是全部相加，也不是只留一筆
+    （兩份都有的同一事件只算一次；同一份裡真的重複發生的仍保留）。
+    """
+    out: List[LogLine] = []
+    best: Dict[str, int] = {}
+    for lines in groups:
+        here: Dict[str, int] = {}
+        for ln in lines:
+            here[ln.text] = here.get(ln.text, 0) + 1
+            if here[ln.text] > best.get(ln.text, 0):
+                out.append(ln)
+        for k, v in here.items():
+            best[k] = max(best.get(k, 0), v)
     return out
 
 
@@ -6279,7 +6331,7 @@ def collect_log_info(parser: "BaseParser", dev_type: str) -> LogInfo:
         return LogInfo(False)
     texts = [t for t in (parser.cmd(c) for c in LOG_CMDS) if t]
     text = "\n".join(texts) or parser.content
-    lines = parse_log_lines(text)
+    lines = merge_log_lines([parse_log_lines(t) for t in texts]) if texts else parse_log_lines(text)
     clock_year = rsearch(r"\b((?:19|20)\d{2})\b", parser.cmd("show clock") or "", default="")
     years = [ln.stamp[0] for ln in lines if ln.stamp and ln.stamp[0]]
     now = datetime.now()
@@ -6357,8 +6409,7 @@ class _LogCtx:
         self.sources.append(r.source)
         if self.info is None or (r.logs.total > self.info.total):
             self.info = r.logs
-        seen = {ln.text for ln in self.events}
-        self.events.extend(ln for ln in r.logs.events if ln.text not in seen)
+        self.events = merge_log_lines([self.events, r.logs.events])     # HA 兩份 Log：同一事件只算一次
         if not self.mrows:
             self.mrows = [x for x in (r.rows or []) if x.get("_device_type")]
         for n in r.neighbors:
@@ -6771,7 +6822,8 @@ def build_log_events(results: List["FileResult"], devices: List["HealthDevice"])
             continue
         host = r.health.host if r.health else r.topo.host
         ip = (r.health.ip if r.health else "") or (r.topo.oob_ip if r.topo else "")
-        c = ctxs.setdefault(host, _LogCtx(host, ip, r.dev_type))
+        key = host if host != "Unknown" else f"{host}\0{r.source}"     # 抓不到 Hostname 的不同設備不合併
+        c = ctxs.setdefault(key, _LogCtx(host, ip, r.dev_type))
         c.add(r)
     for d in devices:
         if d.host in ctxs:
@@ -7067,6 +7119,7 @@ class CiscoParserApp:
         self.topology: Optional[Dict] = None
         self.with_health = tk.BooleanVar(value=True)       # 分析 Log 時同時產出介面健康檢查報表（V27）
         self._parsed: Optional[Tuple] = None              # (資料夾簽章, results, devices, aps)：同一批檔案只解析一次
+        self._job_folder, self._job_with_health = "", False   # start_process 在主執行緒記下（背景執行緒不讀 Tk 變數）
         self.compare_result: Optional[CompareResult] = None
         self.devices: List[Dict] = []
         self.aps: List[Dict] = []
@@ -7386,12 +7439,14 @@ class CiscoParserApp:
             return
         self._set_run_btn_state(False)
         self.progress.configure(value=0)
+        # Tk 變數只在主執行緒讀取：背景執行緒用這裡記下的值（tkinter 不保證跨執行緒安全）
+        self._job_folder, self._job_with_health = self.selected_path.get(), bool(self.with_health.get())
         target = {"health": self._health_worker, "topology": self._topology_worker}.get(self.mode, self._analyze_worker)
         threading.Thread(target=target, daemon=True).start()
 
     def _parse(self) -> List[FileResult]:
         """背景執行緒：解析資料夾；同一個資料夾、檔案沒變（檔名 / 大小 / 修改時間）時沿用上次結果。"""
-        folder = self.selected_path.get()
+        folder = self._job_folder
         sig = folder_signature(folder)
         if self._parsed and self._parsed[0] == sig:
             self.log(f"沿用上次解析結果（{len(sig[1])} 個檔案沒有變動，不重新解析）")
@@ -7411,7 +7466,7 @@ class CiscoParserApp:
             results = self._parse()
             self.log(f"解析完成：{len(self.devices)} 台設備、{len(self.aps)} 台 AP，"
                      f"耗時 {time.perf_counter() - t0:.2f} 秒")
-            if self.with_health.get():
+            if self._job_with_health:
                 self.health = build_health(results)
                 for line in health_log_lines(self.health):
                     self.log(line)
@@ -7516,7 +7571,7 @@ class CiscoParserApp:
             write_topology_html(path, self.topology)
             self.log(f"已儲存：{path}")
             import webbrowser                                # 只在 GUI 用到
-            webbrowser.open(f"file:///{os.path.abspath(path).replace(os.sep, '/').lstrip('/')}")
+            webbrowser.open(pathlib.Path(os.path.abspath(path)).as_uri())   # 中文 / 空白路徑也正確編碼
             self._ui_queue.put(("saved", None))
         except Exception as e:
             self._ui_queue.put(("saved", e))
@@ -7622,7 +7677,24 @@ def main(argv: Optional[List[str]] = None):
     ap.add_argument("--all", action="store_true",
                     help="解析一次，同時輸出維護報表、介面健康檢查報表與拓樸圖（-o 指定維護報表路徑，其餘放同一資料夾）")
     args = ap.parse_args(argv)
+    if args.folder is None and not args.compare:
+        if args.compare_with or args.health or args.topology or args.all or args.output:
+            ap.error("--compare-with / --health / --topology / --all / -o 需要搭配 Log 資料夾")
+        if tk is None:
+            sys.exit(f"此環境沒有 tkinter，請改用 CLI：python {os.path.basename(__file__)} <Log資料夾>")
+        root = tk.Tk()
+        CiscoParserApp(root)
+        root.mainloop()
+        return
+    if args.folder is not None and not os.path.isdir(args.folder):
+        ap.error(f"找不到 Log 資料夾：{args.folder}")
+    try:
+        _run_cli(ap, args)
+    except OSError as e:                                # 輸出資料夾不存在、檔案被 Excel 開著（PermissionError）…
+        sys.exit(f"[ERR] 無法讀寫檔案：{e}")
 
+
+def _run_cli(ap: argparse.ArgumentParser, args: argparse.Namespace):
     if args.compare:
         if args.folder or args.compare_with:
             ap.error("--compare 不能與 Log 資料夾或 --compare-with 同時使用")
@@ -7681,13 +7753,6 @@ def main(argv: Optional[List[str]] = None):
         print(f"完成：{len(devices)} 台設備、{len(aps)} 台 AP → {out}（{time.perf_counter() - t0:.2f} 秒）")
         if args.compare_with:
             run_compare_cli(args.compare_with, out)
-        return
-
-    if tk is None:
-        sys.exit(f"此環境沒有 tkinter，請改用 CLI：python {os.path.basename(__file__)} <Log資料夾>")
-    root = tk.Tk()
-    CiscoParserApp(root)
-    root.mainloop()
 
 
 if __name__ == "__main__":

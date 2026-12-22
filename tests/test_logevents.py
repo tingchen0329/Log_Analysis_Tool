@@ -41,6 +41,20 @@ class TestParsing(unittest.TestCase):
         self.assertNotIn("VDC", c.text)
         self.assertEqual(d.stamp, ())
 
+    def test_repeats_without_sequence_are_kept(self):
+        # 只有 uptime 時間戳記（或同一秒）的相同訊息是真的發生多次，不可合併（V28 修正：之前會被當成重複行）
+        flap = "%LINK-3-UPDOWN: Interface Gi1/0/4, changed state to down\n"
+        self.assertEqual(len(cla.parse_log_lines("000001: 1w2d: " + flap + "000002: 1w2d: " + flap)), 2)
+        self.assertEqual(len(cla.parse_log_lines("1w2d: " + flap + "1w2d: " + flap + flap)), 3)
+        self.assertEqual(len(cla.parse_log_lines("000009: 1w2d: " + flap + "000009: 1w2d: " + flap)), 1)
+
+    def test_merge_takes_max_count(self):
+        a = cla.parse_log_lines("1d: %SYS-5-CONFIG_I: x\n1d: %SYS-5-CONFIG_I: x\n2d: %SYS-5-CONFIG_I: y\n")
+        b = cla.parse_log_lines("1d: %SYS-5-CONFIG_I: x\n3d: %SYS-5-CONFIG_I: z\n")
+        merged = cla.merge_log_lines([a, b])
+        self.assertEqual([ln.text.split(": ", 1)[1] for ln in merged], ["%SYS-5-CONFIG_I: x"] * 2 +
+                         ["%SYS-5-CONFIG_I: y", "%SYS-5-CONFIG_I: z"])
+
     def test_year_rollover(self):
         lines = cla.parse_log_lines("Dec 31 23:59:00: %SYS-5-CONFIG_I: x\nJan  1 00:01:00: %SYS-5-CONFIG_I: y\n")
         cla._assign_years(lines, 2027)
@@ -267,6 +281,37 @@ class TestOtherPlatforms(unittest.TestCase):
         for host in ("FGT-DC", "6300-VSF", "C1300-ACCESS", "WLC5520"):
             self.assertIn("此平台第一版先不解析 Log 事件", notes[host])
         self.assertTrue(all(r.host in ("CORE-STK", "N9K-LEAF") for r in log.rows))
+
+    def test_same_device_twice_counts_once(self):
+        # 同一台設備的 Log 出現兩份（HA、或複製了一份）：事件次數不可加倍；另外提醒報表會列兩次
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(LOGEVENTS, "192.0.2.72@LOG-ACC.log")
+            for name in ("192.0.2.72@LOG-ACC.log", "192.0.2.72@LOG-ACC (2).log"):
+                with open(src, "rb") as f, open(os.path.join(d, name), "wb") as g:
+                    g.write(f.read())
+            msgs = []
+            _, _, results = cla.analyze_folder(d, log=msgs.append)
+            twice = {(r.cat, r.obj): r.count for r in cla.build_health(results).log.rows}
+            _, _, results = cla.analyze_folder(LOGEVENTS, log=lambda _m: None)
+            once = {(r.cat, r.obj): r.count for r in cla.build_health(results).log.rows if r.host == "LOG-ACC"}
+        self.assertEqual(twice, once)
+        warn = [m for m in msgs if "[WARN]" in m]
+        self.assertEqual(len(warn), 1, msgs)
+        self.assertIn("2 個檔案", warn[0])
+
+    def test_unknown_hosts_are_not_merged(self):
+        a = cla.FileResult("a.log", "Switch")
+        b = cla.FileResult("b.log", "Switch")
+        for r, port in ((a, "Gi1/0/1"), (b, "Gi1/0/2")):
+            r.topo = cla.TopoInfo("Unknown", "Switch", [], [], "", "", "Single", r.source)
+            r.logs = cla.LogInfo(True, total=1)
+            ln = cla.parse_log_lines(f"%PM-4-ERR_DISABLE: bpduguard error detected on {port}, "
+                                     f"putting {port} in err-disable state\n")[0]
+            ln.cat, ln.obj, ln.data = cla.classify_log(ln)
+            r.logs.events.append(ln)
+        log = cla.build_log_events([a, b], [])
+        self.assertEqual(len(log.devices), 2)
+        self.assertEqual(sorted(r.source for r in log.rows), ["a.log", "b.log"])
 
     def test_row_cap(self):
         row = lambda i: cla.LogEventRow(cla.LV_NOTE, "H", "", cla.LC_FLAP, f"Gi1/0/{i}", 1, "", "", [], "", "", "", "")
