@@ -57,6 +57,7 @@ class Net:
         self.lags = defaultdict(dict)           # host → {Po 編號: dict(ports, proto, flags, vpc, peer)}
         self.extra = defaultdict(str)           # host → 額外的 CDP / LLDP 鄰居（AP、電話、終端）
         self.vpc = {}                           # host → dict(domain, role, peer_ip, my_ip)
+        self.cfg = defaultdict(str)             # host → 額外的 running-config
         self.other = {}                         # 未收 Log 的設備：host → (platform, caps, ip)
 
     def add(self, host, kind, model, ip, units=1, ha=""):
@@ -141,7 +142,14 @@ class Net:
             for p in g["ports"]:
                 txt += f"interface {long_name(p)}\n switchport mode trunk\n channel-group {po} mode " \
                        f"{'active' if g['proto'] == 'LACP' else 'on'}\n"
-        return txt
+        return txt + self.cfg[host]
+
+    def keepalive(self, a, pa, b, pb, ips):
+        """兩台 vPC 之間專用的 keepalive 線（獨立 VRF、不在 peer-link 裡）。"""
+        self.link(a, pa, b, pb)
+        for me, port, mine, other in ((a, pa, ips[0], ips[1]), (b, pb, ips[1], ips[0])):
+            self.vpc[me].update(peer_ip=other, my_ip=mine)
+            self.cfg[me] += f"interface {long_name(port)}\n no switchport\n vrf member KEEPALIVE\n ip address {mine}/30\n"
 
     def _nxos(self, host):
         d = self.dev[host]
@@ -327,6 +335,8 @@ def large(fw_ha="DEMO-FW-B"):
             n.link(a, f"Eth1/{q}", b, f"Eth1/{q}")
         for h in (a, b):
             n.lag(h, 4096, ["Eth1/53", "Eth1/54"], peer=True)
+    n.keepalive(office[0], "Eth1/48", office[1], "Eth1/48", ("203.0.113.241", "203.0.113.242"))
+    n.link(plant[0], "Eth1/48", plant[1], "Eth1/48")                  # 不在 peer-link、Log 也看不出用途
     n.vpc[lab] = dict(domain=30, role="primary", peer_ip="203.0.113.99", my_ip=n.dev[lab]["ip"])   # 對端沒有 Log、也看不到
     for k, name in enumerate(("DEMO-NAS-SW", "DEMO-SRV-SW")):     # 掛在 Leaf 下的延伸 Nexus（雙層 vPC）
         a, b = f"{name}-{1 + 2 * k}", f"{name}-{2 + 2 * k}"
@@ -370,6 +380,18 @@ def large(fw_ha="DEMO-FW-B"):
             for q in range(1, 1 if poe else 14):
                 ld += lldp_mac(f"Gi1/0/{10 + q}", f"{['aabb', 'aabc', 'aabd', 'aabe', 'aabf'][q % 5]}.cc{seq:02x}.{q:04x}")
             n.extra[host] = cd + ("@@LLDP@@" + ld if ld else "")
+    # 一般 Port-channel：兩條線都接同一台 Leaf；再串接一台
+    n.add("LAB-9F-SW90", "ios", "C9200L-48T-4X", next(ip))
+    n.add("LAB-9F-SW91", "ios", "C9200L-24T-4X", next(ip))
+    up = [nxt(lab), nxt(lab)]
+    for q, mine in zip(up, ("Te1/1/1", "Te1/1/2")):
+        n.link(lab, q, "LAB-9F-SW90", mine)
+    n.lag(lab, 90, up)
+    n.lag("LAB-9F-SW90", 48, ["Te1/1/1", "Te1/1/2"])
+    for q in ("Gi1/0/47", "Gi1/0/48"):
+        n.link("LAB-9F-SW90", q, "LAB-9F-SW91", q)
+    for h in ("LAB-9F-SW90", "LAB-9F-SW91"):
+        n.lag(h, 10, ["Gi1/0/47", "Gi1/0/48"])
     # 防火牆 HA：A 接 1A、B 接 1B；各自再接一台 WAN 交換器。B 沒有 Log
     n.add("DEMO-FW-A", "fgt", "FortiGate-200F", "203.0.113.221", ha=fw_ha)
     n.other["DEMO-FW-B"] = ("FortiGate-200F", "Router", "203.0.113.221")

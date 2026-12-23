@@ -415,6 +415,34 @@ class TestVpcNotices(unittest.TestCase):
         self.assertIn("DEMO-LAB-LEAF-3A：找不到 vPC 對端", titles)
         self.assertIn("vPC Domain 20 用在 2 組設備", titles)
         self.assertEqual((topo["stats"]["pairs"], topo["stats"]["ha"]), (4, 1))
+        # vPC 兩台之間：設定的 keepalive source IP 在 Eth1/48 → 確認；另一組看不出用途 → 說明可加收的指令
+        labels = {n["id"]: n["label"] for n in topo["nodes"]}
+        ka = {labels[l["a"]]: p for l in topo["links"] for p in l["ports"] if p["a"] == p["b"] == "Eth1/48"}
+        self.assertEqual({k: p["ka"] for k, p in ka.items()}, {"DEMO-OFFICE-LEAF-1A": True, "DEMO-PLANT-LEAF-2A": False})
+        self.assertIn("vPC peer-keepalive", ka["DEMO-OFFICE-LEAF-1A"]["info"][-1])
+        self.assertIn("show vpc peer-keepalive", ka["DEMO-PLANT-LEAF-2A"]["info"][-1])
+        self.assertEqual(sum(1 for l in topo["links"] for p in l["ports"] if p["ka"]), 1)
+
+    def test_keepalive_port_sources(self):
+        """keepalive 走哪個 port：show vpc peer-keepalive 優先；沒收時看 source IP 設在哪個介面（可以是 Port-channel）。"""
+        cfg = ("vpc domain 5\n  peer-keepalive destination 203.0.113.2 source 203.0.113.1 vrf KA\n"
+               "interface port-channel20\n  no switchport\n  vrf member KA\n  ip address 203.0.113.1/30\n"
+               "interface Ethernet1/1\n  ip address 203.0.113.10/30\n")
+        d = cla.DeviceLags()
+        cla.parse_lag_config(cfg, d, "NX-OS")
+        self.assertEqual((d.ka_dst, d.ka_port), ("203.0.113.2", "po20"))
+        d = cla.DeviceLags(ka_port="mgmt0")
+        cla.parse_lag_config(cfg, d, "NX-OS")
+        self.assertEqual(d.ka_port, "mgmt0")
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(HERE, "fixtures", "topology_vpc", "192.0.2.211@VPC-LEAF-1.log"), encoding="utf-8") as f:
+                text = f.read()
+            out = ("VPC-LEAF-1# show vpc peer-keepalive\n\nvPC keep-alive status             : peer is alive\n--Send status                   : Success\n"
+                   "--Sent on interface             : Eth1/48\n--Receive status                : Success\n\n")
+            with open(os.path.join(tmp, "a.log"), "w", encoding="utf-8") as f:
+                f.write(text.replace("VPC-LEAF-1# show vpc\n", out + "VPC-LEAF-1# show vpc\n"))
+            _, _, res = cla.analyze_folder(tmp, log=lambda _m: None)
+        self.assertEqual(res[0].topo.lags.ka_port, "eth1/48")
 
 
 class TestIdentity(unittest.TestCase):

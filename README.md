@@ -4,7 +4,7 @@
 
 ![Python](https://img.shields.io/badge/Python-3.8%2B-blue?logo=python)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Web-lightgrey)
-![Version](https://img.shields.io/badge/Version-V30-green)
+![Version](https://img.shields.io/badge/Version-V31-green)
 
 ---
 
@@ -110,7 +110,7 @@ python Cisco_Log_Analysis.py <Log資料夾> --all -o 報表.xlsx
 
 👉 **https://tingchen0329.github.io/Log_Analysis_Tool/**
 
-1. 開啟網頁，等右上角顯示「就緒（V30）」。
+1. 開啟網頁，等右上角顯示「就緒（V31）」。
 2. 把 Log 資料夾或檔案拖曳到網頁（或按「選擇資料夾」「選擇檔案」，會一併讀取子資料夾）。
    展開「檔案清單」可取消不要分析的檔案（預設全選；「Select All」全選 ↔ 全不選；按住 Shift 可連續勾選）。
 3. 按「開始分析」→「下載 Excel 報表」（預設同時產出介面健康檢查報表，兩份都可下載）。
@@ -341,8 +341,8 @@ V28 起，介面健康檢查報表多三個分頁：**Log 事件**、**Log 事�
 | 版面 | 畫法 | 適合 |
 |---|---|---|
 | 1 三層式架構（預設） | 邊界 / 核心 / 匯聚 / 存取各一條橫帶；邊界再分防火牆、無線控制器、WAN、其他據點；存取交換器依上行方式分組，掛在所屬匯聚的下方 | 平常看架構、放進維護報告 |
-| 2 邏輯簡圖 | vPC / HA 兩台合成一台、同一組存取交換器合成一張卡，線上標總條數 | 給主管、簡報 |
-| 3 區塊圖 | 一組匯聚與它的存取交換器放同一個框，只畫到核心的線；防火牆、WAN、其他據點由左到右排 | 依棟別 / 樓層看、列印 |
+| 2 邏輯簡圖 | 防火牆、核心、匯聚每台都畫（標 vPC Domain、peer-link、HA）；同一組存取交換器合成一張卡，環旁標 vPC 組數與總條數 | 給主管、簡報 |
+| 3 區塊圖 | 一組匯聚與它的存取交換器放同一個框，匯聚到每一組存取都畫出 vPC / Port-channel；防火牆、WAN、其他據點由左到右排 | 依棟別 / 樓層看、列印 |
 | 4 左右樹狀 | 一台一列：名稱、型號、vPC / Po、兩端 port | 對線、查 port |
 | 5 放射狀 | 核心在中間、存取在外圈 | 看整體規模 |
 
@@ -353,9 +353,11 @@ V28 起，介面健康檢查報表多三個分頁：**Log 事件**、**Log 事�
 | 線 | 意思 |
 |---|---|
 | 灰色細線 | 單線（沒有 Port-channel） |
-| 藍色粗線 + 橢圓 | Port-channel，線上標兩端 Po 編號、協定、成員數（例：`Po20 ⇄ Po1 LACP ×2`） |
-| 紫色兩條線 + 橢圓 | vPC / VSX：同一組 Port-channel 接到兩台；存取交換器的卡片標 `vPC 編號 · Po ×條數` |
-| 紫色虛線框 + 粗線 | vPC 的兩台設備（標 Domain 與 peer-link） |
+| 藍色粗線 + 環 | Port-channel：環 = 綁成一組，線上標兩端 Po 編號、協定、成員數（例：`Po20 ⇄ Po1 LACP ×2`） |
+| 紫色兩條線 + 環 | vPC / VSX：兩台匯聚各一條線，進交換器前併攏、用環框成同一組 Port-channel（[Cisco 說明](https://www.cisco.com/c/en/us/support/docs/switches/nexus-9000-series-switches/218333-understand-and-configure-nexus-9000-vpc.html)）。整組畫一次並標 `vPC ×台數`；每台的卡片標 `vPC 編號 · Po ×條數` |
+| 紫色虛線框 + 粗線 + 環 | vPC 的兩台設備（標 Domain）與中間的 peer-link（本身也是 Port-channel） |
+| 紫色細虛線 | 兩台之間沒有綁進 peer-link 的線；確認是 peer-keepalive 時標 `keepalive` |
+| 黃色線 + 環 | 點選設備後的實際連線：同一組 Port-channel 用環框起來，標 vPC / Po 編號與兩端 port；接很多台的設備（Leaf / Spine）直接把圖上的線變黃 |
 | 橘色虛線框 | 防火牆 HA 的兩台（標 Active-Passive / Active-Active 與 Primary / Secondary）；灰色虛線框「可能是 HA（待確認）」是推測的 |
 | 橘紅色 | 需注意（見下方判斷規則） |
 
@@ -474,6 +476,7 @@ show lldp neighbors detail
 ! 拓樸圖的 Port-channel / vPC（V29）
 show port-channel summary
 show vpc
+show vpc peer-keepalive
 ```
 
 ### Cisco Catalyst 1300
