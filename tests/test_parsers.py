@@ -240,8 +240,8 @@ class TestIOSStack(unittest.TestCase):
     def test_syslog_dedup_and_filter(self):
         log = self.devices[0]["System Log"].splitlines()
         self.assertEqual(len(log), 2)                                      # LINK-3-UPDOWN 排除、SYS-5 等級過濾
-        self.assertIn("PS_FAIL", log[0])
-        self.assertTrue(log[1].startswith("000104: Oct 22 09:30:00.456"))  # 重複訊息保留最後一次
+        self.assertTrue(log[0].startswith("000104: Oct 22 09:30:00.456"))  # 最新在最上面；重複訊息保留最後一次
+        self.assertIn("PS_FAIL", log[1])
 
 
 class TestNexus(unittest.TestCase):
@@ -279,7 +279,8 @@ class TestNexus(unittest.TestCase):
         log = self.r["System Log"]
         self.assertNotIn("VDC-1", log)
         self.assertNotIn("DAEMON-3-SYSTEM_MSG", log)                       # 雜訊排除
-        self.assertTrue(log.startswith("2026 Oct 21 10:00:01 N9K-LEAF %PLATFORM-2-PS_FAIL"))
+        self.assertTrue(log.startswith("2026 Oct 21 10:00:02 N9K-LEAF %PLATFORM-2-PS_RED_MODE_CHG"))
+        self.assertTrue(log.splitlines()[-1].startswith("2026 Oct 21 10:00:01 N9K-LEAF %PLATFORM-2-PS_FAIL"))
 
 
 class TestAireOS(unittest.TestCase):
@@ -328,8 +329,8 @@ class TestAireOS(unittest.TestCase):
     def test_syslog_newest_first(self):
         log = self.r["System Log"].splitlines()
         self.assertEqual(len(log), 2)
-        self.assertIn("DISC_OTAP_ERR", log[0])
-        self.assertIn("Oct 22 10:15:01.100", log[1])                       # 新 → 舊 反轉後保留最後一次
+        self.assertIn("Oct 22 10:15:01.100", log[0])                       # 重複訊息保留最後一次，最新在最上面
+        self.assertIn("DISC_OTAP_ERR", log[1])
 
 
 class TestC1300(unittest.TestCase):
@@ -355,8 +356,89 @@ class TestC1300(unittest.TestCase):
     def test_syslog(self):
         log = self.devices[0]["System Log"].splitlines()
         self.assertEqual(len(log), 2)                                      # STP-W-PORTSTATUS 排除、I 等級不收
-        self.assertIn("POE-E-OVERLOAD", log[0])
-        self.assertTrue(log[1].startswith("22-Oct-2026 09:30:00 %AAA-W-REJECT"))
+        self.assertTrue(log[0].startswith("22-Oct-2026 09:30:00 %AAA-W-REJECT"))
+        self.assertIn("POE-E-OVERLOAD", log[1])
+
+
+class TestSyslogOrder(unittest.TestCase):
+    """System Log 欄位一律由新到舊（V32）。"""
+
+    @staticmethod
+    def nxos(*sections):
+        """sections：(指令, [Log 行])，一份檔案收了好幾個 show logging。"""
+        text = "".join(f"N9K-DEMO# {cmd}\n" + "\n".join(lines) + "\n" for cmd, lines in sections) + "N9K-DEMO# exit\n"
+        return cla.NexusParser(text, source="n9k.log").run_all().syslog.splitlines()
+
+    @staticmethod
+    def ios(*sections, clock=""):
+        text = "".join(f"SW-DEMO#{cmd}\n" + "\n".join(lines) + "\n" for cmd, lines in sections)
+        text += (f"SW-DEMO#show clock\n{clock}\n" if clock else "") + "SW-DEMO#exit\n"
+        return cla.BaseParser(text, source="sw.log").run_all().syslog.splitlines()
+
+    def test_nxos_logging_plus_nvram(self):
+        """show logging（2026）後面接 show logging nvram（2024 ~ 2025）：合併後由新到舊，同一時間後發生的在上面。"""
+        log = self.nxos(
+            ("show logging", ["2026 Jul  4 10:34:18 N9K-DEMO %LICMGR-3-LOG_SMART_LIC_COMM_FAILED: Communications failure",
+                              "2026 Aug  5 18:49:14 N9K-DEMO %AUTHPRIV-3-SYSTEM_MSG: Authentication failed - dcos_sshd[1]"]),
+            ("show logging nvram", ["2024 Mar 16 09:36:36 N9K-DEMO %$ VDC-1 %$ %PLATFORM-2-PS_OK: Power supply 1 ok",
+                                    "2024 Mar 16 09:36:36 N9K-DEMO %$ VDC-1 %$ %PLATFORM-2-PS_FANOK: Fan in Power supply 1 ok",
+                                    "2025 May 12 10:51:48 N9K-DEMO %$ VDC-1 %$ %DAEMON-2-SYSTEM_MSG: fatal: Broken pipe - dcos_sshd[2]",
+                                    "2026 Jul 20 08:00:00 N9K-DEMO %$ VDC-1 %$ %PLATFORM-2-PS_FAIL: Power supply 2 failed"]))
+        self.assertEqual([x[:20] for x in log], ["2026 Aug  5 18:49:14", "2026 Jul 20 08:00:00", "2026 Jul  4 10:34:18",
+                                                 "2025 May 12 10:51:48", "2024 Mar 16 09:36:36", "2024 Mar 16 09:36:36"])
+        self.assertIn("PS_FANOK", log[4])
+        self.assertIn("PS_OK", log[5])
+
+    def test_limit_keeps_the_newest(self):
+        """超過 200 筆時丟掉的是時間最舊的（nvram），不是檔案裡排在前面的。"""
+        new = [f"2026 Aug  5 18:{i // 60:02d}:{i % 60:02d} N9K-DEMO %PLATFORM-2-NEW: event {i}" for i in range(150)]
+        old = [f"2024 Mar 16 09:{i // 60:02d}:{i % 60:02d} N9K-DEMO %PLATFORM-2-OLD: event {i}" for i in range(150)]
+        log = self.nxos(("show logging", new), ("show logging nvram", old))
+        self.assertEqual((len(log), sum("NEW" in x for x in log), sum("OLD" in x for x in log)), (200, 150, 50))
+        self.assertTrue(log[0].endswith("event 149") and "NEW" in log[0])
+
+    def test_duplicate_across_sections(self):
+        """同一筆在兩個指令都出現只留一筆；同訊息不同時間留最後一次。"""
+        a = "2026 Aug  5 18:49:14 N9K-DEMO %PLATFORM-2-PS_FAIL: Power supply 2 failed"
+        log = self.nxos(("show logging", [a]), ("show logging nvram", [a.replace("2026", "2025"), a]))
+        self.assertEqual(log, [a])
+
+    def test_ios_without_year(self):
+        """IOS 沒有年份：跨年（12 月 → 1 月）與隔了 10 個月（去年 10 月 → 今年 8 月）都判斷得出來。"""
+        lines = ["*Oct 10 08:00:00.000: %SYS-3-A: a", "*Dec 30 08:00:00.000: %SYS-3-B: b", "*Jan  2 08:00:00.000: %SYS-3-C: c",
+                 "*Mar  5 08:00:00.000: %SYS-3-D: d"]
+        self.assertEqual([x[-1] for x in self.ios(("show logging", lines), clock="09:00:00.000 TW Fri Mar 6 2026")], list("dcba"))
+        lines = ["Oct 10 08:00:00.000: %SYS-3-A: a", "Aug  5 08:00:00.000: %SYS-3-B: b"]
+        self.assertEqual([x[-1] for x in self.ios(("show logging", lines))], list("ba"))
+
+    def test_ios_two_sections(self):
+        """同一份檔案收了兩次 show logging：兩段各自推年份再合併，不會把其中一段當成去年。"""
+        log = self.ios(("show logging", ["Dec  1 08:00:00: %SYS-3-A: a", "Dec 20 08:00:00: %SYS-3-B: b"]),
+                       ("show logging", ["Dec 10 08:00:00: %SYS-3-C: c", "Dec 21 08:00:00: %SYS-3-D: d"]))
+        self.assertEqual([x[-1] for x in log], list("dbca"))
+
+    def test_lines_without_date(self):
+        """沒有日期的行跟著前一筆；整段都沒有日期（uptime 時間戳記）就照原本順序反過來。"""
+        log = self.ios(("show logging", ["Dec  1 08:00:00: %SYS-3-A: a", "%SYS-3-B: b", "Dec 20 08:00:00: %SYS-3-C: c"]))
+        self.assertEqual([x[-1] for x in log], list("cba"))
+        log = self.ios(("show logging", ["1w2d: %SYS-3-A: a", "1w3d: %SYS-3-B: b", "2w0d: %SYS-3-C: c"]))
+        self.assertEqual([x[-1] for x in log], list("cba"))
+
+    def test_time_formats(self):
+        for text, want in (("2026 Jul  4 10:34:18 SW ", (2026, (7, 4, 10, 34, 18, 0))),
+                           ("012025: Dec 20 10:36:00.054 GMT: ", (None, (12, 20, 10, 36, 0, 54000))),
+                           ("*Dec 20 2026 10:36:00: ", (2026, (12, 20, 10, 36, 0, 0))),
+                           ("*Dot1x_NW_MsgTask_6: Nov 26 11:23:22.118: ", (None, (11, 26, 11, 23, 22, 118000))),
+                           ("22-Oct-2026 09:30:00", (2026, (10, 22, 9, 30, 0, 0))),
+                           ("2024-05-01 10:00:00", (2024, (5, 1, 10, 0, 0, 0))),
+                           ("1w2d: ", (None, ()))):
+            self.assertEqual(cla.syslog_time(text)[:2], want, text)
+        # AOS-CX 帶時區：日光節約時間切換時以實際時間比較
+        order = cla.order_syslog([[("2026-10-25T01:30:00.000000+01:00", "later"), ("2026-10-25T01:45:00.000000+02:00", "earlier")]])
+        self.assertEqual([m for _t, m in order], ["earlier", "later"])
+        # 2 月 29 日沒有年份：推到最近的閏年，不會出錯
+        order = cla.order_syslog([[("Feb 29 08:00:00", "a"), ("Mar  1 08:00:00", "b")]], cla.datetime(2026, 3, 2))
+        self.assertEqual([m for _t, m in order], ["a", "b"])
 
 
 class TestArubaEnvironment(unittest.TestCase):

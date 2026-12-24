@@ -48,6 +48,9 @@
 #   17. 程式進入點          無參數開 GUI；帶參數為 CLI
 #
 # 版本：見 APP_VERSION；V19 起的完整版本紀錄見 CHANGELOG.md
+# V32 重點（System Log 排序）：
+#   - 維護報表的 System Log 一律由新到舊；同時收 show logging 與 show logging nvram 時依時間合併，不再照檔案順序接起來
+#   - 超過 200 筆或單格字數上限時，丟掉的一定是時間最舊的（以前可能丟掉最近的）
 # V31 重點（vPC / Port-channel 圖樣）：
 #   - 五個版面用同一種畫法：兩台 Leaf 各一條線、進交換器前併攏，用環框起來 = 同一組 Port-channel；圖例和圖上完全一樣
 #   - 邏輯簡圖的 Leaf / 防火牆每台都畫（只有存取交換器合併）；區塊圖補上 Leaf 到存取交換器的線
@@ -107,6 +110,7 @@ import re
 import sys
 import threading
 import time
+from bisect import bisect_right
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
@@ -131,7 +135,7 @@ except ImportError:                                   # pragma: no cover
 # 1. 全域常數
 # ==============================================================================
 
-APP_VERSION = "V31"
+APP_VERSION = "V32"
 MARK = "○"                       # Stack / HA 非首列「與首列共用」標記
 
 # ── Syslog：擷取等級 0~4（保留時間戳記），並排除雜訊 ─────────────────────────
@@ -151,7 +155,19 @@ EXCLUDE_LOG_PREFIXES = (
     "%SW_MATM-4-MACFLAP_NOTIF",
     "%SMART_LIC-3-COMM_FAILED",
 )
-SYSLOG_KEEP = 200                # 每台設備保留最後 N 筆不重複 Syslog
+SYSLOG_KEEP = 200                # 每台設備保留時間最近的 N 筆不重複 Syslog
+LOG_MONTHS = {m: i for i, m in enumerate("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(), 1)}
+# 行首前綴的日期時間（V32：System Log 依時間排序用），依序嘗試：
+SYSLOG_TIME_RES = tuple(re.compile(x) for x in (
+    # NX-OS：2026 Jul  4 10:34:18(.123)
+    r"\b(?P<y>\d{4})\s+(?P<mon>[A-Z][a-z]{2})\s+(?P<d>\d{1,2})\s+(?P<t>\d{1,2}:\d{2}:\d{2})(?:\.(?P<f>\d+))?",
+    # IOS / IOS-XE / AireOS：Dec 20 (2026) 10:36:00.054，預設沒有年份
+    r"\b(?P<mon>[A-Z][a-z]{2})\s+(?P<d>\d{1,2})\s+(?:(?P<y>\d{4})\s+)?(?P<t>\d{1,2}:\d{2}:\d{2})(?:\.(?P<f>\d+))?",
+    # C1300：22-Oct-2026 09:30:00
+    r"\b(?P<d>\d{1,2})-(?P<mon>[A-Z][a-z]{2})-(?P<y>\d{4})\s+(?P<t>\d{1,2}:\d{2}:\d{2})(?:\.(?P<f>\d+))?",
+    # AOS-CX / FortiGate：2026-04-17T06:26:50.526404+08:00、2024-05-01 10:00:00
+    r"\b(?P<y>\d{4})-(?P<mon>\d{2})-(?P<d>\d{2})[T ](?P<t>\d{2}:\d{2}:\d{2})(?:\.(?P<f>\d+))?(?P<z>[+-]\d{2}:?\d{2})?",
+))
 ARUBA_SYSLOG_KEEP = 50
 
 # C1300 Syslog 格式：DD-Mon-YYYY HH:MM:SS :%FAC-(E|W)-MNE: msg（只收 Error / Warning）
@@ -315,17 +331,85 @@ def read_log(path: str) -> str:
         return clean_log(decode_log(f.read()))
 
 
-def merge_syslog(entries: Iterable[Tuple[str, str]], keep: int,
-                 exclude: Tuple[str, ...] = ()) -> str:
+def syslog_time(prefix: str) -> Tuple[Optional[int], Tuple[int, ...], timedelta]:
+    """行首前綴 → (年或 None, (月, 日, 時, 分, 秒, 微秒), 時區差)；沒有日期（例：uptime「1w2d:」）回傳空的月日時分秒。"""
+    for rx in SYSLOG_TIME_RES:
+        m = rx.search(prefix)
+        if not m:
+            continue
+        g = m.groupdict()
+        month = LOG_MONTHS.get(g["mon"], 0) if g["mon"].isalpha() else int(g["mon"])
+        if not month:
+            continue
+        z = (g.get("z") or "").replace(":", "")
+        zone = timedelta(hours=int(z[1:3]), minutes=int(z[3:5])) * (-1 if z[0] == "-" else 1) if z else timedelta()
+        return (int(g["y"]) if g["y"] else None,
+                (month, int(g["d"]), *map(int, g["t"].split(":")), int((g["f"] or "0")[:6].ljust(6, "0"))), zone)
+    return None, (), timedelta()
+
+
+def _date_or_none(year: int, parts: Tuple[int, ...]) -> Optional[datetime]:
+    try:
+        return datetime(year, *parts)
+    except ValueError:                               # 2 月 29 日遇到平年、或時間戳記損毀
+        return None
+
+
+def order_syslog(groups: Iterable[List[Tuple[str, str]]], now: Optional[datetime] = None) -> List[Tuple[str, str]]:
     """
-    合併 Syslog 並保留時間戳記。entries 為 (時間戳記, 訊息)，須依「舊 → 新」順序傳入。
-      1. 排除雜訊前綴（exclude）
-      2. 相同訊息只留一筆，顯示最後一次發生的時間並移到最後
+    多段 Syslog（一個指令輸出一段，段內「舊 → 新」）→ 依時間合併成一份「舊 → 新」。
+      - NX-OS 常同時收 show logging 與 show logging nvram（nvram 是更早的紀錄），照檔案順序接起來時間會跳來跳去
+      - IOS / AireOS 沒有年份：每段由新往舊推，時間變成比後一筆還晚（超過 2 天，避開校時與時區的小幅跳動）就是前一年
+      - 沒有日期的行跟著同一段裡的前一筆走；整段都沒有日期就排在最舊
+    now：沒有年份時的基準（show clock 的時間；沒有就用現在）。
+    """
+    groups = [list(g) for g in groups]
+    stamps = [[syslog_time(ts) for ts, _msg in g] for g in groups]
+    slack = timedelta(days=2)
+    known = [t for row in stamps for y, parts, _z in row if y and parts and (t := _date_or_none(y, parts))]
+    newest = now or (max(known) if known else datetime.now())
+    first_guess = not now and not known                 # 只有「現在」可參考：第一段定出來後，其他段以它為準
+    rows: List[Tuple[datetime, Tuple[str, str]]] = []
+    for g, row in zip(groups, stamps):
+        times: List[Optional[datetime]] = [None] * len(g)
+        later = None
+        for i in range(len(g) - 1, -1, -1):
+            year, parts, zone = row[i]
+            if not parts:
+                continue
+            if year:
+                t = _date_or_none(year, parts)
+            else:
+                limit = (later or newest) + slack
+                t = next((d for y in range(limit.year, limit.year - 9, -1)
+                          if (d := _date_or_none(y, parts)) and d <= limit), None)
+            if t:
+                times[i] = later = t
+                if zone:
+                    times[i] = t - zone
+        dated = [t for t in times if t]
+        if first_guess and dated:
+            newest, first_guess = max(dated), False
+        last = dated[0] if dated else datetime.min
+        for t, entry in zip(times, g):
+            last = t or last
+            rows.append((last, entry))
+    rows.sort(key=lambda r: r[0])                      # 穩定排序：同一時間維持原本先後
+    return [entry for _t, entry in rows]
+
+
+def merge_syslog(groups: Iterable[List[Tuple[str, str]]], keep: int,
+                 exclude: Tuple[str, ...] = (), now: Optional[datetime] = None) -> str:
+    """
+    合併 Syslog 並保留時間戳記，輸出由新到舊（最新的在最上面，V32）。
+    groups：一個指令輸出一段，每段是「舊 → 新」的 [(時間戳記, 訊息)]。
+      1. 依時間排序（order_syslog）、排除雜訊前綴（exclude）
+      2. 相同訊息只留一筆，顯示最後一次發生的時間
          （同一事件持續發生時不會洗版，例：NX-OS Leaf 865 行 → 98 筆）
-      3. 保留最新 keep 筆，且總長度不超過 SYSLOG_MAX_CHARS（超過時捨棄最舊的）
+      3. 保留時間最近的 keep 筆，且總長度不超過 SYSLOG_MAX_CHARS（超過時捨棄最舊的）
     """
     latest: Dict[str, str] = {}
-    for ts, msg in entries:
+    for ts, msg in order_syslog(groups, now):
         msg, ts = msg.strip(), ts.strip()
         if not msg or msg.startswith(exclude):
             continue
@@ -338,7 +422,7 @@ def merge_syslog(entries: Iterable[Tuple[str, str]], keep: int,
         if size > SYSLOG_MAX_CHARS:
             break
         lines.append(line)
-    return "\n".join(reversed(lines))
+    return "\n".join(lines)
 
 
 def truncate_ap_firmware(version: str) -> str:
@@ -573,7 +657,7 @@ class BaseParser:
 
     DEVICE_TYPE = "Unknown"
     TECH_FALLBACK = True          # 找不到提示符指令時，改找 show tech 區段
-    SYSLOG_NEWEST_FIRST = False   # show logging 排列順序：IOS / NX-OS 為舊 → 新；AireOS 為新 → 舊
+    SYSLOG_NEWEST_FIRST = False   # 設備輸出 show logging 的順序：IOS / NX-OS 為舊 → 新；AireOS 為新 → 舊（報表一律新 → 舊）
 
     def __init__(self, content: str, source: str = "", index: Optional[CommandIndex] = None):
         self.content = content
@@ -719,14 +803,30 @@ class BaseParser:
         等級 0~4 Syslog（保留時間戳記）：
           先用「%」開頭的 Regex 快速定位訊息，再用 rfind 往回取同一行的行首前綴；
           前綴含 hh:mm:ss 才當作時間戳記（排除設定檔等非 Log 行的雜訊前綴）。
+        依指令輸出分段（show logging、show logging nvram…），再交給 merge_syslog 依時間合併、由新到舊輸出。
         """
-        text, entries = self.content, []
+        text, starts = self.content, self._section_starts()
+        groups: Dict[int, List[Tuple[str, str]]] = {}
         for m in SYSLOG_REGEX.finditer(text):
             prefix = NXOS_VDC_TAG_RE.sub("", text[text.rfind("\n", 0, m.start()) + 1:m.start()])
-            entries.append((prefix if TIMESTAMP_RE.search(prefix) else "", m.group(0)))
+            groups.setdefault(bisect_right(starts, m.start()), []).append(
+                (prefix if TIMESTAMP_RE.search(prefix) else "", m.group(0)))
         if self.SYSLOG_NEWEST_FIRST:
-            entries.reverse()                         # merge_syslog 需要「舊 → 新」
-        self.syslog = merge_syslog(entries, SYSLOG_KEEP, EXCLUDE_LOG_PREFIXES)
+            for g in groups.values():
+                g.reverse()                           # merge_syslog 需要每段「舊 → 新」
+        self.syslog = merge_syslog(groups.values(), SYSLOG_KEEP, EXCLUDE_LOG_PREFIXES, self._log_clock())
+
+    def _section_starts(self) -> List[int]:
+        """每個指令輸出的起點（提示符與 show tech 區段）。"""
+        return sorted({start for _toks, _pipe, start, _end in self.idx._entries}
+                      | {m.end() for m in TECH_SECTION_RE.finditer(self.content)})
+
+    def _log_clock(self) -> Optional[datetime]:
+        """show clock 的日期時間（例：10:36:00.054 TW Sun Dec 20 2026）：沒有年份的 Syslog 以它推算。"""
+        m = re.search(r"(\d{1,2}):(\d{2}):(\d{2})\S*\s+\S+\s+\w{3}\s+([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{4})", self.cmd("show clock"))
+        if not m or m.group(4) not in LOG_MONTHS:
+            return None
+        return _date_or_none(int(m.group(6)), (LOG_MONTHS[m.group(4)], *map(int, m.group(5, 1, 2, 3))))
 
     def _parse_eth_mac(self):
         """IOS / IOS-XE：show version 的 Base Ethernet MAC Address。"""
@@ -1443,7 +1543,7 @@ class ArubaParser(BaseParser):
             if m:
                 ts = rsearch(r"^(\d{4}-\d{2}-\d{2}T\S+)", line, default="")
                 entries.append((ts, m.group(1)))
-        self.syslog = merge_syslog(entries, ARUBA_SYSLOG_KEEP)
+        self.syslog = merge_syslog([entries], ARUBA_SYSLOG_KEEP)
 
 
 # ==============================================================================
@@ -1676,7 +1776,7 @@ class FortigateParser(BaseParser):
             text = f"[{level}] " + (": ".join(x for x in (desc, msg) if x) or line.strip())
             entries.append((f"{m.group(1)} {m.group(2)}", text))
         entries.sort(key=lambda e: e[0])
-        self.syslog = merge_syslog(entries, SYSLOG_KEEP)
+        self.syslog = merge_syslog([entries], SYSLOG_KEEP)
 
     def _parse_eth_mac(self):
         pass                                     # FortiOS 預設指令無機身 MAC，維持 N/A
@@ -1769,7 +1869,7 @@ class C1300Parser(BaseParser):
     def _parse_syslog(self):
         """C1300 show logging 為「新 → 舊」排列：反轉成舊 → 新再合併，才會保留最後一次發生的時間。"""
         entries = C1300_SYSLOG_REGEX.findall(self.log_sec)[::-1]       # [(時間戳記, 訊息)]
-        self.syslog = merge_syslog(entries, SYSLOG_KEEP, C1300_EXCLUDE_PREFIXES)
+        self.syslog = merge_syslog([entries], SYSLOG_KEEP, C1300_EXCLUDE_PREFIXES)
 
 
 # ==============================================================================
@@ -7681,7 +7781,6 @@ LOG_MSG_RE = re.compile(r"%([A-Z][A-Z0-9_]*)-([0-7])-([A-Z0-9_]+)\s*:\s?(.*)")
 LOG_TS_NX_RE = re.compile(r"\b(\d{4})\s+([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{1,2}):(\d{2}):(\d{2})")
 LOG_TS_IOS_RE = re.compile(r"([*.]?)\b([A-Z][a-z]{2})\s+(\d{1,2})\s+(?:(\d{4})\s+)?(\d{1,2}):(\d{2}):(\d{2})")
 LOG_BUFFER_RE = re.compile(r"Buffer logging:\s+level \w+,\s+(\d+) messages logged", re.I)
-LOG_MONTHS = {m: i for i, m in enumerate("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(), 1)}
 LOG_ENV_RE = re.compile(r"(?:^|[_\s])(?:PS|PWR|POWER|PEM|FAN|TEMP|THERM)", re.I)
 LOG_SEQ_RE = re.compile(r"^\d+:\s*")
 LOG_RE = {k: re.compile(v) for k, v in {                     # classify_log 用（先編譯，大量 Log 時較快）

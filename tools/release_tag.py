@@ -54,7 +54,7 @@ def main(argv=None) -> int:
         where = "目前的 commit" if target == head else f"commit {target[:7]}（不是目前的 {head[:7]}）"
         print(f"[INFO] GitHub 已經有 {tag}（指向{where}），Release 已發布，這次不推送。")
         if target != head:
-            print("       要發布新的修正：把 Cisco_Log_Analysis.py 的 APP_VERSION 改成下一版（例：V32），"
+            print("       要發布新的修正：把 Cisco_Log_Analysis.py 的 APP_VERSION 改成下一版（例：V33），"
                   "commit 推送後再執行一次")
         return 2
     local = commit_of(f"refs/tags/{tag}")
