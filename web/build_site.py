@@ -65,7 +65,8 @@ def fetch_wheels(dest: str):
 def write_service_worker(out: str):
     """sw.js：把網站全部檔案列入離線快取；BUILD_ID = 檔案內容雜湊（網站有任何變更，瀏覽器就會更新快取）。"""
     files = sorted(os.path.relpath(os.path.join(d, f), out).replace(os.sep, "/")
-                   for d, _, fs in os.walk(out) for f in fs if not f.startswith("."))
+                   for d, _, fs in os.walk(out) for f in fs
+                   if not f.startswith(".") and not f.endswith(".mp4"))        # 影片要看才下載，不佔離線快取
     digest = hashlib.sha256()
     for rel in files:
         digest.update(rel.encode())
@@ -85,8 +86,9 @@ def main(out: str = "_site"):
     os.makedirs(out)
     fetch_pyodide(os.path.join(out, "pyodide"))
     fetch_wheels(os.path.join(out, "wheels"))
-    for name in ("index.html", "worker.js"):
+    for name in ("index.html", "worker.js", "tutorial.html"):
         shutil.copy2(os.path.join(WEB, name), out)
+    shutil.copytree(os.path.join(WEB, "tutorial"), os.path.join(out, "tutorial"), ignore=shutil.ignore_patterns("*.gif"))
     shutil.copy2(os.path.join(ROOT, "Cisco_Log_Analysis.py"), out)
     open(os.path.join(out, ".nojekyll"), "w").close()
     write_service_worker(out)

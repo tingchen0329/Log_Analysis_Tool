@@ -2,3 +2,6 @@
 *.bat text eol=crlf
 *.xlsx binary
 *.ico binary
+*.mp4 binary
+*.gif binary
+*.jpg binary

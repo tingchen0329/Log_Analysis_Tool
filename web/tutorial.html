@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>教學影片｜Network Log Analysis Tool</title>
+<meta name="description" content="兩分鐘學會：把設備 Log 變成 Excel 維護報表、介面健康檢查與網路拓樸圖。">
+<style>
+  :root { --bg: #f3f5f8; --panel: #fff; --ink: #17212c; --muted: #5a6979; --line: #d8dfe7; --accent: #2f75b5; --soft: #e7f0f9; color-scheme: light; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #0c1219; --panel: #151e27; --ink: #e3ebf3; --muted: #93a4b5; --line: #263340; --accent: #5ba0e0; --soft: #1a2a3a; color-scheme: dark; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.7 "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif; }
+  main { max-width: 1100px; margin: 0 auto; padding: 28px 20px 56px; }
+  h1 { font-size: 26px; line-height: 1.3; margin: 0 0 4px; }
+  p { margin: 0 0 18px; color: var(--muted); }
+  a { color: var(--accent); }
+  video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #0f1a2c; border-radius: 12px; }
+  ol { list-style: none; margin: 20px 0 28px; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
+  ol button { width: 100%; text-align: left; font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; cursor: pointer; }
+  ol button:hover, ol button:focus-visible { border-color: var(--accent); background: var(--soft); }
+  ol b { display: block; }
+  ol small { color: var(--muted); font-size: 14px; }
+  #fail { margin: 12px 0 0; color: var(--ink); font-weight: 700; }
+  time { color: var(--accent); font-variant-numeric: tabular-nums; margin-right: 8px; font-weight: 700; }
+</style>
+</head>
+<body>
+<main>
+  <h1>教學影片：兩分鐘學會 Network Log Analysis Tool</h1>
+  <p>影片有字幕、沒有聲音。點下面的段落可以直接跳到那裡。</p>
+  <video id="v" controls playsinline preload="metadata" poster="./tutorial/poster.jpg" src="./tutorial/tutorial.mp4"></video>
+  <p id="fail" role="alert" hidden>影片載入失敗：播放影片需要網路。請確認連線後重新整理，或從 README 下載影片檔。</p>
+  <ol id="chapters"></ol>
+  <p><a href="./">開啟網頁版</a>　｜　<a href="https://github.com/tingchen0329/Log_Analysis_Tool#readme" rel="noopener">README（收集指令、判斷規則、exe 下載）</a><br>影片中的設備名稱、IP 與序號都是虛構的示範資料。</p>
+</main>
+<script>
+  // 段落起點（秒）由影片的剪輯時間決定，影片重做時要一起更新
+  const CHAPTERS = [
+    [5.5, "準備 Log", "要收哪些指令、檔案怎麼放"],
+    [18, "放入 Log", "拖曳資料夾、勾選要分析的檔案"],
+    [35, "分析 Log，產生 Excel", "型號、序號、版本、電源、System Log"],
+    [49, "介面健康檢查", "找出有問題的 port 與處理建議"],
+    [65.5, "拓樸解析", "點設備、拖曳、復原、切換版面"],
+    [94.8, "與上季比對", "新增、移除、換機、異動"],
+    [111.6, "桌面版", "不能上網時用 exe 或 Python 版"],
+  ];
+  const v = document.getElementById("v"), list = document.getElementById("chapters");
+  v.addEventListener("error", () => { document.getElementById("fail").hidden = false; });
+  for (const [at, title, note] of CHAPTERS) {
+    const li = document.createElement("li"), b = document.createElement("button"), t = document.createElement("time"), s = document.createElement("small"), h = document.createElement("b");
+    b.type = "button"; t.textContent = `${Math.floor(at / 60)}:${String(Math.floor(at % 60)).padStart(2, "0")}`;
+    h.append(t, title); s.textContent = note; b.append(h, s); li.append(b); list.append(li);
+    b.addEventListener("click", () => { v.currentTime = at; v.play(); v.scrollIntoView({ block: "center", behavior: "smooth" }); });
+  }
+</script>
+</body>
+</html>

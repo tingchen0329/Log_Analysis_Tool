@@ -4,7 +4,26 @@
 
 ![Python](https://img.shields.io/badge/Python-3.8%2B-blue?logo=python)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Web-lightgrey)
-![Version](https://img.shields.io/badge/Version-V34-green)
+![Version](https://img.shields.io/badge/Version-V35-green)
+
+---
+
+## 教學影片
+
+[![教學影片預覽：放入 Log、產生報表、健康檢查、拓樸圖、兩季比對](web/tutorial/preview.gif)](https://tingchen0329.github.io/Log_Analysis_Tool/tutorial.html)
+
+▶ **[看完整影片（2 分鐘，有字幕、沒有聲音）](https://tingchen0329.github.io/Log_Analysis_Tool/tutorial.html)**，可以直接跳到想看的段落；公司網路打不開時，也可以[下載影片檔](https://github.com/tingchen0329/Log_Analysis_Tool/raw/main/web/tutorial/tutorial.mp4)（10 MB）。
+
+| 步驟 | 做什麼 |
+|---|---|
+| 1. 準備 Log | 每台設備收一份 Log（[要收哪些指令](#log-收集指令)），存成 `.log` 或 `.txt`，放在同一個資料夾 |
+| 2. 放入 Log | 打開[網頁版](https://tingchen0329.github.io/Log_Analysis_Tool/)，等上方顯示「就緒」，把整個資料夾拖進去（Log 不會上傳） |
+| 3. 分析 Log | 按「開始分析」→「下載 Excel 報表」 |
+| 4. 介面健康檢查 | 切到「介面健康檢查」，有問題的設備排在最上面，點開看原因與處理建議 |
+| 5. 拓樸解析 | 切到「拓樸解析」→「開始解析」；點設備看連線與兩端 port，拖曳後可按「復原」 |
+| 6. 與上季比對 | 切到「維護設備比對」，放入上季與本季的 Excel →「開始比對」 |
+
+影片中的設備名稱、IP 與序號都是虛構的示範資料。
 
 ---
 
@@ -110,7 +129,7 @@ python Cisco_Log_Analysis.py <Log資料夾> --all -o 報表.xlsx
 
 👉 **https://tingchen0329.github.io/Log_Analysis_Tool/**
 
-1. 開啟網頁，等右上角顯示「就緒（V34）」。
+1. 開啟網頁，等右上角顯示「就緒（V35）」。
 2. 把 Log 資料夾或檔案拖曳到網頁（或按「選擇資料夾」「選擇檔案」，會一併讀取子資料夾）。
    展開「檔案清單」可取消不要分析的檔案（預設全選；「Select All」全選 ↔ 全不選；按住 Shift 可連續勾選）。
 3. 按「開始分析」→「下載 Excel 報表」（預設同時產出介面健康檢查報表，兩份都可下載）。
@@ -614,6 +633,7 @@ web/index.html                 網頁版介面
 web/worker.js                  網頁版 Module Web Worker（Pyodide 執行 Python）
 web/sw.js                      網頁版 Service Worker（離線使用；版本號與檔案清單由 build_site.py 填入）
 web/build_site.py              組出網頁版網站（Pyodide + wheel 自行託管）
+web/tutorial.html              教學影片播放頁；影片、封面與 README 預覽圖在 web/tutorial/
 web/smoke_test.cjs             網頁版煙霧測試（Node 模擬瀏覽器 Worker）
 web/requirements-web.txt       網頁版使用的 wheel
 build_exe.bat                  Windows 打包腳本

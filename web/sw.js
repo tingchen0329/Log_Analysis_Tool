@@ -7,6 +7,7 @@
 // 版本：build_site.py 組網站時把 __BUILD_ID__ 換成全部檔案內容的雜湊、__FILES__ 換成檔案清單。
 //   網站更新 → sw.js 內容改變 → 瀏覽器在背景下載新版整包 → 啟用後刪除舊版快取，並通知頁面「重新整理即可更新」。
 // 讀取：一律先用同一版的快取（整包同版本，不會出現新介面配舊引擎），快取沒有才連網。
+// 教學影片（.mp4）不列入快取：只想用工具的人不必多下載。
 // =============================================================================
 
 const BUILD = "__BUILD_ID__";
@@ -39,10 +40,12 @@ self.addEventListener("fetch", (event) => {
     const cache = await caches.open(CACHE);
     const hit = await cache.match(req, { ignoreSearch: true });
     if (hit) return hit;
-    if (req.mode === "navigate") {
-      const page = await cache.match("./index.html");
-      if (page) return page;
+    try {
+      return await fetch(req);                         // 例：教學影片太大，不放進離線快取，播放時才連網
+    } catch (err) {
+      const page = req.mode === "navigate" && await cache.match("./index.html");
+      if (page) return page;                           // 沒有網路又開到沒快取的網址：回到首頁
+      throw err;
     }
-    return fetch(req);
   })());
 });

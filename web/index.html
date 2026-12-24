@@ -505,7 +505,7 @@
 
 <footer class="wrap">
   <p>支援：Cisco IOS / IOS-XE（含 Stack）、C9800 / EWC（含 HA SSO）、AireOS、NX-OS、Catalyst 1300、HPE Aruba AOS-CX（含 VSF）、FortiGate（含 HA）。</p>
-  <p>原始碼與 exe 下載：<a href="https://github.com/tingchen0329/Log_Analysis_Tool" rel="noopener">GitHub</a>｜<a href="https://github.com/tingchen0329/Log_Analysis_Tool/releases" rel="noopener">Releases</a></p>
+  <p>原始碼與 exe 下載：<a href="https://github.com/tingchen0329/Log_Analysis_Tool" rel="noopener">GitHub</a>｜<a href="https://github.com/tingchen0329/Log_Analysis_Tool/releases" rel="noopener">Releases</a>｜<a href="./tutorial.html">教學影片</a></p>
 </footer>
 
 <script>
@@ -571,6 +571,10 @@
   }
   function updateRunButton() {
     const none = chosenEntries().length === 0;
+    // 還沒執行過的功能：狀態文字跟著「有沒有選 Log」變（執行過的保留執行結果）
+    for (const [id, name] of [["status", "開始分析"], ["status-health", "開始檢查"], ["status-topology", "開始解析"]]) {
+      if (/^(請先選擇 Log|已選好 Log)/.test($(id).textContent)) $(id).textContent = none ? `請先選擇 Log，再按「${name}」` : `已選好 Log，請按「${name}」`;
+    }
     $("run").disabled = !ready || running || none;
     $("run-health").disabled = !ready || running || none;
     $("run-topology").disabled = !ready || running || none;
