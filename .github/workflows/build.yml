@@ -1,4 +1,4 @@
-# 每次 push / PR：在 Linux 用三個 Python 版本跑單元測試（含 GUI）
+# 每次 push / PR：在 Linux 用 Python 3.8 / 3.11 / 3.13 跑單元測試（含 GUI）
 # 推送版本 tag（例：git tag v20 && git push origin v20）：在 Windows 打包 exe 並建立 GitHub Release
 name: Test & Build
 
@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.8", "3.11", "3.13"]        # README 寫支援 3.8 以上；exe 用 3.11 打包
+        python: ["3.11", "3.13"]        # exe 用 3.11 打包
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -31,8 +31,17 @@ jobs:
       - name: 單元測試（xvfb 提供虛擬畫面，GUI 測試才會執行）
         run: xvfb-run -a python -m unittest discover -s tests -v
 
+  # README 寫支援 Python 3.8 以上：GitHub 的主機已經不提供 3.8，改用官方映像檔（沒有畫面，GUI 測試會略過）
+  test-python38:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: >
+          docker run --rm -v "$PWD:/app" -w /app python:3.8
+          sh -c "pip install -q -r requirements.txt && python -m unittest discover -s tests"
+
   build-windows:
-    needs: test
+    needs: [test, test-python38]
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     permissions:
