@@ -59,6 +59,7 @@ def run_tool(module, argv) -> int:
 
 
 def main(argv=None) -> int:
+    """推送流程：同步 → commit → 隱私檢查 → tag → 推送；任何一步失敗就停下，commit 會留在本機。"""
     _console_io()
     if run_tool(repo_sync, []) != 0:
         print("\n沒有推送：請先處理上方的同步問題（你的檔案都沒有被更動）")

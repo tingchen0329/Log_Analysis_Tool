@@ -1,4 +1,4 @@
-# 每次 push / PR：在 Linux 跑單元測試
+# 每次 push / PR：在 Linux 用三個 Python 版本跑單元測試（含 GUI）
 # 推送版本 tag（例：git tag v20 && git push origin v20）：在 Windows 打包 exe 並建立 GitHub Release
 name: Test & Build
 
@@ -16,15 +16,20 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.8", "3.11", "3.13"]        # README 寫支援 3.8 以上；exe 用 3.11 打包
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.python }}
       - name: 隱私檢查（內建規則：不該提交的檔案類型、密碼 / 金鑰格式；客戶關鍵字清單只在本機）
         run: python tools/privacy_check.py --allow-no-denylist
       - run: pip install -r requirements.txt
-      - run: python -m unittest discover -s tests -v
+      - name: 單元測試（xvfb 提供虛擬畫面，GUI 測試才會執行）
+        run: xvfb-run -a python -m unittest discover -s tests -v
 
   build-windows:
     needs: test

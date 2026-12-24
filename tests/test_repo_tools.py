@@ -40,8 +40,13 @@ class RepoToolTest(unittest.TestCase):
                               env=ENV, check=True, capture_output=True, text=True).stdout.strip()
 
     def write(self, repo, rel, text):
-        with open(os.path.join(repo, rel), "w", encoding="utf-8", newline="\n") as f:
+        """寫檔，並讓每次的修改時間都不同：Git 先比時間與長度，同一秒內改成一樣長的內容時可能看不出有改。"""
+        path = os.path.join(repo, rel)
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
+        self.writes = getattr(self, "writes", 0) + 1
+        stamp = os.stat(path).st_mtime + 2 * self.writes
+        os.utime(path, (stamp, stamp))
 
     def read(self, repo, rel):
         with open(os.path.join(repo, rel), encoding="utf-8") as f:

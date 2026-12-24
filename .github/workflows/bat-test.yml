@@ -1,4 +1,4 @@
-# Windows 實機測試 .bat：兩個推送腳本（push_to_github.bat / push_release_tag.bat）與 build_exe.bat。
+# Windows 實機測試：全部單元測試（含 GUI），以及兩個推送腳本（push_to_github.bat / push_release_tag.bat）與 build_exe.bat。
 # 推送腳本用暫存資料夾裡的 bare repo 當作 GitHub，不會連到真正的 GitHub、不需要帳號或 Token
 name: Windows .bat test
 
@@ -8,7 +8,7 @@ on:
     paths:
       - "*.bat"
       - "tools/**"
-      - "tests/bat_windows_test.py"
+      - "tests/**"
       - "Cisco_Log_Analysis.py"
       - "requirements*.txt"
       - ".github/workflows/bat-test.yml"
@@ -32,6 +32,12 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
+      - name: 單元測試（Windows 是主要使用環境，含 GUI）
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          pip install -r requirements.txt
+          python -m unittest discover -s tests -v
       - name: 執行 .bat 情境測試
         env:
           OLD_REF: ${{ github.event.inputs.old_ref }}

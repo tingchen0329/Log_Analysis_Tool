@@ -57,6 +57,7 @@ def remote_blob(rev: str, path: str) -> str:
 
 
 def main(argv=None) -> int:
+    """推送前先跟 GitHub 同步：GitHub 較新就快轉；兩邊都有新 commit、或同一個檔案內容不同時停下，不覆蓋任何檔案。"""
     os.chdir(out("rev-parse", "--show-toplevel"))
     branch = out("rev-parse", "--abbrev-ref", "HEAD")
     if branch != "main":

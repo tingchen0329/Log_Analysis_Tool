@@ -4,7 +4,7 @@
 
 ![Python](https://img.shields.io/badge/Python-3.8%2B-blue?logo=python)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Web-lightgrey)
-![Version](https://img.shields.io/badge/Version-V33-green)
+![Version](https://img.shields.io/badge/Version-V34-green)
 
 ---
 
@@ -110,7 +110,7 @@ python Cisco_Log_Analysis.py <Log資料夾> --all -o 報表.xlsx
 
 👉 **https://tingchen0329.github.io/Log_Analysis_Tool/**
 
-1. 開啟網頁，等右上角顯示「就緒（V33）」。
+1. 開啟網頁，等右上角顯示「就緒（V34）」。
 2. 把 Log 資料夾或檔案拖曳到網頁（或按「選擇資料夾」「選擇檔案」，會一併讀取子資料夾）。
    展開「檔案清單」可取消不要分析的檔案（預設全選；「Select All」全選 ↔ 全不選；按住 Shift 可連續勾選）。
 3. 按「開始分析」→「下載 Excel 報表」（預設同時產出介面健康檢查報表，兩份都可下載）。
@@ -319,7 +319,7 @@ V28 起，介面健康檢查報表多三個分頁：**Log 事件**、**Log 事�
   - 本機重開機、該 Stack 成員異動時的中斷併入「重開機 / Stack / HA」；全部發生在對端重開機時的中斷不列。
   - 一般 port（沒有交換器 / AP 等鄰居、不是 trunk）只在 10 分鐘內 down ≥ 3 次才列，電腦開關機造成的上下線不列；認證失敗同一來源 ≥ 10 次才列。
 - **Log 事件統計**（每台一列）：Log 時間範圍、時間同步（時間戳記前的 `*` = 時間不可信、`.` = NTP 未同步，見 [show clock](https://www.cisco.com/E-Learning/bulk/public/tac/cim/cib/using_cisco_ios_software/cmdrefs/show_clock.htm)；未同步時跨設備的「同時發生」只作參考）、**緩衝區是否已覆蓋**（`Buffer logging: … N messages logged` 大於緩衝區剩下的行數 → 較早的事件看不到，建議加大 `logging buffered` 或送 Syslog Server）、設定變更次數。
-- **支援平台**：Cisco IOS / IOS-XE（含 C9800）與 NX-OS；AireOS、C1300、Aruba、FortiGate 在統計頁標示「此平台第一版先不解析」。IOS 預設沒有年份，請一併收 `show clock`（年份與跨年判斷）。
+- **支援平台**：Cisco IOS / IOS-XE（含 C9800）與 NX-OS；AireOS、C1300、Aruba、FortiGate 在統計頁標示「此平台尚未支援 Log 事件」。IOS 預設沒有年份，請一併收 `show clock`（年份與跨年判斷）。
 - 門檻（5 次、10 分鐘 3 次、3 秒、60 秒、100 次、10 次）是本工具的預設值，集中在程式常數 `LOG_*`，報表「Log 事件規則」分頁有完整規則與官方文件連結。
 
 ---
@@ -605,6 +605,11 @@ tests/bat_windows_test.py      兩個 .bat 的 Windows 實機情境測試（由 
 tests/compare_scenario.py      比對用的合成兩季情境（產生 tests/fixtures/compare_2026Q2/Q3.xlsx）
 tests/fixtures/                合成測試 Log 與範例報表（不含客戶資料）
 tests/compare_versions.py      新舊版本回歸比對（用真實 Log 在本機執行）
+tests/test_robustness.py       穩定性單元測試：雜訊、壞掉的數字、單一欄位失敗、主控台編碼
+tests/test_gui.py              GUI 測試：用真的視窗跑完四種功能與出錯情況（沒有畫面時略過）
+tests/fuzz_logs.py             壞 Log 測試：把合成 Log 隨機弄壞，找出會當機 / 卡住的地方
+tests/browser_check.py         拓樸圖的瀏覽器檢查（需要 playwright）
+tools/maintain.py              每週維護檢查：一個指令跑完全部檢查
 web/index.html                 網頁版介面
 web/worker.js                  網頁版 Module Web Worker（Pyodide 執行 Python）
 web/sw.js                      網頁版 Service Worker（離線使用；版本號與檔案清單由 build_site.py 填入）
@@ -621,11 +626,13 @@ tools/release_tag.py           建立版本 tag（push_release_tag.bat 自動執
 privacy_denylist.example       客戶關鍵字清單範本（複製成 privacy_denylist.txt，不會提交）
 .github/workflows/build.yml    CI：push 跑測試；推送 v* tag 自動打包 exe 並建立 Release
 .github/workflows/pages.yml    CI：push 到 main 自動部署網頁版到 GitHub Pages
-.github/workflows/bat-test.yml CI：.bat 或 tools/ 有變更時，在 Windows 實機測試兩個推送腳本
+.github/workflows/bat-test.yml CI：Windows 實機跑全部測試（含 GUI）與兩個推送腳本、打包 exe
 ```
 
 ```bash
-python -m unittest discover -s tests -v                       # 單元測試
+python tools/maintain.py --quick                              # 改完程式後的快速檢查（約 1 分鐘）
+python tools/maintain.py                                      # 每週維護的完整檢查（約 10 分鐘）
+python -m unittest discover -s tests -v                       # 只跑單元測試
 python tests/compare_versions.py 舊版.py Cisco_Log_Analysis.py <真實Log資料夾>   # 改版回歸比對
 
 python web/build_site.py _site                                # 組出網頁版
@@ -635,6 +642,7 @@ python tools/privacy_check.py                                 # 推送前隱私�
 git tag -a v25 -m v25 && git push origin main --follow-tags   # 發佈新版本（GitHub Actions 自動產出 exe）
 ```
 
+- **每週維護**：`python tools/maintain.py` 依序檢查語法、沒用的程式碼、單元測試（不同順序 / 時區 / 日期重複跑，找出有時會失敗的測試）、GUI、壞 Log、拓樸圖與網頁版，最後列出要處理的項目。只檢查、不改檔案。
 - 網頁版已啟用（Repo **Settings → Pages → Source** 為 **GitHub Actions**）；fork 本專案時需自行開啟這項設定。
 - 發佈新版本：改 `APP_VERSION` 與 CHANGELOG → push 到 main（網頁版自動更新）→ 推送新的 `vXX` tag（自動打包 exe 並建立 Release）。也可以雙擊 `push_to_github.bat` 一次完成；程式已 push 到 main 時，雙擊 `push_release_tag.bat` 只推送 tag（版本號自動讀取 `APP_VERSION`）。
 - `push_to_github.bat` 會先執行 `tools/repo_sync.py`：GitHub 上有較新的 commit（例：在對話中直接推送的修正）時先快轉；你資料夾裡改過、但內容與 GitHub 最新版相同的檔案（例：從對話下載後覆蓋）視為已同步；內容不同的檔案不會被覆蓋，會列出來並停止。

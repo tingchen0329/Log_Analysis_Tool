@@ -294,7 +294,7 @@ class TestOtherPlatforms(unittest.TestCase):
         log = cla.build_health(results).log
         notes = {d.host: d.notes for d in log.devices}
         for host in ("FGT-DC", "6300-VSF", "C1300-ACCESS", "WLC5520"):
-            self.assertIn("此平台第一版先不解析 Log 事件", notes[host])
+            self.assertIn("此平台尚未支援 Log 事件", notes[host])
         self.assertTrue(all(r.host in ("CORE-STK", "N9K-LEAF") for r in log.rows))
 
     def test_same_device_twice_counts_once(self):

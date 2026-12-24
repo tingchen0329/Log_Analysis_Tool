@@ -47,58 +47,13 @@
 #                           同一批檔案沒變動時沿用上次解析結果；Tk 只在主執行緒
 #   17. 程式進入點          無參數開 GUI；帶參數為 CLI
 #
-# 版本：見 APP_VERSION；V19 起的完整版本紀錄見 CHANGELOG.md
-# V33 重點（拓樸圖操作）：
-#   - 兩條線只是交叉、沒有相接時，上層的線在交叉點拱起來（像電路圖的跨線）；五個版面與點選後的黃線都適用
-#   - 點設備後畫面移到以它為中心（縮放不變）；方向鍵可移動畫面；資訊卡寬度縮小 1/3
-#   - 設備拖出群組後直接畫線接回上層，不留殘線與空框
-# V32 重點（System Log 排序）：
-#   - 維護報表的 System Log 一律由新到舊；同時收 show logging 與 show logging nvram 時依時間合併，不再照檔案順序接起來
-#   - 超過 200 筆或單格字數上限時，丟掉的一定是時間最舊的（以前可能丟掉最近的）
-# V31 重點（vPC / Port-channel 圖樣）：
-#   - 五個版面用同一種畫法：兩台 Leaf 各一條線、進交換器前併攏，用環框起來 = 同一組 Port-channel；圖例和圖上完全一樣
-#   - 邏輯簡圖的 Leaf / 防火牆每台都畫（只有存取交換器合併）；區塊圖補上 Leaf 到存取交換器的線
-#   - 點設備後的黃線一樣用環框起來並標 vPC / Po 編號；peer-link 加環，keepalive 另外畫虛線
-# V30 重點（拓樸圖好讀、好操作）：
-#   - 功能區塊加上有底色的標題（防火牆 / 無線控制器 / WAN / 其他據點 / 各層 / 各組存取交換器）；線避開設備，線上文字不被遮住
-#   - 復原 / 重做（Ctrl+Z / Ctrl+Y）：拖曳後復原不動縮放；「只看這台和相連設備」
-#   - 防火牆 HA 配對：get system ha status 的成員名單確認，沒有名單時依型號 / 管理 IP / 名稱推測並標示待確認；
-#     C9800 HA SSO 備機（名稱-stby）併回主機；掛在匯聚下面的 vPC 交換器也畫成一對
-#   - 提醒：找不到 vPC 對端、同一個 vPC Domain ID 用在兩組以上
-# V29 重點（拓樸解析改版）：
-#   - 只有 MAC、無法識別的鄰居不再畫進圖；修正同廠牌 MAC / Cisco 預設名稱的 AP 被併成同一台
-#     （以第一個「.」切開名稱造成，圖上會出現一個 MAC 連到幾十台交換器）
-#   - Port-channel（LACP / PAgP / 靜態）與 vPC / VSX 畫在圖上；成員沒綁定、vPC down、只有一端設 Port-channel 會標示
-#   - 設備依類別分開（防火牆、核心、匯聚、存取、WLC、AP、電話…），每一類可單獨開關；mgmt0 管理線另外一類
-#   - 五種版面：三層式架構（預設）、邏輯簡圖、區塊圖、左右樹狀、放射狀
-# V28 重點：
-#   - Log 事件：show logging 依訊息代碼歸類（不看嚴重度數字，所以等級 5 的介面 / 路由鄰居 / HSRP / STP Root / 光模組 /
-#     重開機也會收），再與介面健康、光模組、CDP / LLDP 對端同時間的 Log、拓樸、CPU / 電源、設定變更交叉比對；
-#     一列 = 一台設備 × 一種事件 × 一個對象，放在介面健康檢查報表「Log 事件」「Log 事件統計」「Log 事件規則」分頁
-#   - 第一版支援 Cisco IOS / IOS-XE（含 C9800）與 NX-OS；維護報表不變
-#   - 程式檢視修正：沒有序號的重複 Log 不再被合併（次數偏低）、同序號出現在多個檔案時提醒、
-#     CLI 錯誤訊息（不丟 Traceback）、GUI 背景執行緒不讀 Tk 變數；設備名稱比對（HostIndex）：
-#     兩個名稱都帶「.」只比完整名稱（TPE.F3.SW01 / TPE.F3.SW02 不再被併成同一台）
-# V27 重點：
-#   - 拓樸解析：依 CDP / LLDP 鄰居（IOS / IOS-XE / NX-OS / C9800 / AireOS / C1300 / AOS-CX）畫出網路拓樸圖
-#     （單一 HTML、不連外），點設備顯示型號 / 序號 / 版本 / 管理 IP，點連線顯示兩端 port；
-#     兩端 Native VLAN / Duplex 不一致標成注意；AP / 電話收合成群組；可搜尋、匯出 SVG
-#   - 「分析 Log」可勾選同時產出介面健康檢查報表；同一批檔案只解析一次，三種功能共用（GUI / 網頁版 / CLI --all）
-#   - 網頁版可離線使用（Service Worker 快取整個網站）
-#   - 推送前隱私檢查 tools/privacy_check.py（客戶關鍵字清單只留在本機）
-# V26 重點：
-#   - 網頁版檔案清單可逐檔勾選 / 取消（預設全選、Select All 全選 ↔ 全不選、Shift 連續勾選）
-#   - 光纖鏈路：CDP / LLDP 配對兩端，算鏈路損耗（對端 Tx − 本端 Rx），Rx 異常時判斷是光纖路徑還是對端發射；
-#     新規則「光模組 Rx 餘裕不足」（距 Low Warn 不到 3 dB，Cisco 27042）；報表新增「光纖鏈路」分頁
-# V25 重點：
-#   - 介面健康檢查加入光模組 DOM（IOS-XE / NX-OS / AOS-CX / C1300 / FortiGate），依模組自帶的 Alarm / Warning
-#     門檻判定，光功率只判已連線的 port
-#   - 介面健康比對：上季 / 本季健康檢查報表相減，分出持續增加 / 新出現 / 仍存在 / 未再增加 / 已改善；
-#     比對入口（GUI / 網頁版 / CLI --compare）依報表內容自動判斷是維護報表還是健康檢查報表
-#   - FortiGate：讀 execute tac report 的「### 指令」區段；HA 成員改讀 diagnose sys ha status（列出對端序號、
-#     priority、未同步的 hostname）；.conf 判斷 HA 模式、略過出廠 IP 192.168.1.99、型號用 alias，
-#     並併入同 hostname 的 CLI Log 列
-# V24 重點：介面健康檢查（6 個平台、依官方文件分級；Link down 次數只列參考）
+# 要改某個功能時，先看上面的區塊；每個區塊開頭都有資料來源、格式範例與判斷規則。
+# 改完執行 python tools/maintain.py（語法、沒用的程式碼、單元測試、壞 Log 測試一次檢查完）。
+#
+# 版本：見 APP_VERSION；各版本改了什麼見 CHANGELOG.md
+# V34 重點（穩定性）：
+#   - Log 混到控制字元時整份報表存不出來、單一欄位異常時整台設備消失、超長空白行卡住、GUI 出錯後停在執行中 → 全部修正
+#   - 新增每週維護用的檢查工具（tools/maintain.py、tests/fuzz_logs.py）與 GUI 測試
 # =============================================================================
 
 
@@ -139,7 +94,7 @@ except ImportError:                                   # pragma: no cover
 # 1. 全域常數
 # ==============================================================================
 
-APP_VERSION = "V33"
+APP_VERSION = "V34"
 MARK = "○"                       # Stack / HA 非首列「與首列共用」標記
 
 # ── Syslog：擷取等級 0~4（保留時間戳記），並排除雜訊 ─────────────────────────
@@ -161,7 +116,7 @@ EXCLUDE_LOG_PREFIXES = (
 )
 SYSLOG_KEEP = 200                # 每台設備保留時間最近的 N 筆不重複 Syslog
 LOG_MONTHS = {m: i for i, m in enumerate("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(), 1)}
-# 行首前綴的日期時間（V32：System Log 依時間排序用），依序嘗試：
+# 行首前綴的日期時間（System Log 依時間排序用），依序嘗試：
 SYSLOG_TIME_RES = tuple(re.compile(x) for x in (
     # NX-OS：2026 Jul  4 10:34:18(.123)
     r"\b(?P<y>\d{4})\s+(?P<mon>[A-Z][a-z]{2})\s+(?P<d>\d{1,2})\s+(?P<t>\d{1,2}:\d{2}:\d{2})(?:\.(?P<f>\d+))?",
@@ -233,8 +188,8 @@ FGT_HA_MEMBER_RE = re.compile(r"^(Primary|Secondary|Master|Slave)\s*:\s*([^,\n]+
 FGT_DIAG_HA_RE = re.compile(r"^[ \t]*([A-Za-z0-9]{6,})[ \t]*:[ \t]*(Primary|Secondary|Master|Slave)(?:-\d+)?"
                             r"[ \t]*,[ \t]*serialno_prio=\d+[ \t]*,[ \t]*usr_priority=(\d+)[ \t]*,"
                             r"[ \t]*hostname=(\S+)", re.M | re.I)
-NO_MATCH_RE = re.compile(r"\A(?!)(?P<cmd>)")   # 沒有任何提示符時用的空索引
 DETECT_WINDOW = 2_000_000        # 類型 / 提示符偵測只看前 2 MB（提示符一定在開頭附近出現）
+NUM = r"\d+(?:\.\d+)?"           # 數字；不要寫成 [\d.]+：「5.0.0」「.」也會對到，轉成 float 時就會出錯
 IPV4 = r"\d{1,3}(?:\.\d{1,3}){3}"
 
 # ── 介面設定解析 ──────────────────────────────────────────────────────────────
@@ -289,12 +244,14 @@ PAGER_TEXT = r"-{1,2} ?(?:More|MORE) ?-{1,2}(?: or \(q\)uit|, next page: Space, 
 PAGER_BS_RE = re.compile(rf"[ \t]*{PAGER_TEXT}[ \t]*\x08+[ \t]*\x08*")
 # SecureCRT / Tera Term 等：以 CR 擦掉提示，換行統一後變成「提示行 + 一行空白」
 PAGER_LINE_RE = re.compile(rf"^[ \t]*{PAGER_TEXT}[ \t]*\n(?:[ \t]+\n)?", re.M)
-ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")       # 終端機色彩 / 游標控制碼
+CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")       # 控制字元（Tab、換行除外）
+# 終端機控制碼：色彩 / 游標（ESC [ …）、視窗標題（ESC ] … 嗶聲）、切換字集等
+ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b\n]*(?:\x07|\x1b\\)?|[()][0-9A-Za-z]|[=>78DEHMNOZc])")
 
 
 def decode_log(data: bytes) -> str:
     """
-    位元組 → 文字（V23）：
+    位元組 → 文字：
       - UTF-16（有 BOM，或前段每隔一個位元組是 0x00）：Windows PowerShell 5 的「>」/ Out-File 預設編碼
       - UTF-8（自動去除 BOM）；不是合法 UTF-8 時改用 Big5（cp950，繁中 Windows 記事本舊預設）
       - 都不是時以 UTF-8 解碼並略過無法解碼的位元組
@@ -318,15 +275,16 @@ def decode_log(data: bytes) -> str:
 
 
 def clean_log(text: str) -> str:
-    """去除分頁提示（--More--）、退格字元與終端機控制碼，讓逐行的 Regex 不受影響（V23）。"""
+    """
+    去除分頁提示（--More--）與終端機控制碼，讓逐行的 Regex 不受影響。
+    剩下的控制字元（退格、終端機的嗶聲 \\x07、\\x00…）也要清掉：Excel 不接受，留著會讓整份報表存不出來。
+    """
     if "\x1b" in text:
         text = ANSI_RE.sub("", text)
     if "More" in text or "MORE" in text:
         text = PAGER_BS_RE.sub("", text)
         text = PAGER_LINE_RE.sub("", text)
-    if "\x08" in text:
-        text = re.sub(r"\x08+", "", text)
-    return text
+    return CONTROL_RE.sub("", text)
 
 
 def read_log(path: str) -> str:
@@ -405,7 +363,7 @@ def order_syslog(groups: Iterable[List[Tuple[str, str]]], now: Optional[datetime
 def merge_syslog(groups: Iterable[List[Tuple[str, str]]], keep: int,
                  exclude: Tuple[str, ...] = (), now: Optional[datetime] = None) -> str:
     """
-    合併 Syslog 並保留時間戳記，輸出由新到舊（最新的在最上面，V32）。
+    合併 Syslog 並保留時間戳記，輸出由新到舊（最新的在最上面）。
     groups：一個指令輸出一段，每段是「舊 → 新」的 [(時間戳記, 訊息)]。
       1. 依時間排序（order_syslog）、排除雜訊前綴（exclude）
       2. 相同訊息只留一筆，顯示最後一次發生的時間
@@ -490,10 +448,8 @@ def classify_env_lines(text: str, bad_re: re.Pattern = ENV_BAD_REGEX) -> Tuple[b
 
 class CommandIndex:
     """
-    把整份 Log 一次切成「指令 → 輸出」索引。
-
-    V18：每取一個指令就用 Regex 從頭掃描整份檔案（13 MB 的 WLC Log × 十多次）。
-    V19：建立索引時只掃描一次；查詢只比對指令清單。
+    把整份 Log 一次切成「指令 → 輸出」索引：建立時掃描一次，之後查詢只比對指令清單。
+    （每取一個指令就從頭搜尋整份檔案的話，13 MB 的 WLC Log 要掃十多次）
 
     指令比對採 Cisco CLI 縮寫規則（Log 中每個字須為目標指令對應字的前綴）：
         "sh ver"                  ⇒ "show version"
@@ -524,7 +480,7 @@ class CommandIndex:
     def _abbrev_match(typed: Tuple[str, ...], full: Tuple[str, ...]) -> bool:
         """
         typed 每個字都是 full 對應字的前綴，字數相同（「sh ip int b」⇒「show ip interface brief」）。
-        V23 起允許 1 個字母：縮寫有歧義時設備會回「% Ambiguous command」，該輸出已被 CLI_ERROR_RE
+        允許縮寫到 1 個字母：縮寫有歧義時設備會回「% Ambiguous command」，該輸出已被 CLI_ERROR_RE
         排除；設備接受的縮寫在該層級一定唯一，所以只要字首相符就是同一個指令。
         """
         return len(typed) == len(full) and all(f.startswith(t) for t, f in zip(typed, full))
@@ -613,7 +569,6 @@ class DeviceInfo:
     ha_role: str = ""             # 非 C9800 HA 的 WLC 顯示用（例：Standalone）
     is_stack: bool = False
     is_ha: bool = False
-    unit_count: int = 1
 
 
 @dataclass
@@ -627,7 +582,7 @@ class IfaceIP:
 
 def parse_interface_ips(config: str) -> List[IfaceIP]:
     """
-    逐「interface 區塊」解析 IP（V18 用 re.S 的 .*? 會跨介面誤抓下一個介面的 IP）。
+    逐「interface 區塊」解析 IP（不要用 re.S 的 .*? 找整份設定，會跨到下一個介面抓錯 IP）。
     同名介面只取第一次出現（Log 內可能同時有 running / startup / show tech 多份設定）。
     """
     result, seen = [], set()
@@ -672,6 +627,7 @@ class BaseParser:
         self.pwr_status = "正常"
         self.syslog = ""
         self.extra: Dict[str, str] = {}           # 廠牌專屬欄位（Aruba Info / Fortigate Info）
+        self.failed: List[str] = []               # 解析失敗的欄位與原因（run_all）
         self.idx = index or self._build_index()
         self._tech_idx: Optional[CommandIndex] = None
         self.ver_sec = self.cmd("show version")
@@ -691,12 +647,23 @@ class BaseParser:
         return self._tech_idx.get(*commands)
 
     # ── 解析流程 ─────────────────────────────────────────────────────────────
+    # 依序執行的解析步驟：（方法, 欄位名稱）；後面的步驟會用到前面的結果，不要調換順序
+    STEPS = (("_parse_hostname", "Hostname"), ("_parse_oob", "OOB IP"), ("_parse_firmware", "韌體版本"),
+             ("_parse_cpu", "CPU"), ("_parse_memory", "記憶體"), ("_parse_inventory", "型號 / 序號"),
+             ("_parse_env", "風扇 / 電源"), ("_parse_syslog", "System Log"), ("_parse_eth_mac", "Ethernet MAC"),
+             ("_parse_extra", "廠牌專屬欄位"))
+
     def run_all(self) -> "BaseParser":
-        for step in (self._parse_hostname, self._parse_oob, self._parse_firmware,
-                     self._parse_cpu, self._parse_memory, self._parse_inventory,
-                     self._parse_env, self._parse_syslog, self._parse_eth_mac, self._parse_extra):
-            step()
-        self.info.unit_count = max(len(self.units), 1)
+        """解析全部欄位。某個欄位的輸出異常時，只有該欄位沒有值並記在 self.failed，設備照樣列在報表。"""
+        for method, label in self.STEPS:
+            try:
+                getattr(self, method)()
+            except Exception as e:
+                self.failed.append(f"{label}（{type(e).__name__}: {e}）")
+                if method == "_parse_inventory" and not self.units:
+                    self.units.append(Unit(1))
+                elif method == "_parse_env":          # 沒有判斷出來就不能寫「正常」
+                    self.fan_status = self.pwr_status = "N/A"
         return self
 
     # ── Hostname：running-config → 提示符 ────────────────────────────────────
@@ -925,7 +892,7 @@ class IOSSwitchParser(BaseParser):
     """
 
     DEVICE_TYPE = "Switch"
-    STACK_TABLE_RE = re.compile(r"^\*?\s+(\d+)\s+\d+\s+(\S+)\s+(\S+)", re.M)
+    STACK_TABLE_RE = re.compile(r"^\*?[ \t]+(\d+)[ \t]+\d+[ \t]+(\S+)[ \t]+(\S+)", re.M)
 
     def _parse_firmware(self):
         # 版本號由 _parse_inventory 從成員表格取得；無表格時備援取 "Version X"
@@ -1017,7 +984,7 @@ class NexusParser(BaseParser):
         """N9K：five minutes: X%；N5K 無此行 → CPU states 的 user% + kernel%。"""
         cpu = self._cpu_five_min()
         if not cpu:
-            m = re.search(r"CPU states\s*:\s*([\d.]+)%\s*user,\s*([\d.]+)%\s*kernel", self.content)
+            m = re.search(rf"CPU states\s*:\s*({NUM})%\s*user,\s*({NUM})%\s*kernel", self.content)
             cpu = f"{round(float(m.group(1)) + float(m.group(2)), 1)}%" if m else None
         self.info.cpu = cpu or "N/A"
 
@@ -1053,7 +1020,7 @@ class NexusParser(BaseParser):
         self.pwr_status = "異常" if pwr_bad else "正常"
 
     def _parse_eth_mac(self):
-        """vPC local system-mac → mgmt0 的 bia（NX-OS 為 dot 格式，V18 只認冒號格式）。"""
+        """vPC local system-mac → mgmt0 的 bia（NX-OS 為 aabb.cc00.0001 格式）。"""
         mac = (rsearch(r"vPC\s+local\s+system-mac\s*[:\s]+([0-9a-fA-F:.]{14,17})", self.cmd("show vpc role"))
                or rsearch(r"^mgmt0 is[^\n]*\n(?:[^\n]*\n){0,3}?[^\n]*address:\s*([0-9a-fA-F:.]{14,17})",
                           self.content))
@@ -1081,7 +1048,7 @@ class WLCParser(BaseParser):
 
     DEVICE_TYPE = "WLC"
     CHASSIS_ROW_RE = re.compile(
-        r"^[ \t]*(\*)?[ \t]*(\d+)[ \t]+([A-Za-z]+)[ \t]+"
+        r"^[ \t]*(?:(\*)[ \t]*)?(\d+)[ \t]+([A-Za-z]+)[ \t]+"
         r"([0-9a-fA-F]{4}\.[0-9a-fA-F]{4}\.[0-9a-fA-F]{4})\b", re.M
     )
 
@@ -1135,6 +1102,7 @@ class WLCParser(BaseParser):
         return inv
 
     def _parse_inventory(self):
+        """HA 判定（show chassis 有兩台，或 SSO + Duplex），再把型號 / 序號 / MAC / RMI IP 配到每一台機箱。"""
         chassis = self.CHASSIS_ROW_RE.findall(self.cmd("show chassis"))   # [(*, num, role, mac)]
         inv = self._chassis_inventory(chassis)
 
@@ -1261,7 +1229,7 @@ AIREOS_FAN_RPM_RE = re.compile(r"^(\d+)\s*rpm\b", re.I)
 
 def aireos_fan_state(value: str) -> str:
     """
-    AireOS show sysinfo 的「Fan Status」有兩種格式（V23 修正）：
+    AireOS show sysinfo 的「Fan Status」有兩種格式：
       - 「OK」：5508 / 5520 / 8540 / 3504 等（Cisco WLC Command Reference 8.5 show sysinfo 範例）
       - 「3500 rpm」：2504 顯示風扇轉速，轉速 > 0 即正常；0 rpm 代表風扇停轉 → 異常
     其他文字（Fail / Not OK 等）一律判為異常。
@@ -1336,7 +1304,7 @@ class AireOSParser(BaseParser):
         Fan Status：見 aireos_fan_state()（OK 或「N rpm」轉速，2504 顯示轉速）。
         電源：show sysinfo 的「Power Supply N ... Present, OK」（5520 / 8540 等雙電源機型），
               Present 但不是 OK 即異常；Absent（未安裝）不算異常。
-              另沿用 V21：Internal / Mgig / External 任一溫度超過 Alarm 上限 → 電源異常。
+              另外 Internal / Mgig / External 任一溫度超過 Alarm 上限 → 電源異常。
         """
         fan = self._sys("Fan Status", r"([^\n]+)")
         if fan:
@@ -1446,7 +1414,7 @@ class ArubaParser(BaseParser):
 
     def _parse_inventory(self):
         """
-        型號：Product Name 前三段（JL667A 6300F 48G），與 V19 Switch Info 相同；
+        型號：Product Name 前三段（JL667A 6300F 48G），與 Switch Info 分頁相同；
         VSF：show vsf 有兩台以上成員即視為堆疊，每台一列（序號由 show module 對應）。
         """
         name = rsearch(r"Product Name\s*:\s*([^\r\n]+)", self.sys_sec, flags=0) or ""
@@ -1498,7 +1466,7 @@ class ArubaParser(BaseParser):
         self.pwr_status = "異常" if psu_bad.search(psu) else "正常"
 
         # 溫度表：「1/1-CPU   management-module   45.75 C   normal」→ 取最高溫，非 normal 另外標示
-        temps = re.findall(r"^(\S+)\s+\S+-module\s+([\d.]+)\s*C\s+(\S+)", self.env_sec, re.M)
+        temps = re.findall(rf"^(\S+)\s+\S+-module\s+({NUM})\s*C\s+(\S+)", self.env_sec, re.M)
         if temps:
             sensor, value, status = max(temps, key=lambda t: float(t[1]))
             abnormal = [t[0] for t in temps if t[2].lower() != "normal"]
@@ -1643,6 +1611,7 @@ class FortigateParser(BaseParser):
             self.info.oob_ip = pick
 
     def _parse_firmware(self):
+        """型號、版本與 HA 模式：以 get system status 為準，只有 .conf 時改讀檔頭與 config system ha。"""
         m = re.search(r"^Version:\s*(Forti\S+)\s+(v[\d.]+),build(\d+)", self.status, re.M)
         if m:
             self.model, self.info.firmware = m.group(1), f"{m.group(2)} build{m.group(3)}"
@@ -1897,7 +1866,7 @@ def detect_type(content: str) -> Tuple[str, Optional[CommandIndex]]:
     由特定到一般判斷設備類型；IOS 家族會順便回傳已建立的提示符索引供解析器重用。
 
       1. AireOS : 行首「(xxx) >」提示符出現 ≥ 2 次
-                  （V18 只要全文含 RTOS Version 就判定，CDP 鄰居是 AireOS WLC 的交換器會被誤判）
+                  （不能只看全文有沒有 RTOS Version：CDP 鄰居是 AireOS WLC 的交換器也會有）
       2. Aruba  : 含「AOS-CX」且有「Command : show」區塊
       2-1. FortiGate : 首行「#config-version=FG…」（.conf）或「Version: FortiGate-…」（get system status）
       3. NX-OS  : 開頭 3000 字元內有 NX-OS 登入 Banner
@@ -1950,11 +1919,12 @@ class FileResult:
     aps: Optional[List[Dict]] = None
     summary: str = ""
     error: str = ""
+    warnings: List[str] = field(default_factory=list)   # 部分內容解析失敗（其他欄位正常），寫進執行 Log
     seconds: float = 0.0
-    health: Optional["HealthDevice"] = None      # 介面健康檢查（V24）；未解析的檔案為 None
-    topo: Optional["TopoInfo"] = None            # 拓樸解析（V27）：設備節點資訊
+    health: Optional["HealthDevice"] = None      # 介面健康檢查；未解析的檔案為 None
+    topo: Optional["TopoInfo"] = None            # 拓樸解析：設備節點資訊
     neighbors: List["Neighbor"] = field(default_factory=list)   # CDP / LLDP 鄰居
-    logs: Optional["LogInfo"] = None             # Log 事件（V28）：show logging 規則內的事件與摘要
+    logs: Optional["LogInfo"] = None             # Log 事件：show logging 規則內的事件與摘要
 
 
 def analyze_file(path: str) -> FileResult:
@@ -1969,6 +1939,7 @@ def analyze_file(path: str) -> FileResult:
         if cls:
             parser = cls(content, source=fname,
                          index=idx if issubclass(cls, PROMPT_BASED) else None).run_all()
+            res.warnings += parser.failed
             res.rows = parser.generate_rows()
             if hasattr(parser, "get_ap_rows"):
                 res.aps = [dict(ap, source=fname) for ap in parser.get_ap_rows()]
@@ -1980,8 +1951,8 @@ def analyze_file(path: str) -> FileResult:
                 res.topo.ha = collect_ha(parser, res.dev_type)
                 try:
                     res.topo.lags = collect_lags(parser, res.dev_type)
-                except Exception:                            # Port-channel 解析失敗只影響拓樸圖的 Po / vPC 標示
-                    res.topo.lags = None
+                except Exception as e:                       # 只影響拓樸圖的 Po / vPC 標示
+                    res.warnings.append(f"Port-channel（{type(e).__name__}: {e}）")
             try:
                 res.logs = collect_log_info(parser, res.dev_type)
             except Exception as e:                           # Log 事件解析失敗不影響其他功能
@@ -2119,6 +2090,8 @@ def analyze_folder(folder: str, log: Callable[[str], None] = print,
             if r.dev_type in ("WLC", "AireOS"):
                 log(f"  -> 解析到 {len(r.aps)} 台 AP（{'C9800' if r.dev_type == 'WLC' else 'AireOS'}）")
             log(f"[{i}/{total}] {r.source} -> {r.summary}")
+            if r.warnings:
+                log(f"  [WARN] {r.source}：{'、'.join(r.warnings)} 解析失敗，其他欄位正常")
         if progress:
             progress(i, total)
 
@@ -2168,7 +2141,7 @@ def build_sheets(devices: List[Dict], aps: List[Dict]) -> Dict[str, Sheet]:
     WLC Info    ：C9800 / AireOS（含 HA Role）+ Source File
     Switch Info ：IOS / NX-OS / C1300 / Aruba + Source File
     Aruba Info / Fortigate Info：偵測到該廠牌設備才建立，含廠牌專屬欄位
-    （V21 起不再使用 pandas：直接以 openpyxl 寫入，打包後的 exe 由約 60 MB 降到約 7~10 MB）
+    （不使用 pandas：直接以 openpyxl 寫入，打包後的 exe 約 7~10 MB；用 pandas 會變成約 60 MB）
     """
     ap_report = [{"Hostname": a["ap_name"], "Model": a["ap_model"], "OOB IP": a["ip_address"],
                   "Serial Number": a["serial"], "Firmware Version": a["firmware"],
@@ -2244,7 +2217,7 @@ def default_report_name() -> str:
 
 
 # ==============================================================================
-# 15. 維護設備比對（V23）：上季 / 本季兩份維護報表 → 差異報表
+# 15. 維護設備比對：上季 / 本季兩份維護報表 → 差異報表
 # ==============================================================================
 #
 # 輸入是本工具產出的維護報表（.xlsx），不需要原始 Log。
@@ -2298,6 +2271,7 @@ class CompareError(ValueError):
 
 @dataclass
 class ReportDevice:
+    """從維護報表讀回來的一台設備（Stack / HA 的每個成員各一筆）。"""
     kind: str                        # Switch / WLC / FortiGate
     host: str                        # 已補齊的 Hostname（群組成員 = 首列 Hostname）
     pos: str                         # 群組內位置：成員 N（Stack）/ 機箱 N（HA）；單機為空
@@ -2353,6 +2327,7 @@ class MasterRow:
 
 @dataclass
 class CompareResult:
+    """維護設備比對的完整結果：各明細分頁與設備總表（含要標的顏色）。"""
     old: ReportData
     new: ReportData
     sheets: Dict[str, List[Dict[str, str]]]      # 明細分頁名稱 → 資料列
@@ -2636,6 +2611,7 @@ def _ap_key(ap: Dict[str, str]) -> Tuple:
 
 def _diff_aps(old: ReportData, new: ReportData, sheets: Dict[str, List[Dict[str, str]]]
               ) -> Tuple[Dict[int, Mark], List[Tuple[Dict[str, str], Mark]]]:
+    """比對兩季的 AP：依序用序號、MAC、名稱對應，分成新增、移除、換機（同名不同序號）、改名；同一季重複出現的列入需人工確認。"""
     review = sheets["需人工確認"]
     marks: Dict[int, Mark] = {}
     mk = lambda a: marks.setdefault(id(a), Mark())
@@ -2730,6 +2706,7 @@ def compare_reports(old_path: str, new_path: str) -> CompareResult:
 
 
 def _summary_rows(result: CompareResult) -> List[List[str]]:
+    """比對報表「摘要」分頁的內容：（項目, 數量, 顏色說明）。"""
     d, a = result.device_stats(), result.ap_stats()
     items = len(result.sheets["欄位異動"])
     side = lambda r: f"{r.name}（{len(r.devices)} 台設備、{len(r.aps)} 支 AP）"
@@ -2884,7 +2861,7 @@ def default_compare_name(old_path: str, new_path: str) -> str:
 
 
 # ==============================================================================
-# 15-1. 介面健康檢查（V24）：各平台介面計數器 → 問題介面判斷
+# 15-1. 介面健康檢查：各平台介面計數器 → 問題介面判斷
 # ==============================================================================
 #
 # 各平台資料來源（缺少的指令只會讓對應欄位空白，不會中斷；報表「平台與指令」分頁同步列出）：
@@ -2929,24 +2906,14 @@ DOC_DROPS = "https://www.cisco.com/c/en/us/support/docs/switches/catalyst-9600-s
 DOC_FLAP = "https://www.cisco.com/c/en/us/support/docs/switches/catalyst-9500-series-switches/218397-troubleshoot-port-flaps-on-catalyst-9000.html"
 DOC_STOMP = "https://www.cisco.com/c/en/us/support/docs/switches/nexus-9000-series-switches/216239-nexus-9000-cloud-scale-asic-crc-identifi.html"
 DOC_CX_INT = "https://arubanetworking.hpe.com/techdocs/AOS-CX/10.14/HTML/fundamentals_6300-6400/Content/Chp_IfaceCfg/Iface_cmds/sho-int-10.htm"
-DOC_CX_CRC = "https://arubanetworking.hpe.com/techdocs/new-central/content/alerts/switch-alerts/interface-crc-error.htm"
 DOC_C1300 = "https://www.cisco.com/c/en/us/td/docs/switches/campus-lan-switches-access/Catalyst-1200-and-1300-Switches/cli/C1300-cli/ethernet-configuration-commands.html"
 DOC_FGT_NIC = "https://docs.fortinet.com/document/fortigate/7.4.3/administration-guide/306050"
-DOC_FGT_CRC = "https://community.fortinet.com/t5/FortiGate/Technical-Tip-CRC-Errors-troubleshooting/ta-p/265309"
-DOC_FGT_PHY = "https://docs.fortinet.com/document/fortigate/8.0.0/administration-guide/969232"
 DOC_WLC = "https://www3-realm.cisco.com/en/US/docs/wireless/controller/7.5/command/reference/cr75_chapter_011.html"
 DOC_DOM = "https://www.cisco.com/c/en/us/support/docs/ios-nx-os-software/ios-xe-17/226619-troubleshoot-transceivers-in-cisco-ios.html"
 DOC_DOM_LEVEL = "https://documentation.meraki.com/Switching/MS_-_Switches/Operate_and_Maintain/How-Tos/Digital_Optical_Monitoring"
-DOC_DOM_CX = ("https://arubanetworking.hpe.com/techdocs/AOS-CX/10.14/HTML/fundamentals_6200/Content/Chp_IfaceCfg/"
-              "Iface_cmds/sho-int-tra-10.htm")
-DOC_DOM_C1300 = ("https://www.cisco.com/c/en/us/td/docs/switches/campus-lan-switches-access/Catalyst-1200-and-1300-Switches/"
-                 "cli/C1300-cli/phy-diagnostics-commands.html")
-DOC_DOM_FGT = "https://docs.fortinet.com/document/fortigate/7.6.1/administration-guide/620045"
 DOC_LINK_BUDGET = ("https://www.cisco.com/c/en/us/support/docs/optical-networking/"
                    "ons-15454-sonet-multiservice-provisioning-platform-mspp/27042-max-att-27042.html")
 DOC_CDP = "https://www.cisco.com/E-Learning/bulk/public/tac/cim/cib/using_cisco_ios_software/cmdrefs/show_cdp_neighbors.htm"
-DOC_CX_LLDP = ("https://arubanetworking.hpe.com/techdocs/AOS-CX/10.14/HTML/fundamentals_6200/Content/Chp_Dev_disc/"
-               "LLDP_cmds/sho-lld-nei-inf-10.htm")
 # Rx 餘裕：距模組 Low Warn 門檻不到此值（dB）時列「注意」。依 Cisco 27042 的系統餘裕
 # 「patch cords, cable bend, unpredictable optical attenuation events … around 3dB」
 DOM_RX_MARGIN_DB = 3.0
@@ -3051,22 +3018,24 @@ ERRDIS_REASON_LOG_RE = re.compile(r"%PM-\d-ERR_DISABLE:\s*(\S+) error detected o
 FLAP_RE = re.compile(r"%LINK-3-UPDOWN: Interface (\S+?), changed state to down"
                      r"|%ETHPORT-5-IF_DOWN_\w+: Interface (\S+?) is down")
 
+# 計數器的數字：64 位元最多 20 位。限制長度並且不從數字中間開始找，遇到超長的亂碼數字才不會卡住
+CNT = r"(?<!\d)\d{1,20}"
 # show interfaces 計數器：(欄位, Regex)。IOS 以逗號分隔，NX-OS 以空白分隔，兩者共用
 IFACE_COUNTERS = [
-    ("in_pkts", r"(\d+) (?:packets input|input packets)"),
-    ("out_pkts", r"(\d+) (?:packets output|output packets)"),
-    ("out_bytes", r"\d+ (?:packets output|output packets),?\s+(\d+) bytes"),
-    ("runts", r"(\d+) runts"), ("giants", r"(\d+) giants"), ("crc", r"(\d+) CRC"),
-    ("in_errors", r"(\d+) input errors?\b"), ("frame", r"(\d+) frame\b"), ("overrun", r"(\d+) overrun\b"),
-    ("ignored", r"(\d+) ignored"), ("no_buffer", r"(\d+) no buffer"),
-    ("out_errors", r"(\d+) output errors?\b"), ("collisions", r"(\d+) collisions?\b"),
-    ("late_col", r"(\d+) late collisions?\b"), ("resets", r"(\d+) interface resets"),
-    ("stomped", r"(\d+) Stomped CRC"), ("out_drops", r"Total output drops: (\d+)|(\d+) output discard"),
+    ("in_pkts", rf"({CNT}) (?:packets input|input packets)"),
+    ("out_pkts", rf"({CNT}) (?:packets output|output packets)"),
+    ("out_bytes", rf"{CNT} (?:packets output|output packets),?\s+({CNT}) bytes"),
+    ("runts", rf"({CNT}) runts"), ("giants", rf"({CNT}) giants"), ("crc", rf"({CNT}) CRC"),
+    ("in_errors", rf"({CNT}) input errors?\b"), ("frame", rf"({CNT}) frame\b"), ("overrun", rf"({CNT}) overrun\b"),
+    ("ignored", rf"({CNT}) ignored"), ("no_buffer", rf"({CNT}) no buffer"),
+    ("out_errors", rf"({CNT}) output errors?\b"), ("collisions", rf"({CNT}) collisions?\b"),
+    ("late_col", rf"({CNT}) late collisions?\b"), ("resets", rf"({CNT}) interface resets"),
+    ("stomped", rf"({CNT}) Stomped CRC"), ("out_drops", rf"Total output drops: ({CNT})|({CNT}) output discard"),
 ]
 IFACE_COUNTER_RES = [(k, re.compile(p, re.I)) for k, p in IFACE_COUNTERS]
 LAST_CLEAR_RE = re.compile(r'Last clearing of "show interfaces?" counters (\S+)', re.I)
-DUPLEX_RE = re.compile(r"^\s*(full|half|auto)-duplex,\s*([^,\n]+)", re.I | re.M)
-DESC_RE = re.compile(r"^\s*Description:\s*(.*)$", re.M)
+DUPLEX_RE = re.compile(r"^[ \t]*(full|half|auto)-duplex,\s*([^,\n]+)", re.I | re.M)
+DESC_RE = re.compile(r"^[ \t]*Description:[ \t]*(.*)$", re.M)
 
 
 def fmt_ratio(x: float) -> str:
@@ -3139,6 +3108,7 @@ class Finding:
 
 @dataclass
 class IfaceRow:
+    """一個實體介面：狀態、計數器、光模組讀值與判斷結果（各平台 collector 產生，evaluate_interface 判斷）。"""
     name: str                        # 縮寫（Gi1/0/1）；其他平台用原名（1/1/1、port1、Port 1）
     desc: str = ""
     status: str = ""                 # connected / notconnect / err-disabled / disabled
@@ -3176,6 +3146,7 @@ class IfaceRow:
 
 @dataclass
 class HealthDevice:
+    """一台設備的介面健康檢查結果。"""
     host: str
     ip: str
     model: str
@@ -3256,6 +3227,7 @@ def _num(token: str) -> Optional[float]:
 
 @dataclass
 class DomReading:
+    """光模組的一項讀值（溫度、電壓、Tx bias、Tx / Rx 光功率其中之一）與模組自帶的門檻。"""
     value: Optional[float] = None
     flag: str = ""                   # high alarm / high warning / low warning / low alarm / warning / error
     limits: Optional[Tuple[float, float, float, float]] = None     # High Alarm, High Warn, Low Warn, Low Alarm
@@ -3345,9 +3317,9 @@ def parse_aoscx_transceiver(text: str) -> Dict[str, Dict[str, DomReading]]:
     for i, m in enumerate(heads):
         block = text[m.end():heads[i + 1].start() if i + 1 < len(heads) else len(text)]
         dom = out.setdefault(m.group(1), {})
-        for label, pat in (("temp", r"Temperature\s*:\s*(-?[\d.]+)\s*C"), ("volt", r"Voltage\s*:\s*([\d.]+)\s*V"),
-                           ("bias", r"Tx Bias\s*:\s*([\d.]+)\s*mA"),
-                           ("rx", r"Rx Power\s*:.*?(-?[\d.]+)\s*dBm"), ("tx", r"Tx Power\s*:.*?(-?[\d.]+)\s*dBm")):
+        for label, pat in (("temp", rf"Temperature\s*:\s*(-?{NUM})\s*C"), ("volt", rf"Voltage\s*:\s*({NUM})\s*V"),
+                           ("bias", rf"Tx Bias\s*:\s*({NUM})\s*mA"),
+                           ("rx", rf"Rx Power\s*:.*?(-?{NUM})\s*dBm"), ("tx", rf"Tx Power\s*:.*?(-?{NUM})\s*dBm")):
             v = rsearch(rf"^[ \t]*{pat}", block, default="")
             if v:
                 dom[label] = DomReading(float(v))
@@ -3842,6 +3814,7 @@ def count_link_flaps(log_text: str) -> Counter:
 
 
 def _collect_cisco(parser: "BaseParser", dev_type: str, model: str) -> Tuple[List[IfaceRow], bool]:
+    """IOS / IOS-XE / C9800 / NX-OS：合併 show interfaces、status、counters errors、err-disabled 與光模組。"""
     status = parse_interfaces_status(parser.cmd("show interfaces status"))
     rows = parse_show_interfaces(parser.cmd("show interfaces"))
     for key, st in status.items():                     # 只有 status 的介面也列出
@@ -3902,11 +3875,11 @@ CX_STAT_RE = re.compile(r"^[ \t]*(Packets|Bytes|Dropped|Errors|CRC/FCS|Collision
 CX_STAT_MAP = {("Packets", 0): "in_pkts", ("Packets", 1): "out_pkts", ("Bytes", 1): "out_bytes",
                ("Dropped", 1): "out_drops", ("Errors", 0): "in_errors", ("Errors", 1): "out_errors",
                ("CRC/FCS", 0): "crc", ("Collision", 1): "collisions", ("Runts", 0): "runts", ("Giants", 0): "giants"}
-CX_OLD_RX = [("in_pkts", r"(\d+) input packets"), ("in_errors", r"(\d+) input errors?\b"),
-             ("crc", r"(\d+) CRC/FCS")]
-CX_OLD_TX = [("out_pkts", r"(\d+) output packets"), ("out_bytes", r"output packets\s+(\d+) bytes"),
-             ("out_errors", r"(\d+) (?:input|output) errors?\b"), ("out_drops", r"(\d+) dropped"),
-             ("collisions", r"(\d+) collisions?\b")]
+CX_OLD_RX = [("in_pkts", rf"({CNT}) input packets"), ("in_errors", rf"({CNT}) input errors?\b"),
+             ("crc", rf"({CNT}) CRC/FCS")]
+CX_OLD_TX = [("out_pkts", rf"({CNT}) output packets"), ("out_bytes", rf"output packets\s+({CNT}) bytes"),
+             ("out_errors", rf"({CNT}) (?:input|output) errors?\b"), ("out_drops", rf"({CNT}) dropped"),
+             ("collisions", rf"({CNT}) collisions?\b")]
 
 
 def _cx_status(admin_up: bool, oper_up: bool, info: str, row: IfaceRow):
@@ -3921,6 +3894,7 @@ def _cx_status(admin_up: bool, oper_up: bool, info: str, row: IfaceRow):
 
 
 def parse_aoscx_interfaces(text: str) -> Dict[str, IfaceRow]:
+    """AOS-CX show interface（現行的統計表格，或舊版 10.0x 的 Rx / Tx 兩段格式）→ {介面: IfaceRow}。"""
     rows: Dict[str, IfaceRow] = {}
     heads = list(CX_IFACE_RE.finditer(text))
     for i, m in enumerate(heads):
@@ -3976,6 +3950,7 @@ def parse_aoscx_brief(text: str) -> Dict[str, Dict[str, str]]:
 
 
 def _collect_aoscx(parser: "BaseParser", dev_type: str, model: str) -> Tuple[List[IfaceRow], bool]:
+    """AOS-CX：show interface 為主，show interface brief 補類型、VLAN、說明與速度。"""
     rows = parse_aoscx_interfaces(health_cmd(parser, "show interface"))
     for name, b in parse_aoscx_brief(health_cmd(parser, "show interface brief")).items():
         row = rows.get(name)
@@ -4005,7 +3980,7 @@ def _collect_aoscx(parser: "BaseParser", dev_type: str, model: str) -> Tuple[Lis
 C1300_KV = {"fcs errors": "crc", "single collision frames": "col_single", "multiple collision frames": "col_multi",
             "late collisions": "late_col", "excessive collisions": "col_excess", "oversize packets": "giants",
             "internal mac rx errors": "in_errors", "symbol errors": "symbol"}
-C1300_KV_RE = re.compile(r"^[ \t]*([A-Za-z][A-Za-z /]*?)[ \t]*:[ \t]*(\d+)[ \t]*$")
+C1300_KV_RE = re.compile(r"^[ \t]*([A-Za-z](?:[A-Za-z/]| {1,3}(?=[A-Za-z/]))*)[ \t]*:[ \t]*(\d+)[ \t]*$")
 
 
 def parse_c1300_status(text: str) -> Dict[Tuple[str, str], Dict[str, str]]:
@@ -4045,6 +4020,7 @@ def parse_c1300_counters(text: str) -> Dict[Tuple[str, str], Dict[str, int]]:
 
 
 def _collect_c1300(parser: "BaseParser", dev_type: str, model: str) -> Tuple[List[IfaceRow], bool]:
+    """C1300：合併 status、counters（彙整或逐 port 執行都可）、err-disable 與光模組。"""
     status = parse_c1300_status(health_cmd(parser, "show interfaces status"))
     texts = [health_cmd(parser, "show interfaces counters")] + \
         [out for _, out in health_cmd_all(parser, "show interfaces counters")]
@@ -4077,7 +4053,7 @@ def _collect_c1300(parser: "BaseParser", dev_type: str, model: str) -> Tuple[Lis
 #   depending on the interface driver」），格式有「Rx_CRC_Errors   :0」與「Rx_Packets=5685708」兩種；
 #   欄位名稱轉小寫、非英數轉底線後比對，依序取第一個出現的別名。
 FGT_PHYS_RE = re.compile(r"^[ \t]*==\[([^\]\n]+)\][ \t]*$", re.M)
-FGT_KV_RE = re.compile(r"^[ \t]*([A-Za-z][\w .\-/]*?)[ \t]*[:=][ \t]*(\S[^\n]*?)[ \t]*$", re.M)
+FGT_KV_RE = re.compile(r"^[ \t]*([A-Za-z](?:[\w.\-/]| {1,3}(?=[\w.\-/]))*)[ \t]*[:=][ \t]*(\S[^\n]*)$", re.M)
 FGT_WORD_RE = re.compile(r"^[ \t]*(Speed|Duplex|Link|State)[ \t]+(\w+)[ \t]*$", re.M | re.I)
 # igb 等驅動（get hardware nic mgmt / ha）沒有冒號：「Rx_CRC_Errors       0」「Link                down」
 FGT_WS_RE = re.compile(r"^[ \t]*([A-Za-z][\w/\-]*)[ \t]+([^\s:=]\S*)[ \t]*$", re.M)
@@ -4115,6 +4091,7 @@ def parse_fgt_physical(text: str) -> Dict[str, Dict[str, str]]:
 
 
 def parse_fgt_nic(text: str) -> Dict[str, object]:
+    """FortiGate 單一介面的 get hardware nic 輸出 → 計數器、連線狀態、速度與雙工（各驅動的欄位名稱不同，用別名對應）。"""
     fields: Dict[str, str] = {}
     for m in FGT_KV_RE.finditer(text):
         fields.setdefault(_fgt_key(m.group(1)), m.group(2).strip())
@@ -4138,6 +4115,7 @@ def parse_fgt_nic(text: str) -> Dict[str, object]:
 
 
 def _collect_fortigate(parser: "BaseParser", dev_type: str, model: str) -> Tuple[List[IfaceRow], bool]:
+    """FortiGate：實體介面清單 + 每個介面的 nic 計數器 + 光模組。"""
     phys = parse_fgt_physical(parser.cmd("get system interface physical"))
     nics: Dict[str, Dict] = {}
     for prefix in ("diagnose hardware deviceinfo nic", "get hardware nic"):
@@ -4187,6 +4165,7 @@ AIREOS_STAT_RES = [
 
 
 def parse_aireos_stats(text: str) -> Tuple[Dict[str, int], str]:
+    """AireOS show stats port detailed 的一個 port → （計數器, 計數器清除時間）。"""
     cnt: Dict[str, int] = {}
     for key, pat in AIREOS_STAT_RES:
         m = re.search(pat, text, re.I)
@@ -4203,6 +4182,7 @@ def parse_aireos_stats(text: str) -> Tuple[Dict[str, int], str]:
 
 
 def _collect_aireos(parser: "BaseParser", dev_type: str, model: str) -> Tuple[List[IfaceRow], bool]:
+    """AireOS：show port summary 的狀態 + show stats port detailed 的計數器。"""
     rows: Dict[str, IfaceRow] = {}
     # 欄位順序（各版本相同）：Pr / Type / STP Stat / Admin Mode / Physical Mode / Physical Status / Link Status …
     for v in fixed_columns(health_cmd(parser, "show port summary")):
@@ -4326,9 +4306,10 @@ class FiberLink:
 
 @dataclass
 class HealthResult:
+    """整批 Log 的介面健康檢查結果：設備、光纖鏈路、Log 事件。"""
     devices: List[HealthDevice]
     links: List[FiberLink] = field(default_factory=list)
-    log: Optional["LogEventResult"] = None        # Log 事件（V28）
+    log: Optional["LogEventResult"] = None        # Log 事件
 
     def stats(self) -> Dict[str, int]:
         out = {"嚴重": 0, "警告": 0, "注意": 0, "正常": 0, "無介面資料": 0, "此平台未支援": 0}
@@ -4494,6 +4475,7 @@ def analyze_health(folder: str, log: Callable[[str], None] = print,
 
 
 def health_log_lines(hr: HealthResult) -> List[str]:
+    """介面健康檢查的執行 Log：每台一行結果，最後是各等級台數。"""
     lines = []
     for d in hr.devices:
         if not d.supported or not d.has_data:
@@ -4575,6 +4557,7 @@ def _num_cell(x: Optional[float]):
 
 
 def _link_rows(hr: HealthResult) -> List[List]:
+    """「光纖鏈路」分頁：一對光纖一列，兩端光功率、損耗與說明。"""
     rows = []
     for k in hr.links:
         a, b = k.a_row, k.b_row
@@ -4592,6 +4575,7 @@ def _link_rows(hr: HealthResult) -> List[List]:
 
 
 def build_health_sheets(hr: HealthResult) -> Dict[str, Sheet]:
+    """介面健康檢查報表的各分頁內容（顏色與欄寬在 _decorate_health）。"""
     summary = [[d.host, d.ip, d.model, ", ".join(d.serials), d.dev_type, d.result,
                 *([d.count(LV_CRIT), d.count(LV_WARN), d.count(LV_NOTE), len(d.rows),
                    sum(1 for r in d.rows if r.status == "connected")] if d.has_data else [""] * 5),
@@ -4617,6 +4601,7 @@ def build_health_sheets(hr: HealthResult) -> Dict[str, Sheet]:
 
 
 def _decorate_health(hr: HealthResult):
+    """回傳替介面健康檢查報表上色、設欄寬、加超連結的函式（給 write_workbook 逐分頁呼叫）。"""
     from openpyxl.worksheet.hyperlink import Hyperlink
     fill = lambda hex_: PatternFill("solid", fgColor=hex_)
     name_fill = {v: LEVEL_FILL[k] for k, v in LEVEL_NAME.items()}
@@ -4720,7 +4705,7 @@ def default_health_name() -> str:
 
 
 # ==============================================================================
-# 15-2. 介面健康檢查比對（V24）：上季 / 本季兩份介面健康檢查報表 → 計數器增量
+# 15-2. 介面健康檢查比對：上季 / 本季兩份介面健康檢查報表 → 計數器增量
 # ==============================================================================
 #
 # 計數器是「上次清除以來」的累計值，單看一份報表分不出是舊錯誤還是仍在增加，兩季相減才知道：
@@ -4859,6 +4844,7 @@ def load_health_report(path: str) -> HealthReport:
 
 @dataclass
 class IfaceDelta:
+    """同一個介面兩季之間的差異。"""
     host: str
     iface: str
     category: str                    # HC_ORDER 之一；空白 = 無變化；新增介面 / 移除介面
@@ -4885,6 +4871,7 @@ class IfaceDelta:
 
 @dataclass
 class DeviceDelta:
+    """兩季對到的同一台設備，以及它所有介面的差異。"""
     host: str
     ip: str
     model: str
@@ -4909,6 +4896,7 @@ class DeviceDelta:
 
 @dataclass
 class HealthCompareResult:
+    """介面健康比對的完整結果。"""
     old: HealthReport
     new: HealthReport
     devices: List[DeviceDelta]
@@ -4925,6 +4913,7 @@ class HealthCompareResult:
 
 
 def _match_devices(old: HealthReport, new: HealthReport) -> List[DeviceDelta]:
+    """兩季的設備配對：先序號，再 Hostname，最後 OOB IP；上季的一台只會配到一次。"""
     by_sn = {s: d for d in old.devices for s in d.serials}
     by_host = {d.host.lower(): d for d in old.devices}
     by_ip = {d.ip: d for d in old.devices if d.ip not in ("", "N/A")}
@@ -4962,6 +4951,7 @@ def _state_issue(row: Dict[str, object]) -> bool:
 
 
 def _reset_reason(prev: Dict[str, object], cur: Dict[str, object]) -> str:
+    """判斷計數器在兩季之間是否歸零過（清除時間變短、或數字變小），回傳原因；沒有歸零為空字串。"""
     p_age, c_age = parse_age(prev.get("計數器清除")), parse_age(cur.get("計數器清除"))
     if p_age is not None and c_age is not None:
         if p_age != float("inf") and c_age == float("inf"):
@@ -4978,6 +4968,7 @@ def _reset_reason(prev: Dict[str, object], cur: Dict[str, object]) -> str:
 
 def _compare_iface(host: str, iface: str, prev: Dict[str, object], cur: Dict[str, object],
                    drops_in_bytes: bool) -> IfaceDelta:
+    """比對同一個介面的兩季資料：計數器增量、狀態變化，決定分類（持續增加 / 新出現 / 已改善…）與等級。"""
     item = IfaceDelta(host, iface, "", LV_OK, prev, cur)
     item.reset = _reset_reason(prev, cur)
     counters: Dict[str, int] = {}
@@ -5080,6 +5071,7 @@ HC_NOTES = [
 
 
 def build_health_compare_sheets(result: HealthCompareResult) -> Dict[str, Sheet]:
+    """介面健康比對報表的各分頁內容（顏色在 _decorate_health_compare）。"""
     cell = lambda row, col: _cell_text(row.get(col)) if row else ""
     summary = []
     for d in result.devices:
@@ -5124,6 +5116,7 @@ def build_health_compare_sheets(result: HealthCompareResult) -> Dict[str, Sheet]
 
 
 def _decorate_health_compare(result: HealthCompareResult):
+    """回傳替介面健康比對報表上色、設欄寬的函式（給 write_workbook 逐分頁呼叫）。"""
     fill = lambda hex_: PatternFill("solid", fgColor=hex_)
     name_fill = {v: LEVEL_FILL[k] for k, v in LEVEL_NAME.items() if k}
     name_fill.update({"無介面資料": FILL_NODATA, "此平台未支援": FILL_NODATA})
@@ -5251,26 +5244,27 @@ def compare_any(old_path: str, new_path: str) -> AnyCompare:
 
 
 # ==============================================================================
-# 15-3. 拓樸解析（V27，V29 ~ V31 改版）：CDP / LLDP 鄰居 + Port-channel / vPC → 設備拓樸圖（可互動的單一 HTML）
+# 15-3. 拓樸解析：CDP / LLDP 鄰居 + Port-channel / vPC → 設備拓樸圖（可互動的單一 HTML）
 # ==============================================================================
 #
 # 資料來源（鄰居解析與介面健康檢查共用）：
 #   Cisco IOS / IOS-XE / C9800 / NX-OS  show cdp neighbors detail、show lldp neighbors detail
 #   Cisco AireOS / C1300                show cdp neighbors detail（Cisco CDP 標準格式）
 #   Aruba AOS-CX                        show lldp neighbor-info detail（或 show lldp neighbor-info 表格）
-#   FortiGate                           尚未支援（由連到它的交換器那端畫出連線）
+#   FortiGate                           沒有鄰居表可解析，由連到它的交換器那端畫出連線
 # 對應方式：鄰居名稱（去網域、去 NX-OS「(序號)」）→ Hostname；對不到再用 IP（管理 IP / 設定的介面 IP）、
 #   LLDP Chassis id（設備 MAC）、CDP Device ID 內的序號。對不到的鄰居列為「未收 Log」設備。
 #
-# V29：
+# 畫圖的原則：
 #   1. 只畫網路設備（防火牆、路由器、交換器、WLC）。AP / 電話 / 終端依類型收在所接的交換器上；
 #      名稱只有 MAC、也沒有平台 / 描述的鄰居（多半是電腦網卡自己送的 LLDP）歸為「只有 MAC」，預設不顯示。
-#   2. 鄰居身分以完整 MAC / 完整名稱判斷：舊版以第一個「.」切開名稱，aabb.cc10.0001 只剩 aabb，
-#      同廠牌的不同電腦會被併成一台（圖上出現一個 MAC 連到幾十台交換器）。
+#   2. 鄰居身分以完整 MAC / 完整名稱判斷，不可只取第一個「.」前面：aabb.cc10.0001 會只剩 aabb，
+#      同廠牌的不同電腦就被併成一台（圖上出現一個 MAC 連到幾十台交換器）。
 #   3. Port-channel（show etherchannel summary / show port-channel summary / running-config / show interfaces）
 #      與 vPC（show vpc、running-config）、AOS-CX VSX：同一組 Po 的線合成一條，vPC 兩台畫成一對。
-#   4. 層級（邊界 / 核心 / 匯聚 / 存取）：名稱關鍵字 → 型號 → 連線位置，依 Cisco 三層式與 Spine-Leaf 架構。
-# V30：防火牆 HA（_find_ha）、C9800 HA SSO 備機（base_host）、vPC 提醒（_vpc_notices）；別的據點的核心歸在邊界。
+#   4. 層級（邊界 / 核心 / 匯聚 / 存取）：名稱關鍵字 → 型號 → 連線位置，依 Cisco 三層式與 Spine-Leaf 架構；
+#      別的據點的核心歸在邊界。
+#   5. 防火牆 HA 兩台畫成一對（_find_ha）；C9800 HA SSO 的備機併回主機（base_host）；vPC 設定提醒見 _vpc_notices。
 # 鄰居關係檢查（CDP 兩端都有回報時）：Native VLAN、Duplex 兩端不一致 → 該連線標示「注意」
 #   （Cisco 對應系統訊息 %CDP-4-NATIVE_VLAN_MISMATCH、%CDP-4-DUPLEX_MISMATCH）；
 #   Port-channel 成員沒有綁定（suspended / individual）、只有一端設 Port-channel → 也標示「注意」。
@@ -5290,7 +5284,6 @@ TOPO_ROLE_NAME = {"firewall": "防火牆", "router": "路由器", "switch": "交
                   "ap": "AP", "phone": "IP 電話", "host": "伺服器 / 終端", "other": "其他", "mac": "只有 MAC"}
 TOPO_INFRA_ROLES = ("firewall", "router", "switch", "wlc")     # 畫成節點；其他收在所接的交換器上
 TOPO_END_ORDER = ("ap", "phone", "host", "other", "mac")
-TIER_NAME = {"edge": "邊界 / 服務", "core": "核心 / Spine", "dist": "匯聚 / Leaf", "access": "存取"}
 CONFIG_IP_RE = re.compile(rf"^[ \t]*(?:ip address|ipv4 address|set ip)[ \t]+({IPV4})", re.M | re.I)
 # 「名稱就是一個 MAC」：整串都是 MAC 才算（LAB-FACADE-12-34 這種剛好湊滿 12 個十六進位字元的主機名稱不算）
 MAC_NAME_RE = re.compile(r"(?:[0-9a-f]{4}\.){2}[0-9a-f]{4}|(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}|[0-9a-f]{12}|"
@@ -5761,6 +5754,7 @@ class _Externals:
         self.by_id: Dict[Tuple[str, str], List[Dict]] = {}
 
     def get(self, n: Neighbor) -> Dict:
+        """鄰居 → 圖上的設備：同一台設備從不同交換器看到時要回傳同一個物件（名稱 → IP → MAC 依序比對，都沒有才新增）。"""
         role = neighbor_role(n) if neighbor_identified(n) else "mac"
         if base_host(n.name) != n.name:                       # X-stby：和主機 X 算同一套
             n = replace(n, name=base_host(n.name))
@@ -6158,6 +6152,7 @@ def build_topology(results: List["FileResult"]) -> Dict:
 
 
 def topology_log_lines(topo: Dict) -> List[str]:
+    """拓樸解析的執行 Log：台數、連線數、提醒，以及哪些設備少收了指令。"""
     st = topo["stats"]
     lines = [f"拓樸解析完成：{st['managed']} 台有 Log 的設備、{st['external']} 台未收 Log 的網路設備、"
              f"{st['links']} 條設備間連線（Port-channel {st['lags']} 組、vPC / VSX {st['pairs']} 對）"]
@@ -7845,7 +7840,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
 
 
 # ==============================================================================
-# 15-4. Log 事件（V28）：show logging 交叉分析
+# 15-4. Log 事件：show logging 交叉分析
 # ==============================================================================
 #
 # show logging 依「訊息代碼」歸類，再和其他資料交叉比對；結果放在介面健康檢查報表的
@@ -7856,7 +7851,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
 #   - 交叉比對：介面健康（CRC / 光功率 / 目前狀態）、CDP / LLDP 對端同時間的 Log、拓樸解析、
 #     維護報表（CPU / 電源 / 風扇）、show version（uptime / reload reason）、事件前的設定變更 / shutdown
 #   - 一般 port（接電腦等終端）只在 10 分鐘內反覆斷線才列，電腦開關機造成的上下線不列；每台最多 LOG_MAX_ROWS 列
-# 第一版支援 Cisco IOS / IOS-XE（含 C9800）與 NX-OS，其他平台在「Log 事件統計」標示。
+# 目前支援 Cisco IOS / IOS-XE（含 C9800）與 NX-OS；其他平台不解析，在「Log 事件統計」標示。
 # 時間：IOS 預設沒有年份，以 show clock 的年份（沒有就用今天）由新往舊推算跨年；
 #       時間戳記前的 * = 時間不可信、. = NTP 未同步（Cisco show clock），跨設備的「同時發生」只作參考。
 
@@ -7874,13 +7869,9 @@ LOG_AUTH_MIN = 10                  # 同一來源認證失敗 ≥ 10 次才列
 LOG_CPU_HIGH = 80                  # CPU ≥ 80% 時在判斷中提到
 LOG_INFRA_ROLES = {"switch", "router", "wlc", "firewall", "ap"}
 
-DOC_NX_FLAP = ("https://www.cisco.com/c/en/us/support/docs/switches/nexus-9000-series-switches/"
-               "221572-troubleshoot-link-flap-issue-on-nexus-90.html")
-DOC_MACFLAP = "https://www.cisco.com/c/en/us/support/docs/ip/syslog/221140-troubleshoot-mac-address-flap-notificati.html"
 DOC_MACLOOP = ("https://www.cisco.com/c/en/us/support/docs/lan-switching/spanning-tree-protocol-stp-8021d/"
                "221722-troubleshoot-mac-flaps-loop-on-cisco-cat.html")
 DOC_EIGRP_DOWN = "https://www.cisco.com/c/ja_jp/support/docs/ip/ip-routing/eigrp-neighbor-down.html"
-DOC_OSPF_DOWN = "https://www.cisco.com/c/ja_jp/support/docs/ip/ip-routing/ospf-neighbor-down.html"
 DOC_POE = ("https://www.cisco.com/c/en/us/support/docs/switches/catalyst-9200-series-switches/"
            "215636-troubleshooting-power-over-ethernet-poe.html")
 DOC_CLOCK = "https://www.cisco.com/E-Learning/bulk/public/tac/cim/cib/using_cisco_ios_software/cmdrefs/show_clock.htm"
@@ -7922,7 +7913,7 @@ LOG_RE = {k: re.compile(v) for k, v in {                     # classify_log 用�
     "ospf": r"Nbr (\S+) on (\S+?),? (?:from \S+ to (\w+)(?:,\s*(.*))?|went (\w+))",
     "eigrp": r"Neighbor (\S+) \((\S+?)\) is (\w+):?\s*(.*)",
     "hsrp": r"(\S+) Grp (\d+) state (\w+) -> (\w+)",
-    "sff": r"^(\S+?):\s*(.+?)\s+(alarm|warning);\s*Operating value:\s*([-\d.]+)",
+    "sff": rf"^(\S+?):\s*(.+?)\s+(alarm|warning);\s*Operating value:\s*(-?{NUM})",
     "nx_sfp": r"Interface (\S+?),\s*(.+)",
     "login_src": r"\[Source:\s*([^\]\s]+)",
     "login_user": r"\[user:\s*([^\]]*)\]",
@@ -7946,6 +7937,7 @@ ERRDIS_TEXT = {      # err-disable 原因 → (判斷, 建議)；原因名稱見
 
 @dataclass
 class LogLine:
+    """一筆 show logging 紀錄；cat / obj / data 由 classify_log 填入。"""
     stamp: tuple                     # (年或 None, 月, 日, 時, 分, 秒)；只有開機時間的 Log 為 ()
     sync: str                        # IOS 時間戳記前綴：* 時間不可信 / . NTP 未同步 / 空白 已同步
     fac: str
@@ -7976,6 +7968,7 @@ class LogInfo:
 
 @dataclass
 class LogEventRow:
+    """「Log 事件」分頁的一列 = 一台設備 × 一種事件 × 一個對象。"""
     level: int
     host: str
     ip: str
@@ -8325,6 +8318,7 @@ class _LogCtx:
         self.skipped_peer_boot = 0
 
     def add(self, r: "FileResult"):
+        """加入同一台設備的一份 Log（HA 主備各收一份時會有兩份）。"""
         self.sources.append(r.source)
         if self.info is None or (r.logs.total > self.info.total):
             self.info = r.logs
@@ -8379,6 +8373,7 @@ def _role_text(peer: Optional[Tuple[str, str, str]]) -> str:
 
 
 def _ev_flap(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> Optional[LogEventRow]:
+    """介面反覆 Up/Down：對照本端介面健康與對端同時間的紀錄，分出實體層問題、對端重開機、人為操作。一般終端 port 不列。"""
     key = iface_key(obj)
     link = [ln for ln in lines if not ln.data["proto"]]
     use = link if any(ln.data["down"] for ln in link) else lines        # 有 LINK 用 LINK，否則用 LINEPROTO
@@ -8453,6 +8448,7 @@ def _ev_flap(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> Optiona
 
 
 def _ev_errdis(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> LogEventRow:
+    """err-disable：目前仍關閉 → 嚴重；已恢復 → 注意。"""
     key, reasons = iface_key(obj), list(dict.fromkeys(ln.data["reason"] for ln in lines))
     row, peer = c.hrows.get(key), c.nbr(key)
     now = row is not None and row.status == "err-disabled"
@@ -8468,6 +8464,7 @@ def _ev_errdis(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> LogEv
 
 
 def _ev_pcsuspend(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> LogEventRow:
+    """Port-channel 成員被暫停：依設備給的原因說明是模式、速度還是對端不一致。"""
     whys = Counter(ln.data["why"] for ln in lines)
     why = whys.most_common(1)[0][0].lower()
     ev = ["原因：" + "、".join(f"{k} ×{v}" if v > 1 else k for k, v in whys.most_common(3))]
@@ -8487,6 +8484,7 @@ def _ev_pcsuspend(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> Lo
 
 
 def _ev_macflap(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> LogEventRow:
+    """MAC flapping：看兩個 port 各接什麼設備，分出無線漫遊（接 AP）與疑似迴圈（都接交換器）。"""
     a, b = lines[0].data["ports"]
     pa, pb = c.nbr(iface_key(a)), c.nbr(iface_key(b))
     roles = {p[0] if p else "" for p in (pa, pb)}
@@ -8507,6 +8505,7 @@ def _ev_macflap(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> LogE
 
 
 def _ev_cdp(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> LogEventRow:
+    """CDP 回報兩端 Native VLAN 或雙工不一致：再查拓樸解析與對端 Log 是否也有同樣結論。"""
     d, cat = lines[-1].data, lines[-1].cat
     ev = [f"本端 {d['local']}：{d['mine']}；對端 {d['peer']} {d['pport']}：{d['theirs']}"]
     notes = world["topo_notes"]().get((c.host.lower(), _port_key(d["local"])), [])
@@ -8523,6 +8522,7 @@ def _ev_cdp(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> LogEvent
 
 
 def _ev_route(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> Optional[LogEventRow]:
+    """EIGRP / OSPF / BGP 鄰居中斷：先看同時間有沒有介面中斷，沒有才往 CPU、Hold time、對端重啟判斷。"""
     downs = [ln for ln in lines if ln.data["down"]]
     if not downs:
         return None
@@ -8565,6 +8565,7 @@ def _ev_route(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> Option
 
 
 def _ev_hsrp(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> Optional[LogEventRow]:
+    """HSRP 切換：只看 Active 的得失，對照同時間的介面中斷與路由鄰居中斷。"""
     lost = [ln for ln in lines if ln.data["from"].lower() == "active"]
     gained = [ln for ln in lines if ln.data["to"].lower() == "active"]
     if not lost and not gained:
@@ -8591,6 +8592,7 @@ def _ev_hsrp(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> Optiona
 
 
 def _ev_stp(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> LogEventRow:
+    """STP Root 變更、Loop guard / Root guard 阻擋。"""
     vlans = sorted({ln.data["vlan"] for ln in lines}, key=natural_key)
     ev = [f"VLAN {', '.join(vlans[:10])}" + (f" 等 {len(vlans)} 個" if len(vlans) > 10 else "")]
     if obj == "Root 變更":
@@ -8609,6 +8611,7 @@ def _ev_stp(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> LogEvent
 
 
 def _ev_optic(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> LogEventRow:
+    """光模組超過門檻：對照目前讀值，分出仍異常、已恢復、未接線。"""
     d = lines[-1].data
     row = c.hrows.get(iface_key(d["port"]))
     vals = [ln.data["value"] for ln in lines if ln.data["value"] is not None]
@@ -8635,6 +8638,7 @@ def _ev_optic(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> LogEve
 
 
 def _ev_env(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> LogEventRow:
+    """電源 / 風扇 / 溫度告警：維護報表目前仍異常 → 嚴重；目前正常 → 注意。"""
     d = lines[-1].data
     col = {"電源": "Power Status", "風扇": "Fan Status"}.get(d["kind"], "")
     status = c.env_status(col, d["member"]) if col else ""
@@ -8651,6 +8655,7 @@ def _ev_env(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> LogEvent
 
 
 def _ev_restart(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> Optional[LogEventRow]:
+    """重開機、Stack 成員異動、HA 切換；有 reload 指令的視為人為。"""
     info = c.info
     base = ([f"uptime：{info.uptime}"] if info and info.uptime else []) + \
         ([f"Last reload reason：{info.reload_reason}"] if info and info.reload_reason else [])
@@ -8694,6 +8699,7 @@ def _ev_poe(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> LogEvent
 
 
 def _ev_auth(c: _LogCtx, obj: str, lines: List[LogLine], world: Dict) -> Optional[LogEventRow]:
+    """同一來源的登入 / SNMP 認證失敗，達 LOG_AUTH_MIN 次才列。"""
     if len(lines) < LOG_AUTH_MIN:
         return None
     stamped = sorted(ln.ts for ln in lines if ln.ts)
@@ -8844,7 +8850,7 @@ def build_log_events(results: List["FileResult"], devices: List["HealthDevice"])
         elif c.info and c.info.error:
             dev.notes.append(f"Log 事件解析失敗：{c.info.error}")
         else:
-            dev.notes.append("此平台第一版先不解析 Log 事件")
+            dev.notes.append("此平台尚未支援 Log 事件")
         all_rows.extend(dev.rows)
         out_devices.append(dev)
     all_rows.sort(key=lambda r: (_log_sort_key(r)[0], order.get(r.host, len(order)), r.host, *_log_sort_key(r)[1:]))
@@ -8919,6 +8925,7 @@ LOG_RULES = [
 
 
 def build_log_sheets(lr: Optional[LogEventResult]) -> Dict[str, Sheet]:
+    """「Log 事件」「Log 事件統計」「Log 事件規則」三個分頁的內容。"""
     events = [[LEVEL_NAME[r.level], r.host, r.ip, r.cat, r.obj, r.count, r.first, r.last,
                "\n".join(f"• {x}" for x in r.evidence), r.judgment, r.advice, r.sample, r.source]
               for r in (lr.rows if lr else [])]
@@ -8942,6 +8949,7 @@ def build_log_sheets(lr: Optional[LogEventResult]) -> Dict[str, Sheet]:
 
 
 def _decorate_log(name: str, ws, col: Dict[str, int], name_fill: Dict[str, str]):
+    """Log 事件三個分頁的欄寬、對齊與等級顏色。"""
     fill = lambda hex_: PatternFill("solid", fgColor=hex_)
     top = Alignment(wrap_text=True, vertical="top")
     if name == "Log 事件":
@@ -8990,12 +8998,14 @@ class CiscoParserApp:
     """
     操作流程：
       分析 Log    ：選擇資料夾 → 產生分析報表（背景執行緒解析）→ 選擇儲存路徑 → 輸出 Excel
+      介面健康檢查：同上，輸出介面健康檢查報表
+      拓樸解析    ：同上，輸出 HTML 並用瀏覽器開啟
       維護設備比對：選擇上季 / 本季報表 → 產生比對報表（背景執行緒比對）→ 選擇儲存路徑 → 輸出 Excel
 
-    執行緒模型（V19 修正）：
+    執行緒模型：
       背景執行緒只做「解析」與「寫檔」，所有 Tk 呼叫（文字框、進度條、對話框）
-      一律經由 _ui_queue 交給主執行緒的輪詢器處理；V18 在背景執行緒直接呼叫
-      filedialog / messagebox，Tkinter 非 thread-safe，有機率卡死或閃退。
+      一律經由 _ui_queue 交給主執行緒的輪詢器處理。Tkinter 不是 thread-safe，
+      在背景執行緒直接呼叫 filedialog / messagebox 會有機率卡死或閃退。
     """
 
     THEMES: Dict[str, Dict[str, str]] = {
@@ -9036,7 +9046,7 @@ class CiscoParserApp:
         self.mode = "analyze"                             # analyze / compare / health / topology
         self.health: Optional[HealthResult] = None
         self.topology: Optional[Dict] = None
-        self.with_health = tk.BooleanVar(value=True)       # 分析 Log 時同時產出介面健康檢查報表（V27）
+        self.with_health = tk.BooleanVar(value=True)       # 分析 Log 時同時產出介面健康檢查報表
         self._parsed: Optional[Tuple] = None              # (資料夾簽章, results, devices, aps)：同一批檔案只解析一次
         self._job_folder, self._job_with_health = "", False   # start_process 在主執行緒記下（背景執行緒不讀 Tk 變數）
         self.compare_result: Optional[CompareResult] = None
@@ -9083,7 +9093,7 @@ class CiscoParserApp:
         self.sep_top = tk.Frame(self.root, height=1)
         self.sep_top.pack(fill="x")
 
-        # 功能切換：分析 Log / 維護設備比對（V23）
+        # 功能切換標籤
         self.mode_outer = tk.Frame(self.root)
         self.mode_outer.pack(fill="x", padx=14, pady=(10, 0))
         self.mode_frame = tk.Frame(self.mode_outer, padx=1, pady=1)
@@ -9186,8 +9196,7 @@ class CiscoParserApp:
                 "btn_border": btn_border, "btn": btn}
 
     def set_mode(self, mode: str):
-        """切換「分析 Log」/「維護設備比對」/「介面健康檢查」；執行中不切換。
-        分析 Log 與介面健康檢查共用同一個 Log 資料夾欄位。"""
+        """切換四種功能；執行中不切換。除了維護設備比對，其他三種共用同一個 Log 資料夾欄位。"""
         if mode == self.mode or not self._btn_enabled:
             return
         self.mode = mode
@@ -9313,7 +9322,14 @@ class CiscoParserApp:
         self._ui_queue.put(("log", msg))
 
     def _poll_ui_queue(self):
-        lines = []
+        """
+        主執行緒每 100ms 處理一次背景執行緒送來的訊息。
+        存檔對話框開著時會停在 handler 裡，所以先把目前的 Log 寫上畫面再開；
+        handler 出錯也一定要排下一次並恢復按鈕，否則視窗會永遠停在執行中。
+        """
+        handlers = {"analyzed": self._on_analyzed, "compared": self._on_compared, "health": self._on_health,
+                    "topology": self._on_topology, "saved": self._on_saved}
+        lines: List[str] = []
         try:
             while True:
                 kind, value = self._ui_queue.get_nowait()
@@ -9321,22 +9337,25 @@ class CiscoParserApp:
                     lines.append(value)
                 elif kind == "progress":
                     self.progress.configure(value=value)
-                elif kind == "analyzed":
-                    self._on_analyzed()
-                elif kind == "compared":
-                    self._on_compared(value)
-                elif kind == "health":
-                    self._on_health(value)
-                elif kind == "topology":
-                    self._on_topology(value)
-                elif kind == "saved":
-                    self._on_saved(value)
+                else:
+                    self._show_log(lines)
+                    handlers[kind](value)
         except queue.Empty:
             pass
+        except Exception as e:
+            lines.append(f"[ERR] {type(e).__name__}: {e}")
+            self._set_run_btn_state(True)
+        finally:
+            self._show_log(lines)
+            self.root.after(100, self._poll_ui_queue)
+
+    def _show_log(self, lines: List[str]):
+        """把累積的訊息寫進 Log 文字框並清空。"""
         if lines:
             self.txt_log.insert(tk.END, "\n".join(lines) + "\n")
             self.txt_log.see(tk.END)
-        self.root.after(100, self._poll_ui_queue)
+            self.root.update_idletasks()
+            lines.clear()
 
     # ── 主流程 ───────────────────────────────────────────────────────────────
     def select_folder(self):
@@ -9350,6 +9369,7 @@ class CiscoParserApp:
             var.set(path)
 
     def start_process(self):
+        """按下執行：依目前的功能啟動對應的背景執行緒。"""
         if self.mode == "compare":
             self.start_compare()
             return
@@ -9385,19 +9405,25 @@ class CiscoParserApp:
             results = self._parse()
             self.log(f"解析完成：{len(self.devices)} 台設備、{len(self.aps)} 台 AP，"
                      f"耗時 {time.perf_counter() - t0:.2f} 秒")
-            if self._job_with_health:
-                self.health = build_health(results)
-                for line in health_log_lines(self.health):
-                    self.log(line)
         except Exception as e:
             self.devices, self.aps = [], []
             self.log(f"[ERR] {e}")
+            self._ui_queue.put(("analyzed", e))
+            return
+        if self._job_with_health:
+            try:
+                self.health = build_health(results)
+                for line in health_log_lines(self.health):
+                    self.log(line)
+            except Exception as e:                               # 維護報表照常輸出
+                self.health = None
+                self.log(f"[ERR] 介面健康檢查失敗，只輸出維護報表：{type(e).__name__}: {e}")
         self._ui_queue.put(("analyzed", None))
 
-    def _on_analyzed(self):
+    def _on_analyzed(self, error: Optional[Exception]):
         """主執行緒：詢問儲存路徑，再交由背景執行緒寫檔。"""
-        if not self.devices and not self.aps:
-            messagebox.showwarning("警告", "無可分析資料")
+        if error or (not self.devices and not self.aps):
+            messagebox.showwarning("警告", f"無可分析資料{('：' + str(error)) if error else ''}")
             self._set_run_btn_state(True)
             return
         path = filedialog.asksaveasfilename(initialfile=default_report_name(), defaultextension=".xlsx",
@@ -9427,7 +9453,7 @@ class CiscoParserApp:
             self._ui_queue.put(("saved", None))
         threading.Thread(target=_save, daemon=True).start()
 
-    # ── 介面健康檢查（V24）────────────────────────────────────────────────────
+    # ── 介面健康檢查────────────────────────────────────────────────────
     def _health_worker(self):
         """背景執行緒：分析資料夾並判斷介面（不碰任何 Tk 物件）。"""
         t0 = time.perf_counter()
@@ -9465,7 +9491,7 @@ class CiscoParserApp:
                 self._ui_queue.put(("saved", e))
         threading.Thread(target=_save, daemon=True).start()
 
-    # ── 拓樸解析（V27）────────────────────────────────────────────────────────
+    # ── 拓樸解析────────────────────────────────────────────────────────
     def _topology_worker(self):
         """背景執行緒：解析資料夾並建立拓樸（不碰任何 Tk 物件）。"""
         t0 = time.perf_counter()
@@ -9501,7 +9527,7 @@ class CiscoParserApp:
         except Exception as e:
             self._ui_queue.put(("saved", e))
 
-    # ── 維護設備比對（V23）────────────────────────────────────────────────────
+    # ── 維護設備比對 ──────────────────────────────────────────────────────────
     def start_compare(self):
         old, new = self.old_report.get(), self.new_report.get()
         if not old or not new:
@@ -9554,6 +9580,7 @@ class CiscoParserApp:
         threading.Thread(target=_save, daemon=True).start()
 
     def _on_saved(self, error: Optional[Exception]):
+        """主執行緒：寫檔結束，顯示結果並恢復按鈕。"""
         if isinstance(error, PartialSaveError):
             messagebox.showwarning("部分完成", str(error))
         elif error:
@@ -9584,7 +9611,16 @@ def run_compare_cli(old_path: str, new_path: str, out: Optional[str] = None) -> 
     return out
 
 
+def safe_console():
+    """命令提示字元顯示不出來的字（例：中文版 cp950 沒有的符號、英文版 Windows 的中文）改印「?」，不要因此當掉。"""
+    for stream in (sys.stdout, sys.stderr):              # pythonw / 無黑視窗的 exe 沒有主控台，兩者都是 None
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
+
+
 def main(argv: Optional[List[str]] = None):
+    """指令列進入點：沒有參數開 GUI，有參數走 CLI。"""
+    safe_console()
     ap = argparse.ArgumentParser(
         description=f"Cisco / Aruba / FortiGate Log 分析工具 {APP_VERSION}",
         epilog="維護設備比對：--compare 上季.xlsx 本季.xlsx [-o 比對.xlsx]；"
@@ -9622,6 +9658,7 @@ def main(argv: Optional[List[str]] = None):
 
 
 def _run_cli(ap: argparse.ArgumentParser, args: argparse.Namespace):
+    """CLI 各模式：--compare / --all / --topology / --health / 預設只輸出維護報表。"""
     if args.compare:
         if args.folder or args.compare_with:
             ap.error("--compare 不能與 Log 資料夾或 --compare-with 同時使用")
@@ -9639,15 +9676,16 @@ def _run_cli(ap: argparse.ArgumentParser, args: argparse.Namespace):
         out = args.output or os.path.join(args.folder, default_report_name())
         write_excel(out, devices, aps)
         base = os.path.dirname(os.path.abspath(out))
+        health_name, topo_name = default_health_name(), default_topology_name()      # 檔名含時間：只取一次
         hr = build_health(results)
         for line in health_log_lines(hr):
             print(line)
-        write_health_excel(os.path.join(base, default_health_name()), hr)
+        write_health_excel(os.path.join(base, health_name), hr)
         topo = build_topology(results)
         for line in topology_log_lines(topo):
             print(line)
-        write_topology_html(os.path.join(base, default_topology_name()), topo)
-        print(f"完成：{len(devices)} 台設備 → {out}、{default_health_name()}、{default_topology_name()}"
+        write_topology_html(os.path.join(base, topo_name), topo)
+        print(f"完成：{len(devices)} 台設備 → {out}、{health_name}、{topo_name}"
               f"（{time.perf_counter() - t0:.2f} 秒）")
         if args.compare_with:
             run_compare_cli(args.compare_with, out)

@@ -38,6 +38,10 @@ def commit_of(ref: str) -> str:
 
 
 def main(argv=None) -> int:
+    """
+    檢查版本號 → 確認 GitHub 上還沒有同名 tag → 在目前的 commit 建立 annotated tag（不推送）。
+    回傳 0 = 可以推送、1 = 有錯、2 = GitHub 已有這個版本，不用推。
+    """
     argv = sys.argv[1:] if argv is None else argv
     if len(argv) != 1 or not re.fullmatch(r"v\d+", argv[0]):
         print("用法：python tools/release_tag.py v28")

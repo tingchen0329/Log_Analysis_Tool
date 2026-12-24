@@ -96,6 +96,7 @@ def create_denylist(root: str, open_editor: bool) -> str:
 
 
 def load_denylist(root: str, allow_missing: bool, open_editor: bool = False) -> list:
+    """讀取客戶關鍵字清單 → [(原始文字, Regex)]；第一次使用時建立範本並停下，請使用者填好再執行。"""
     if git("ls-files", DENYLIST_NAME).strip():
         sys.exit(f"[STOP] {DENYLIST_NAME} 被 Git 追蹤了：它本身就是客戶資料清單，請先執行 "
                  f"git rm --cached {DENYLIST_NAME}，再 commit 後推送")
@@ -211,6 +212,7 @@ def scan_patch(patch: str, label: str, deny: list, findings: list):
 
 
 def main(argv=None) -> int:
+    """依參數檢查目前檔案、待提交內容或整段歷史；有命中就列出位置並回傳 1。"""
     ap = argparse.ArgumentParser(description="推送前隱私檢查")
     ap.add_argument("--all-history", action="store_true", help="稽核整個 Git 歷史")
     ap.add_argument("--staged", action="store_true", help="只檢查已 git add 的內容")
