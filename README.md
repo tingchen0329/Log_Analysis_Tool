@@ -4,7 +4,7 @@
 
 ![Python](https://img.shields.io/badge/Python-3.8%2B-blue?logo=python)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Web-lightgrey)
-![Version](https://img.shields.io/badge/Version-V32-green)
+![Version](https://img.shields.io/badge/Version-V33-green)
 
 ---
 
@@ -110,7 +110,7 @@ python Cisco_Log_Analysis.py <Log資料夾> --all -o 報表.xlsx
 
 👉 **https://tingchen0329.github.io/Log_Analysis_Tool/**
 
-1. 開啟網頁，等右上角顯示「就緒（V32）」。
+1. 開啟網頁，等右上角顯示「就緒（V33）」。
 2. 把 Log 資料夾或檔案拖曳到網頁（或按「選擇資料夾」「選擇檔案」，會一併讀取子資料夾）。
    展開「檔案清單」可取消不要分析的檔案（預設全選；「Select All」全選 ↔ 全不選；按住 Shift 可連續勾選）。
 3. 按「開始分析」→「下載 Excel 報表」（預設同時產出介面健康檢查報表，兩份都可下載）。
@@ -360,9 +360,11 @@ V28 起，介面健康檢查報表多三個分頁：**Log 事件**、**Log 事�
 | 黃色線 + 環 | 點選設備後的實際連線：同一組 Port-channel 用環框起來，標 vPC / Po 編號與兩端 port；接很多台的設備（Leaf / Spine）直接把圖上的線變黃 |
 | 橘色虛線框 | 防火牆 HA 的兩台（標 Active-Passive / Active-Active 與 Primary / Secondary）；灰色虛線框「可能是 HA（待確認）」是推測的 |
 | 橘紅色 | 需注意（見下方判斷規則） |
+| 小拱形 | 兩條不同的線只是交叉、沒有相接：上層的線在交叉點拱起來；沒有拱的地方才是接在一起 |
 
 **操作**
 
+- 移動畫面：拖曳空白處，或用鍵盤上下左右鍵（按住連續移動，Shift 加快）；滾輪縮放。點設備後畫面會移到以它為中心，縮放不變
 - 左側面板分成版面、網路設備、端點、連線、提醒五區（☰ 可收起）。每一類設備各一個開關，預設只顯示網路設備
 - **復原 / 重做**（Ctrl+Z / Ctrl+Y）：拖曳設備看完線後按「復原」（或圖左上角「放回原位」），位置回來、縮放不變；換版面、篩選、調整層級、「重新排列」也都可以復原，並回到當時的畫面
 - **只看這台和相連設備**：點設備 → 資訊卡的按鈕，其他設備先藏起來；圖左上角「看全部」回到整張圖

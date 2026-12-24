@@ -48,6 +48,10 @@
 #   17. 程式進入點          無參數開 GUI；帶參數為 CLI
 #
 # 版本：見 APP_VERSION；V19 起的完整版本紀錄見 CHANGELOG.md
+# V33 重點（拓樸圖操作）：
+#   - 兩條線只是交叉、沒有相接時，上層的線在交叉點拱起來（像電路圖的跨線）；五個版面與點選後的黃線都適用
+#   - 點設備後畫面移到以它為中心（縮放不變）；方向鍵可移動畫面；資訊卡寬度縮小 1/3
+#   - 設備拖出群組後直接畫線接回上層，不留殘線與空框
 # V32 重點（System Log 排序）：
 #   - 維護報表的 System Log 一律由新到舊；同時收 show logging 與 show logging nvram 時依時間合併，不再照檔案順序接起來
 #   - 超過 200 筆或單格字數上限時，丟掉的一定是時間最舊的（以前可能丟掉最近的）
@@ -135,7 +139,7 @@ except ImportError:                                   # pragma: no cover
 # 1. 全域常數
 # ==============================================================================
 
-APP_VERSION = "V32"
+APP_VERSION = "V33"
 MARK = "○"                       # Stack / HA 非首列「與首列共用」標記
 
 # ── Syslog：擷取等級 0~4（保留時間戳記），並排除雜訊 ─────────────────────────
@@ -6204,6 +6208,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8">
+<meta name="generator" content="Network Analysis Tool __VERSION__">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>__TITLE__</title>
 <style>
@@ -6322,17 +6327,18 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
   .s-hlring { fill: none; stroke: var(--hl); stroke-width: 2.8; pointer-events: none; }
   .s-hl { fill: none; stroke: var(--hl); stroke-width: 2.6; pointer-events: none; }
   .s-hltext { font-size: 13px; font-weight: 600; fill: var(--ink); paint-order: stroke; stroke: var(--bg); stroke-width: 5px; stroke-linejoin: round; pointer-events: none; }
-  #panel { position: absolute; top: 10px; right: 12px; width: 440px; max-width: calc(100% - 24px); max-height: calc(100% - 20px);
+  #panel { position: absolute; top: 10px; right: 12px; width: 294px; max-width: calc(100% - 24px); max-height: calc(100% - 20px);
            overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow);
            padding: 12px 14px 14px; display: none; z-index: 4; }
   #panel.show { display: block; }
   #panel.wide { width: 720px; }
-  #panel h3 { margin: 0 28px 2px 0; font-size: 16px; word-break: break-all; }
+  #panel h3 { margin: 0 24px 2px 0; font-size: 15.5px; overflow-wrap: anywhere; }
   #panel .kind { color: var(--muted); font-size: 12px; margin-bottom: 8px; }
   #panel .close { position: absolute; top: 8px; right: 8px; border: 0; background: transparent; color: var(--muted);
                   font-size: 18px; cursor: pointer; line-height: 1; }
   #panel table { width: 100%; border-collapse: collapse; font-size: 12.5px; margin: 4px 0 10px; }
-  #panel th, #panel td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
+  #panel th, #panel td { text-align: left; padding: 4px 5px 4px 0; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
+  #panel td small { display: block; color: var(--muted); font-size: 11.5px; }
   #panel td:first-child { white-space: nowrap; } #panel.wide td:first-child { white-space: normal; }
   #panel th { color: var(--muted); font-weight: 500; white-space: nowrap; }
   #panel h4 { margin: 10px 0 2px; font-size: 13px; color: var(--muted); }
@@ -6445,9 +6451,10 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
   const snap = () => ({ layout: S.layout, off: [...S.off], src: [...S.src], cross: S.cross, mgmt: S.mgmt, focus: S.focus, moves: { ...S.moves },
                         tiers: nodes.filter((n) => n.tier !== n.tier0).map((n) => [n.id, n.tier]), view: { ...view } });
   const base = (x) => JSON.stringify([x.layout, x.off.filter((c) => !ENDS.includes(c)).sort(), x.src, x.focus, x.tiers]);
-  function mark() { past.push(snap()); if (past.length > 200) past.shift(); future.length = 0; moved = ""; }
+  function mark() { stopGlide(true); past.push(snap()); if (past.length > 200) past.shift(); future.length = 0; moved = ""; }
   function restore(from, to) {
     if (!from.length) return;
+    stopGlide(true);
     const cur = snap(), x = from.pop();
     to.push(cur); moved = "";
     Object.assign(S, { layout: x.layout, off: new Set(x.off), src: new Set(x.src), cross: x.cross, mgmt: x.mgmt, focus: x.focus, moves: { ...x.moves } });
@@ -6831,6 +6838,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
       return wireOf(geo, w.l, { ts: w.same ? [0.5, 0.35, 0.65] : isEdge(w.l.a) && isEdge(w.l.b) && !horizontal ? (down ? [0.34, 0.42, 0.26, 0.5] : [0.66, 0.58, 0.74, 0.5]) : (down ? [0.62, 0.5, 0.74, 0.38, 0.84, 0.26] : [0.38, 0.5, 0.26, 0.62, 0.16, 0.74]), ...(inVg.has(w.l) ? { ring: "", text: "" } : {}) });
     }));
   }
+  const nearHop = (w, x, y) => !!w.clear && w.clear.some((q) => Math.hypot(q[0] - x, q[1] - y) < 19);
   // 線上文字：沿著線試幾個位置，避開設備、區塊標題與其他文字；真的放不下就不畫（點線仍看得到）
   function settle(list, boxes) {
     const placed = boxes.slice();
@@ -6844,6 +6852,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
           const x0 = p.anchor === "start" ? p.tx : p.anchor === "end" ? p.tx - tw : p.tx - tw / 2, r = [x0 - 2, p.ty - 12, x0 + tw + 2, p.ty + 4];
           let bad = 0;
           for (const q of placed) { const ox = Math.min(r[2], q[2]) - Math.max(r[0], q[0]), oy = Math.min(r[3], q[3]) - Math.max(r[1], q[1]); if (ox > 0 && oy > 0) bad += ox * oy; }
+          if (nearHop(w, x, y)) bad += 6;            // 環不要壓在拱上（只是盡量，不影響文字畫不畫）
           if (!best || bad < best.bad) best = Object.assign(p, { bad, r, x, y, ang });
           if (!bad) break search;
         }
@@ -6853,12 +6862,21 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     }
   }
 
+  // 被拖出群組的設備：從它的上層直接拉線，一樣用環框起來
+  function solo(cards, b, i) {
+    const c = cards.get(i.n.id), ps = b.parents.map((p) => cards.get(p)).filter((p) => p && i.links.some((l) => l.a === p.id || l.b === p.id));
+    if (!ps.length) return [];
+    const g = bunch(c, ps, 14, 40), ws = ps.map((p, k) => ({ d: g.lines[k].d, cls: lineCls(i.links), links: i.links.filter((l) => l.a === p.id || l.b === p.id) }));
+    return ringed(b) ? ws.concat(markWire(g.mark, KINDVAR[b.kind], i.links)) : ws;
+  }
   // 區塊的梳狀接線：上層 → 匯合點（vPC / Port-channel 畫橢圓）→ 每欄一條主幹 → 每台一條短線；被拖走的設備改由匯合點直接拉線
   function comb(cards, b, g, horizontal) {
     const ws = [], first = b.items.filter((i) => i.depth === 0);
     if (!g || !b.parents.length || !first.length) return chain(cards, b, ws);
     const all = first.flatMap((i) => i.links), ps = b.parents.map((p) => cards.get(p)).filter(Boolean), kc = KINDVAR[b.kind];
-    const moved = (c) => S.moves[S.layout + "|" + c.id], off = (i, k) => (i - (ps.length - 1) / 2) * k;
+    const moved = (c) => S.moves[S.layout + "|" + c.id];
+    if (first.every((i) => moved(cards.get(i.n.id)))) return chain(cards, b, first.flatMap((i) => solo(cards, b, i)));      // 整組都拖走了：不留匯合點
+    const off = (i, k) => (i - (ps.length - 1) / 2) * k;
     if (horizontal) {
       const { rx, jy } = g, ys = first.map((i) => cards.get(i.n.id)).filter((c) => !moved(c)).map(cy);
       ps.forEach((p, i) => ws.push({ d: `M${p.x + p.w} ${cy(p)}L${rx - 60} ${jy + off(i, 14)}L${rx} ${jy + off(i, 14)}`, cls: `s-w ${kc}`, links: mineOf(b, p.id) }));
@@ -6869,7 +6887,6 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     }
     const { jx, bus, top } = g, half = (ps.length - 1) / 2 * 14;
     ps.forEach((p, i) => ws.push({ d: `M${cx(p)} ${p.y + p.h}L${jx + off(i, 14)} ${top - 8}L${jx + off(i, 14)} ${bus}`, cls: `s-w ${kc}`, links: mineOf(b, p.id) }));
-    ws.push({ d: `M${Math.min(...g.rails, jx - half)} ${bus}L${Math.max(...g.rails, jx + half)} ${bus}`, cls: `s-w ${kc}`, links: all });
     if (ringed(b)) ws.push(markWire(markOf(jx, top + 30, ps.length, true, 14), kc, all, bunchText(b)));
     const deep = new Map();
     for (const i of first) {
@@ -6879,6 +6896,8 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
       deep.set(r, Math.max(deep.get(r) || bus, cy(c)));
       ws.push({ d: `M${r} ${cy(c)}L${c.x} ${cy(c)}`, cls: lineCls(i.links), links: i.links });
     }
+    const rs = [...deep.keys(), jx - half, jx + half];      // 橫的主幹只畫到還有設備的那幾欄，不留沒接東西的線
+    if (Math.max(...rs) - Math.min(...rs) > 1) ws.push({ d: `M${Math.min(...rs)} ${bus}L${Math.max(...rs)} ${bus}`, cls: `s-w ${kc}`, links: all });
     for (const [r, y] of deep) ws.push({ d: `M${r} ${bus}L${r} ${y}`, cls: `s-w ${kc}`, links: all });
     return chain(cards, b, ws);
   }
@@ -7049,7 +7068,15 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     const E = edgeColumns(m, (u) => unitSize(u, true)), out = m.lines.filter((l) => isEdge(l.a) !== isEdge(l.b)), half = Math.max(ch, E.h) / 2;
     const lanesN = out.length + sum(m.blocks, (b) => b.parents.filter(isEdge).length), lanes = lanesN * 18 + 16;
     const yMid = (top.length ? hTop + Math.max(70, lanes) : Math.max(0, lanes * (cores.length ? 1 : 0))) + half, yBot = yMid + half + Math.max(120, lanes + 40), yc = top.length ? yMid : yMid + half - ch / 2;
-    const nonDist = [];
+    const nonDist = [], boxOf = new Map();
+    // 被拖出群組的設備：不再算在群組裡，另外畫線接回它的上層
+    const gone = (id) => { const c = cards.get(id), b = S.moves["block|" + id] && m.blocks.find((q) => q.items.some((i) => i.n.id === id)); return !!(b && c && !inZone(boxOf.get(b.id), c)); };
+    const stay = (b) => ({ ...b, items: b.items.filter((i) => !gone(i.n.id)) });
+    const keep = (v) => { if (!v.b) return v; const b = stay(v.b), ls = mineOf(b, v.e.id); return ls.length ? { ...v, b, ls } : null; };
+    const loose = () => m.blocks.flatMap((b) => b.items.flatMap((i) => {
+      if (i.depth) return gone(i.n.id) || i.links.some((l) => gone(other(l, i.n.id))) ? connect(cards, i.links) : [];
+      return gone(i.n.id) ? solo(cards, b, i) : [];
+    }));
     const draw = (row, up) => {
       let x = (total - rowW(row)) / 2;
       for (const o of row) {
@@ -7060,7 +7087,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
         let ay = up ? uy - o.link : uy + o.uh + o.link, ln = o.lanes;
         for (const b of o.c.blocks) {
           const sh = subH(b, o.inner), sy = up ? ay - sh : ay, text = blockTitle(b, true), first = b === o.c.blocks[0];
-          zones.push({ x: inX, y: sy, w: o.inner + 20, h: sh, c: KINDVAR[b.kind], text });
+          zones.push({ x: inX, y: sy, w: o.inner + 20, h: sh, c: KINDVAR[b.kind], text }); boxOf.set(b.id, zones[zones.length - 1]);
           flow(b, inX + 10, sy + HEAD, o.inner, true);
           const lw = ringed(b) ? textW(bunchText(b, true), 14, 700) : 0;
           if (first) geo.set(b.id, { x: up ? x + o.w / 2 : Math.min(Math.max(inX + tabW(text) + 26, x + o.w / 2), inX + o.inner - 20 - lw), y: up ? sy + sh : sy, dir });
@@ -7088,7 +7115,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     const coreR = cores.length ? cores[cores.length - 1].nodes.slice(-1)[0].id : "", above = yc - ch / 2;
     const sides = jobs.filter((v) => isEdge(v.e.id)), plain = jobs.filter((v) => !isEdge(v.e.id));
     const lane = () => {
-      const list = sides.slice().sort((p, q) => p.e.y - q.e.y || cx(p.o) - cx(q.o)), per = new Map(), tgt = new Map();
+      const list = sides.map(keep).filter(Boolean).sort((p, q) => p.e.y - q.e.y || cx(p.o) - cx(q.o)), per = new Map(), tgt = new Map();
       for (const v of list) for (const [t, k] of [[per, v.e], [tgt, v.o]]) (t.get(k) || t.set(k, []).get(k)).push(v);
       const vg = vpcGroups(list.filter((v) => !v.b).map((v) => v.ls[0]), cards).filter((g) => isEdge(g.me) && !g.ls.some((l) => S.moves["block|" + l.a] || S.moves["block|" + l.b])), inVg = new Set(vg.flatMap((g) => g.ls));
       const marks = vg.map((g) => { const e = cards.get(g.me), a = per.get(e), ys = a.map((v, i) => [v, e.y + e.h * (i + 1) / (a.length + 1)]).filter(([v]) => g.ls.includes(v.ls[0])).map((q) => q[1]); return markWire({ x: e.x - 12, y: (Math.min(...ys) + Math.max(...ys)) / 2, rx: 5, ry: (Math.max(...ys) - Math.min(...ys)) / 2 + 8, vert: false }, "vpc", g.ls, g.text); });
@@ -7113,9 +7140,9 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
         return wireOf({ d: `M${x1} ${y1}L${x1} ${ys}L${x2} ${y2}`, at: g.at }, w.l, { ts: [0.5, 0.36, 0.62, 0.25] });
       });
     };
-    const direct = () => plain.map(({ ls, b, e, o, tx }) => ({ d: `M${cx(e)} ${e.y + e.h}L${tx} ${Math.max(e.y + e.h, o.y - HEAD - 14)}L${tx} ${o.y}`, cls: "s-w " + KINDVAR[b.kind], links: ls }));
+    const direct = () => plain.map(keep).filter(Boolean).map(({ ls, b, e, o, tx }) => ({ d: `M${cx(e)} ${e.y + e.h}L${tx} ${Math.max(e.y + e.h, o.y - HEAD - 14)}L${tx} ${o.y}`, cls: "s-w " + KINDVAR[b.kind], links: ls }));
     // 框內：匯聚 → 每一組存取。第一組直接往下接；其他組走左側走道，從左邊進去
-    const inside = () => m.clusters.filter((c) => c.units.length).flatMap((c) => c.blocks.flatMap((b) => {
+    const inside = () => m.clusters.filter((c) => c.units.length).flatMap((c) => c.blocks.map(stay).filter((b) => b.items.some((i) => !i.depth)).flatMap((b) => {
       const g = geo.get(b.id), ps = b.parents.map((p) => cards.get(p)).filter(Boolean).sort((p, q) => cx(p) - cx(q)), kc = KINDVAR[b.kind], n = ps.length, all = b.items.filter((i) => !i.depth).flatMap((i) => i.links), d = g.dir;
       const out2 = ps.map((p, i) => {
         const off = (i - (n - 1) / 2) * 14, y0 = d > 0 ? p.y + p.h : p.y, links2 = mineOf(b, p.id), cls = `s-w ${kc}`;
@@ -7126,11 +7153,11 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
       if (ringed(b)) out2.push(g.side ? markWire(markOf(g.x - 15, g.y, n, false, 14), kc, all) : markWire(markOf(g.x, g.y - d * 22, n, true, 14), kc, all, bunchText(b, true)));
       return out2;
     }));
-    const rings = () => nonDist.flatMap(({ c }) => c.blocks.filter((b) => ringed(b) && b.parents.length).map((b) => { const g = geo.get(b.id); return markWire(markOf(g.x, g.y - 16, b.parents.length, true, 14), KINDVAR[b.kind], b.items.flatMap((i) => i.links), bunchText(b, true)); }));
+    const rings = () => nonDist.flatMap(({ c }) => c.blocks.map(stay).filter((b) => b.items.some((i) => !i.depth)).filter((b) => ringed(b) && b.parents.length).map((b) => { const g = geo.get(b.id); return markWire(markOf(g.x, g.y - 16, b.parents.length, true, 14), KINDVAR[b.kind], b.items.flatMap((i) => i.links), bunchText(b, true)); }));
     const bottom = Math.max(0, ...[...cards.values(), ...zones].map((c) => c.y + c.h));
     loneRow(m, cards, zones, 0, bottom + 50, total);
     const both = (l) => isEdge(l.a) && isEdge(l.b), pads = lanesN ? [{ x: x0 - (cores.length ? 0 : 30 + lanesN * 12), y: above - 20 - lanesN * 10, w: 1, h: 1 }] : [];
-    return { cards, frames, bands, zones, texts, pads, wires: () => connect(cards, m.lines.filter(both), true).concat(lane(), fromCore(), direct(), inside(), rings()) };
+    return { cards, frames, bands, zones, texts, pads, wires: () => connect(cards, m.lines.filter(both), true).concat(lane(), fromCore(), direct(), inside(), rings(), loose()) };
   }
 
   // ── 版面 4：左右樹狀（一台一列，名稱、型號、Port-channel、兩端 port 都看得到） ──
@@ -7241,10 +7268,13 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
 
   // ── 繪製 ──
   let gWire, gHl, gHlText, gText, gNode, cardEls = new Map(), wireEls = [];
+  const inZone = (z, c) => cx(c) > z.x && cx(c) < z.x + z.w && cy(c) > z.y && cy(c) < z.y + z.h;
+  const emptyZone = (z) => z.ids.length > 0 && !z.ids.some((id) => inZone(z, scene.cards.get(id)));      // 裡面的設備都被拖走了：不留空框
   function draw(refit) {
     const m = model();
     scene = LAY[S.layout](m);
     scene.m = m;
+    for (const z of scene.zones) z.ids = [...scene.cards.values()].filter((c) => inZone(z, c)).map((c) => c.id);
     for (const c of scene.cards.values()) { const p = S.moves[S.layout + "|" + c.id]; if (p) [c.x, c.y] = p; }     // 手動拖曳過的位置
     const base = scene.wires;
     scene.wires = () => base().concat(m.mgmt.map((l) => {
@@ -7279,21 +7309,79 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
         scene.fixed.push([b.x, b.y, b.x + LANE, b.y + b.h]);
       }
     }
+    scene.zoneEls = [];
     for (const z of scene.zones) {                 // 功能區塊：淡底框 + 有底色的標題
       const w = tabW(z.text), g = el("g", { style: `--c:var(--${z.c})` }, gBack), t = el("g", { style: `--c:var(--${z.c})` }, gTop);
       el("rect", { class: "s-zone", x: z.x, y: z.y, width: z.w, height: z.h, rx: 10 }, g);
       el("rect", { class: "s-tab", x: z.x, y: z.y, width: w, height: 22, rx: 7 }, t); el("text", { class: "s-tabtext", x: z.x + 10, y: z.y + 16 }, t, z.text);
-      scene.fixed.push([z.x, z.y, z.x + w, z.y + 22]);
+      scene.zoneEls.push({ z, w, els: [g, t] });
     }
     scene.frameEls = scene.frames.map((f) => ({ f, box: el("rect", { class: "s-frame " + f.cls, rx: 12 }, gBack), t: el("text", { class: `s-frametext inband ${f.cls}` }, gTop, f.text), w: textW(f.text, 13, 600) }));
     for (const t of scene.texts || []) { el("text", { class: t.cls, x: t.x, y: t.y }, gTop, t.text); scene.fixed.push([t.x, t.y - 13, t.x + textW(t.text, 13, 600), t.y + 4]); }
     for (const c of scene.cards.values()) cardEls.set(c.id, drawCard(gNode, c));
     wires(); highlight();
   }
+  // 線與線交叉：畫在上層的那一條在交叉點拱起來（像電路圖的跨線），看得出兩條線沒有相接。
+  // 接點（一條線的端點落在另一條線上，例：主幹與分支）不是交叉；被設備蓋住的地方不用畫
+  const HOP = 8;
+  function flat(d) {                               // 路徑 → 折線點（曲線取樣）
+    const pts = [];
+    for (const m of d.matchAll(/([MLCQ])([^MLCQ]+)/g)) {
+      const v = m[2].trim().split(/[\s,]+/).map(Number), [x, y] = pts[pts.length - 1] || [0, 0];
+      if (m[1] === "C") for (let i = 1; i <= 24; i++) { const t = i / 24, u = 1 - t, f = (p, a, b, q) => u * u * u * p + 3 * u * u * t * a + 3 * u * t * t * b + t * t * t * q; pts.push([f(x, v[0], v[2], v[4]), f(y, v[1], v[3], v[5])]); }
+      else if (m[1] === "Q") for (let i = 1; i <= 4; i++) { const t = i / 4, u = 1 - t, f = (p, a, q) => u * u * p + 2 * u * t * a + t * t * q; pts.push([f(x, v[0], v[2]), f(y, v[1], v[3])]); }
+      else pts.push([v[0], v[1]]);
+    }
+    return pts;
+  }
+  function hops(list, solid, under = []) {         // under：墊在下面的線（只被跨過，自己不拱）；回傳拱的位置，環與文字會讓開
+    const own = list.filter((w) => w.d).length, spots = [], P = list.filter((w) => w.d).concat(under).map((w) => {
+      const p = flat(w.d), s = [0];
+      for (let i = 1; i < p.length; i++) s[i] = s[i - 1] + Math.hypot(p[i][0] - p[i - 1][0], p[i][1] - p[i - 1][1]);
+      const xs = p.map((q) => q[0]), ys = p.map((q) => q[1]);
+      return { w, p, s, len: s[s.length - 1], box: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], at: [], stiff: /peer|\bka\b|\bha\b/.test(w.cls || "") };
+    });
+    const free = (a, q) => (a.stiff ? 0 : Math.min(HOP, q - 1, a.len - q - 1)), inner = (a, q) => q > 4 && q < a.len - 4;
+    const put = (a, q, x, y) => { a.at.push([q, free(a, q)]); spots.push([x, y]); };
+    for (let i = 1; i < P.length; i++) for (let j = 0; j < Math.min(i, own); j++) {
+      const [a, b] = i < own ? [P[i], P[j]] : [P[j], P[i]];
+      if (i >= own && a.w.links && b.w.links && a.w.links.some((l) => b.w.links.includes(l))) continue;       // 黃線和它自己原本的那條線
+      if (a.box[0] > b.box[2] || b.box[0] > a.box[2] || a.box[1] > b.box[3] || b.box[1] > a.box[3]) continue;
+      for (let u = 1; u < a.p.length; u++) {
+        const [x1, y1] = a.p[u - 1], [x2, y2] = a.p[u], dx = x2 - x1, dy = y2 - y1;
+        for (let v = 1; v < b.p.length; v++) {
+          const [x3, y3] = b.p[v - 1], [x4, y4] = b.p[v], ex = x4 - x3, ey = y4 - y3, den = dx * ey - dy * ex;
+          if (Math.abs(den) < 1e-6) continue;
+          const t = ((x3 - x1) * ey - (y3 - y1) * ex) / den, r = ((x3 - x1) * dy - (y3 - y1) * dx) / den;
+          if (t < 0 || t > 1 || r < 0 || r > 1) continue;
+          const qa = a.s[u - 1] + t * (a.s[u] - a.s[u - 1]), qb = b.s[v - 1] + r * (b.s[v] - b.s[v - 1]), x = x1 + dx * t, y = y1 + dy * t;
+          if (!inner(a, qa) || !inner(b, qb) || solid.some((q) => x > q[0] && x < q[2] && y > q[1] && y < q[3])) continue;
+          if (i >= own || free(a, qa) >= Math.min(HOP, free(b, qb))) put(a, qa, x, y); else put(b, qb, x, y);      // 上層的線離端點太近放不下，就由下層的線拱
+        }
+      }
+    }
+    for (const a of P) if (a.at.length) a.w.hop = arch(a);
+    return spots;
+  }
+  function arch({ p, s, at }) {                    // 在 at（沿線距離）的位置把線換成半圓；靠太近的併成一個長拱
+    const iv = [], pos = (q) => { let i = 1; while (i < s.length - 1 && s[i] < q) i++; const t = (q - s[i - 1]) / (s[i] - s[i - 1] || 1); return [p[i - 1][0] + (p[i][0] - p[i - 1][0]) * t, p[i - 1][1] + (p[i][1] - p[i - 1][1]) * t]; };
+    for (const [q, r] of at.sort((x, y) => x[0] - y[0])) { const l = iv[iv.length - 1]; if (l && q - r < l[1] + 3) l[1] = Math.max(l[1], q + r); else iv.push([q - r, q + r]); }
+    let d = `M${p[0][0]} ${p[0][1]}`, k = 1;
+    for (const [q0, q1] of iv) {
+      while (k < p.length && s[k] < q0) { d += `L${p[k][0]} ${p[k][1]}`; k++; }
+      const [x1, y1] = pos(q0), [x2, y2] = pos(q1), dx = x2 - x1, dy = y2 - y1, L = Math.hypot(dx, dy) || 1, nx = dy / L, ny = -dx / L;
+      const up = ny < -0.2 || (ny <= 0.2 && nx > 0) ? 1 : -1, r = Math.min(HOP, L / 2), sw = up > 0 ? 1 : 0, ux = dx / L, uy = dy / L, X = nx * up * r, Y = ny * up * r;      // 一律往上拱；直的線往右拱
+      d += `L${x1} ${y1}A${r} ${r} 0 0 ${sw} ${x1 + ux * r + X} ${y1 + uy * r + Y}L${x2 - ux * r + X} ${y2 - uy * r + Y}A${r} ${r} 0 0 ${sw} ${x2} ${y2}`;      // 連續跨好幾條：兩端圓角、中間平行，像一座橋
+      while (k < p.length && s[k] <= q1) k++;
+    }
+    for (; k < p.length; k++) d += `L${p[k][0]} ${p[k][1]}`;
+    return d;
+  }
   const cardBoxes = (on = () => true) => [...scene.cards.values()].filter(on).map((c) => [c.x - 2, c.y - 2, c.x + c.w + 2, c.y + c.h + 2]);
   function wires() {
     gWire.replaceChildren(); gText.replaceChildren(); wireEls = [];
     const fixed = scene.fixed.slice();
+    for (const { z, w, els } of scene.zoneEls) { const gone = emptyZone(z); els.forEach((e) => { e.style.display = gone ? "none" : ""; }); if (!gone) fixed.push([z.x, z.y, z.x + w, z.y + 22]); }
     for (const o of scene.frameEls) {
       const b = frameBox(o.f);
       o.box.style.display = o.t.style.display = b.far ? "none" : "";
@@ -7302,21 +7390,22 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
       if (!b.far) fixed.push([b.x + 12, b.y + 3, b.x + 12 + o.w, b.y + 20]);
     }
     scene.titles = fixed;
-    const all = scene.wires(), labels = all.filter((w) => w.text);
+    const all = scene.wires(), labels = all.filter((w) => w.text), spots = hops(all, cardBoxes());
+    all.forEach((w) => { if (w.ring) w.clear = spots; });
     const solid = fixed.concat(cardBoxes());
     settle(labels, solid.concat(all.filter((w) => w.mark).map(({ mark: k }) => [k.x - k.rx - 1, k.y - k.ry - 1, k.x + k.rx + 1, k.y + k.ry + 1])));
     // 文字放不下時，環也要避開設備，才看得到
-    const spot = (w) => { for (const t of [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74, 0.18, 0.82]) { const [x, y, a] = w.at(t); if (!solid.some((q) => x + 9 > q[0] && x - 9 < q[2] && y + 9 > q[1] && y - 9 < q[3])) return [x, y, a]; } return w.at(0.5); };
+    const spot = (w) => { for (const t of [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74, 0.18, 0.82]) { const [x, y, a] = w.at(t); if (!nearHop(w, x, y) && !solid.some((q) => x + 9 > q[0] && x - 9 < q[2] && y + 9 > q[1] && y - 9 < q[3])) return [x, y, a]; } return w.at(0.5); };
     const ring = (g, cls, x, y, rx, ry, a) => el("ellipse", { class: "s-ring " + cls, cx: x, cy: y, rx, ry, transform: a != null ? `rotate(${a} ${x} ${y})` : "" }, g);
     for (const w of all) {
       const ids = new Set((w.links || []).flatMap((l) => [l.a, l.b]));
       if (w.d) {
         const g = el("g", {}, gWire);
-        el("path", { class: w.cls, d: w.d }, g);
+        el("path", { class: w.cls, d: w.hop || w.d }, g);
         const hit = el("path", { class: "s-hit", d: w.d }, g);
         el("title", {}, hit, w.links.length > 6 ? `${w.links.length} 組連線（點存取交換器看細節）` : w.links.flatMap((l) => l.ports.map((p) => portLine(l, p))).join("\n"));
         hit.addEventListener("click", (e) => { e.stopPropagation(); select({ links: w.links }); });
-        wireEls.push({ g, ids, links: w.links });
+        wireEls.push({ g, ids, links: w.links, d: w.d });
       }
       if (w.mark) wireEls.push({ ids, links: w.links, g: ring(gWire, w.mark.cls, w.mark.x, w.mark.y, w.mark.rx, w.mark.ry) });
       if (!w.at || (!w.text && !w.ring)) continue;
@@ -7383,13 +7472,14 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
   function bounds() {
     const r = [];
     for (const c of scene.cards.values()) r.push([c.x, c.y - 6, c.x + c.w, c.y + c.h]);
-    for (const b of [...scene.bands, ...scene.zones, ...(scene.pads || []), ...scene.frames.map(frameBox).filter((q) => !q.far)]) r.push([b.x, b.y, b.x + b.w, b.y + b.h]);
+    for (const b of [...scene.bands, ...scene.zones.filter((z) => !emptyZone(z)), ...(scene.pads || []), ...scene.frames.map(frameBox).filter((q) => !q.far)]) r.push([b.x, b.y, b.x + b.w, b.y + b.h]);
     return r.length ? [Math.min(...r.map((x) => x[0])), Math.min(...r.map((x) => x[1])), Math.max(...r.map((x) => x[2])), Math.max(...r.map((x) => x[3]))] : null;
   }
-  const room = () => { const r = svg.getBoundingClientRect(), p = panel.classList.contains("show") && r.width > 1000 ? panel.offsetWidth + 20 : 0; return { width: Math.max(200, r.width - p), height: r.height }; };   // 扣掉右側資訊卡
+  const room = () => { const r = svg.getBoundingClientRect(), p = panel.classList.contains("show") && r.width > 760 ? panel.offsetWidth + 20 : 0; return { width: Math.max(200, r.width - p), height: r.height }; };   // 扣掉右側資訊卡
   function fit() {
     const b = bounds();
     if (!b) return;
+    stopGlide();
     const r = room(), [x0, y0, x1, y1] = [b[0] - 20, b[1] - 16, b[2] + 20, b[3] + 16];
     const kw = r.width / (x1 - x0), k = scene.fitWidth ? Math.min(1.15, kw) : Math.min(1.4, Math.max(0.05, Math.min(kw, r.height / (y1 - y0))));
     view.k = k; view.x = (r.width - (x1 - x0) * k) / 2 - x0 * k;
@@ -7397,13 +7487,27 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     applyView();
   }
   const cardOf = (id) => scene.cards.get(id) || [...scene.cards.values()].find((c) => c.b && c.b.items.some((i) => i.n.id === id));
-  function centerOn(id) {
-    const c = cardOf(id), r = room();
-    if (!c) return;
-    view.k = Math.max(view.k, 0.9); view.x = r.width / 2 - cx(c) * view.k; view.y = r.height / 2 - cy(c) * view.k; applyView();
+  // 平滑移動畫面；途中有其他操作就停在當下，系統設定減少動態時直接到位
+  let glide = null;
+  const still = matchMedia("(prefers-reduced-motion: reduce)");
+  function moveTo(to) {
+    stopGlide();
+    if (still.matches || document.hidden) { Object.assign(view, to); return applyView(); }
+    const from = { ...view }, t0 = performance.now(), step = (now) => {
+      const p = Math.min(1, Math.max(0, (now - t0) / 240)), e = 1 - (1 - p) ** 3;
+      for (const k of ["x", "y", "k"]) view[k] = from[k] + (to[k] - from[k]) * e;
+      applyView(); glide = p < 1 ? { to, id: requestAnimationFrame(step) } : null;
+    };
+    glide = { to, id: requestAnimationFrame(step) };
+  }
+  function stopGlide(jump) { if (!glide) return; cancelAnimationFrame(glide.id); if (jump) { Object.assign(view, glide.to); applyView(); } glide = null; }
+  // 把設備移到畫面中央（扣掉右側資訊卡）；minK：太小時放大到看得清楚（搜尋用），不給就維持目前縮放
+  function centerOn(id, minK = 0) {
+    const c = cardOf(id), r = room(), k = Math.max(view.k, minK);
+    if (c) moveTo({ k, x: r.width / 2 - cx(c) * k, y: r.height / 2 - cy(c) * k });
   }
   svg.addEventListener("wheel", (e) => {
-    e.preventDefault();
+    e.preventDefault(); stopGlide();
     const r = svg.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
     const k = Math.min(3, Math.max(0.05, view.k * Math.exp(-e.deltaY * 0.0015)));
     view.x = mx - (mx - view.x) * (k / view.k); view.y = my - (my - view.y) * (k / view.k); view.k = k; applyView();
@@ -7411,7 +7515,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
   let pan = null;
   svg.addEventListener("pointerdown", (e) => {
     if (e.target.closest(".s-node") || e.target.closest(".s-hit")) return;
-    pan = { sx: e.clientX, sy: e.clientY, x: view.x, y: view.y, moved: false };
+    stopGlide(); pan = { sx: e.clientX, sy: e.clientY, x: view.x, y: view.y, moved: false };
     svg.classList.add("panning"); svg.setPointerCapture(e.pointerId);
   });
   svg.addEventListener("pointermove", (e) => {
@@ -7425,7 +7529,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     let d = null;
     const name = () => (c.n ? c.n.label : "這組交換器");
     g.addEventListener("pointerdown", (e) => {
-      e.stopPropagation(); gNode.appendChild(g);     // 正在看的設備放到最上層，不被其他設備蓋住
+      e.stopPropagation(); stopGlide(); gNode.appendChild(g);     // 正在看的設備放到最上層，不被其他設備蓋住
       d = { sx: e.clientX, sy: e.clientY, x: c.x, y: c.y, moved: false }; g.setPointerCapture(e.pointerId);
     });
     g.addEventListener("pointermove", (e) => {
@@ -7434,7 +7538,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
       if (!d.moved && Math.abs(dx) + Math.abs(dy) > 4 / view.k) { d.moved = true; mark(); }
       if (d.moved) { c.x = d.x + dx; c.y = d.y + dy; S.moves[S.layout + "|" + c.id] = [c.x, c.y]; wires(); highlight(); }
     });
-    g.addEventListener("pointerup", () => { if (d && d.moved) { moved = name(); histUI(); chip(); } else if (d) select(c.n ? { node: c.n } : { card: c }); d = null; });
+    g.addEventListener("pointerup", () => { if (d && d.moved) { moved = name(); histUI(); chip(); } else if (d) { select(c.n ? { node: c.n } : { card: c }); centerOn(c.n ? c.n.id : c.id); } d = null; });
   }
 
   // ── 選取 / 搜尋：選到的設備畫出它實際的每一條線與兩端 port ──
@@ -7456,7 +7560,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     paint((ls) => hot.size > 0 && ls.every((l) => hot.has(l)));
     if (!card) return;
     // 依「自己這端的 Port-channel」分組：同一組的線（vPC 會接到兩台）進設備前併攏，用環框起來，和圖上的 Port-channel 圖樣一樣
-    const groups = new Map(), labels = [], onlyMgmt = mine.filter((l) => l.mgmt).length * 2 > mine.length;
+    const groups = new Map(), labels = [], yellow = [], onlyMgmt = mine.filter((l) => l.mgmt).length * 2 > mine.length;
     for (const l of mine) {
       if (l.mgmt && !scene.m.mgmt.includes(l) && !onlyMgmt) continue;      // 管理線沒打開就不畫（資訊卡裡有列）；管理交換器例外
       const f = mineIds.has(l.a), me = f ? l.a : l.b, o = cardOf(f ? l.b : l.a);
@@ -7481,19 +7585,21 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
         for (const e of es) {
           const ends = (p, o) => { const dx = cx(o) - cx(p), dy = cy(o) - cy(p), t = Math.min(p.w / 2 / Math.max(1e-6, Math.abs(dx)), p.h / 2 / Math.max(1e-6, Math.abs(dy))); return [cx(p) + dx * t, cy(p) + dy * t]; };
           const geo = line(...ends(card, e.o), ...ends(e.o, card));
-          el("path", { class: "s-hl", d: geo.d }, gHl);
+          yellow.push({ d: geo.d, links: [...e.ls] });
           labels.push({ text: text(e), at: geo.at, ts: [0.55, 0.68, 0.42, 0.8, 0.3], px: 13, weight: 600 });
         }
         continue;
       }
       const lots = mineIds.size > 1 || es.some((e) => e.o.b), list = es.flatMap((e) => Array(lots ? 1 : Math.min(3, Math.max(1, e.n))).fill(e));
       const b = bunch(card, list.map((e) => e.o), 12, 40), k = b.mark;
-      b.lines.forEach((w) => el("path", { class: "s-hl", d: w.d }, gHl));
+      b.lines.forEach((w) => yellow.push({ d: w.d, links: es.flatMap((e) => [...e.ls]) }));
       el("ellipse", { class: "s-hlring", cx: k.x, cy: k.y, rx: k.rx, ry: k.ry }, gHlText);
       const name = lots ? `${g.vpc ? "vPC" : "Port-channel"} · ${g.n} 條線` : [g.vpc ? `vPC ${g.vpc} ·` : "", g.po, g.proto, g.n > 1 ? `×${g.n}` : ""].filter(Boolean).join(" ");
       labels.unshift({ text: name, at: () => [k.x, k.y, k.vert ? 90 : 0], ts: [0], off: k.vert ? k.rx : k.ry, px: 13, weight: 600 });
       if (!lots) es.forEach((e) => labels.push({ text: text(e), at: b.lines[list.indexOf(e)].at, ts: [0.45, 0.32, 0.6, 0.2, 0.75], px: 13, weight: 600 }));
     }
+    hops(yellow, cardBoxes((c) => cardIds(c).some((i) => near.has(i))), wireEls.filter((w) => w.d && !w.g.classList.contains("hot")));
+    yellow.forEach((w) => el("path", { class: "s-hl", d: w.hop || w.d }, gHl));
     if (labels.length > 24) return;
     settle(labels, scene.titles.concat(cardBoxes((c) => cardIds(c).some((i) => near.has(i)))));      // 變淡的設備不用避開
     labels.forEach((w) => { if (!w.pos.hide) el("text", { class: "s-hltext", x: w.pos.tx, y: w.pos.ty, "text-anchor": w.pos.anchor }, gHlText, w.text); });
@@ -7507,6 +7613,8 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     return t;
   }
   const go = (n) => { const a = h("a", n.label, "go"); a.onclick = () => { select({ node: n }); centerOn(n.id); }; return a; };
+  const two = (top, sub) => { const d = h("div"); d.append(top); if (sub) d.append(h("small", sub)); return d; };       // 上下兩行：資訊卡變窄，名稱與 port 疊在一起
+
   const btn = (text, fn) => { const b = h("button", text, "btn"); b.type = "button"; b.onclick = fn; return b; };
   function copyBtn(head, rows) {
     const b = btn("複製（可貼到 Excel）", async () => {
@@ -7555,26 +7663,26 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
         const rows = [];
         for (const l of mine.slice().sort((p, q) => natural(byId.get(other(p, n.id)).label, byId.get(other(q, n.id)).label))) {
           const f = l.b === n.id;
-          for (const p of l.ports) { const b = l.bundles.find((v) => (p.pa && v.a === p.pa) || (p.pb && v.b === p.pb)); rows.push([f ? p.b : p.a, poText(p, f) + (b && b.vpc ? `（vPC ${b.vpc}）` : b && b.peer_link ? "（peer-link）" : ""), go(byId.get(other(l, n.id))), f ? p.a : p.b]); }
+          for (const p of l.ports) { const b = l.bundles.find((v) => (p.pa && v.a === p.pa) || (p.pb && v.b === p.pb)); rows.push([f ? p.b : p.a, two(go(byId.get(other(l, n.id))), f ? p.a : p.b), two(p.ka ? "keepalive" : poText(p, f), b && b.vpc ? `vPC ${b.vpc}` : b && b.peer_link ? "peer-link" : "")]); }
         }
-        panel.appendChild(table(rows, ["本端", "Port-channel", "對端", "對端 port"]));
+        panel.appendChild(table(rows, ["本端", "對端 / port", "Port-channel"]));
         notes(mine);
       }
       for (const g of D.ends.filter((e) => e.parents.includes(n.id))) {
         panel.appendChild(h("h4", `${CAT[g.cat]}（${g.members.length}）`));
-        panel.appendChild(table(g.members.map((x2) => (g.cat === "mac" ? [x2.name, x2.port] : [x2.name, x2.ip || x2.platform, x2.port])), g.cat === "mac" ? ["MAC", "接在"] : ["名稱", "IP / 平台", "接在"]));
+        panel.appendChild(table(g.members.map((x2) => (g.cat === "mac" ? [x2.name, x2.port] : [two(x2.name, x2.ip || x2.platform), x2.port])), [g.cat === "mac" ? "MAC" : "名稱 / IP", "接在"]));
       }
     } else if (s.card) {
       const c = s.card, ns = c.b.items.map((i) => i.n);
       panel.appendChild(h("h3", ns.length === 1 ? ns[0].label : `存取交換器 ×${ns.length}`));
       panel.appendChild(h("div", blockTitle(c.b), "kind"));
-      panel.appendChild(table(ns.map((n) => { return [go(n), n.sub + (n.units > 1 ? ` ×${n.units}` : ""), c.b.items.find((i) => i.n === n).up.text]; }), ["設備", "型號", "上行"]));
+      panel.appendChild(table(ns.map((n) => { return [two(go(n), n.sub + (n.units > 1 ? ` ×${n.units}` : "")), c.b.items.find((i) => i.n === n).up.text]; }), ["設備 / 型號", "上行"]));
     } else if (s.links) {
       const ls = s.links, one = ls.length === 1;
       panel.appendChild(h("h3", one ? `${byId.get(ls[0].a).label} ↔ ${byId.get(ls[0].b).label}` : `${ls.length} 組連線`));
       panel.appendChild(h("div", `${sum(ls, (l) => l.ports.length)} 條線${one && linkText(ls[0]) ? " · " + linkText(ls[0]) : ""}${one && isPeer(ls[0]) ? " · peer-link" : ""}`, "kind"));
       panel.appendChild(one ? table(ls[0].ports.map((p) => [p.a, p.ka ? "keepalive" : poText(p), p.b, p.proto + (p.both ? "" : "（單端）")]), [byId.get(ls[0].a).label, "Port-channel", byId.get(ls[0].b).label, "來源"])
-        : table(ls.flatMap((l) => l.ports.map((p) => [go(byId.get(l.a)), p.a, go(byId.get(l.b)), p.b, poText(p)])), ["A", "Port", "B", "Port", "Po"]));
+        : table(ls.flatMap((l) => l.ports.map((p) => [two(go(byId.get(l.a)), p.a), two(go(byId.get(l.b)), p.b), poText(p)])), ["A 端 / port", "B 端 / port", "Po"]));
       notes(ls);
     } else if (s.list) {
       panel.classList.add("wide");
@@ -7585,7 +7693,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
       panel.appendChild(table(rows, head));
     } else if (s.notice) {
       panel.appendChild(h("h3", s.notice.title)); panel.appendChild(h("div", s.notice.text, "text"));
-      panel.appendChild(table(s.notice.ids.map((id) => { const n = byId.get(id); return [go(n), n.sub, (n.info.find((r) => r[0] === "管理 IP" || r[0] === "IP") || [])[1] || ""]; }), ["設備", "型號", "IP"]));
+      panel.appendChild(table(s.notice.ids.map((id) => { const n = byId.get(id); return [two(go(n), n.sub), (n.info.find((r) => r[0] === "管理 IP" || r[0] === "IP") || [])[1] || ""]; }), ["設備 / 型號", "IP"]));
     } else if (s.names) {
       panel.appendChild(h("h3", s.title)); panel.appendChild(h("div", s.hint, "kind"));
       panel.appendChild(table(s.names.map((v) => [v])));
@@ -7653,7 +7761,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     const q = query.trim().toLowerCase();
     if (e.key !== "Enter" || !q) return;
     const n = nodes.find((x2) => hay.get(x2.id).includes(q) && cardOf(x2.id));
-    if (n) { query = e.target.value = ""; select({ node: n }); centerOn(n.id); }
+    if (n) { query = e.target.value = ""; select({ node: n }); centerOn(n.id, 0.9); }
   });
   $("undo").addEventListener("click", () => restore(past, future));
   $("redo").addEventListener("click", () => restore(future, past));
@@ -7693,16 +7801,37 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     lg('<path class="s-w vpc" style="stroke-width:2.4" d="M12 5 28 8H52M12 19 28 16H52"/><ellipse class="s-ring vpc" cx="40" cy="12" rx="4.5" ry="8.5"/>' + bx(1, 1, "dist") + bx(1, 15, "dist") + bx(52, 8, "access"), "vPC / VSX（兩台 Leaf 各一條線，環框成同一組 Port-channel）", 66, 24),
     lg('<path class="s-w peer" d="M12 7H46"/><ellipse class="s-ring vpc" cx="29" cy="7" rx="4" ry="6"/>' + bx(1, 3, "dist") + bx(46, 3, "dist"), "peer-link（兩台 Leaf 之間）", 58),
     ...(links.some((l) => l.ports.some((p) => p.ka)) ? [lg('<path class="s-w ka" d="M1 7H33"/>', "keepalive")] : []),
+    lg('<path class="s-w" d="M17 1V17M1 12H9A8 8 0 0 1 25 12H33"/>', "拱起 = 兩條線只是交叉，沒有相接", 34, 18),
     lg('<rect class="s-frame ha" x="2" y="1" width="30" height="12" rx="4"/>', "HA"),
     lg('<path class="s-w warn" d="M1 7H33"/>', "需注意"),
     lg('<path class="s-w oneside" d="M1 7H33"/>', "只有一端回報"),
     lg('<rect class="s-card" style="--c:var(--muted);stroke-dasharray:4 3" x="5" y="1.5" width="24" height="11" rx="3"/>', "未收 Log"),
-    h("span", "點設備看細節與實際 port · 拖曳空白處移動 · 滾輪縮放 · Ctrl+Z 復原 · Network Analysis Tool __VERSION__"));
+    h("span", "點設備看細節與實際 port · 拖曳空白處或用方向鍵移動 · 滾輪縮放 · Ctrl+Z 復原"));
   if (nodes.length) draw(true); else $("empty").style.display = "flex";
   let rt = 0;
   window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => { if (nodes.length) fit(); }, 120); });
+  // 方向鍵移動畫面：按一下移一小段，按住連續移動，Shift 加快；在搜尋框打字時不作用
+  const ARROW = { ArrowLeft: [1, 0], ArrowRight: [-1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }, held = new Set();
+  let run = 0, fast = 1;
+  const nudge = (px) => { for (const k of held) { view.x += ARROW[k][0] * px * fast; view.y += ARROW[k][1] * px * fast; } applyView(); };
+  function keyRun() {
+    let last = performance.now();
+    const step = (now) => { if (!held.size) { run = 0; return; } nudge(Math.min(50, Math.max(0, now - last)) * 0.9); last = now; run = requestAnimationFrame(step); };
+    run = requestAnimationFrame(step);
+  }
+  window.addEventListener("keyup", (e) => { held.delete(e.key); fast = e.shiftKey ? 3 : 1; });
+  window.addEventListener("blur", () => held.clear());
+  document.documentElement.addEventListener("pointerenter", () => { if (window !== window.top && !document.hasFocus()) window.focus(); });      // 網頁版內嵌：滑鼠移到圖上就能用方向鍵
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") return select(null);
+    if (ARROW[e.key] && !e.ctrlKey && !e.metaKey && !e.altKey && e.target.tagName !== "INPUT" && nodes.length) {
+      e.preventDefault(); stopGlide(); fast = e.shiftKey ? 3 : 1;
+      if (held.has(e.key)) return;
+      held.add(e.key);
+      const d = ARROW[e.key]; view.x += d[0] * 40 * fast; view.y += d[1] * 40 * fast; applyView();
+      if (!run) keyRun();
+      return;
+    }
     const k = e.key.toLowerCase();
     if (!(e.ctrlKey || e.metaKey) || e.target.tagName === "INPUT" || (k !== "z" && k !== "y")) return;
     e.preventDefault();

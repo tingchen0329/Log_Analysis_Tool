@@ -562,6 +562,14 @@ class TestTopologyHtml(unittest.TestCase):
         data = json.loads(m.group(1))
         self.assertEqual(data["stats"]["managed"], 7)
 
+    def test_version_only_in_meta(self):
+        # 版本放在 <meta>，畫面上不出現工具名稱
+        page = cla.topology_html(cla.analyze_topology(TOPO, log=lambda _m: None))
+        meta = f'<meta name="generator" content="Network Analysis Tool {cla.APP_VERSION}">'
+        self.assertIn(meta, page)
+        self.assertNotIn("Network Analysis Tool", page.replace(meta, ""))
+        self.assertNotIn("__VERSION__", page)
+
     def test_write_file(self):
         topo = cla.analyze_topology(TOPO, log=lambda _m: None)
         with tempfile.TemporaryDirectory() as d:
