@@ -12,7 +12,7 @@
 
 [![教學影片預覽：放入 Log、產生報表、健康檢查、拓樸圖、兩季比對](web/tutorial/preview.gif)](https://tingchen0329.github.io/Log_Analysis_Tool/tutorial.html)
 
-▶ **[看完整影片（2 分鐘，有字幕、沒有聲音）](https://tingchen0329.github.io/Log_Analysis_Tool/tutorial.html)**，可以直接跳到想看的段落；公司網路打不開時，也可以[下載影片檔](https://github.com/tingchen0329/Log_Analysis_Tool/raw/main/web/tutorial/tutorial.mp4)（10 MB）。
+▶ **[看完整影片（2 分鐘，中文旁白 + 字幕）](https://tingchen0329.github.io/Log_Analysis_Tool/tutorial.html)**，可以直接跳到想看的段落；公司網路打不開時，也可以[下載影片檔](https://github.com/tingchen0329/Log_Analysis_Tool/raw/main/web/tutorial/tutorial.mp4)（9.5 MB）。
 
 | 步驟 | 做什麼 |
 |---|---|
@@ -23,7 +23,7 @@
 | 5. 拓樸解析 | 切到「拓樸解析」→「開始解析」；點設備看連線與兩端 port，拖曳後可按「復原」 |
 | 6. 與上季比對 | 切到「維護設備比對」，放入上季與本季的 Excel →「開始比對」 |
 
-影片中的設備名稱、IP 與序號都是虛構的示範資料。
+影片中的設備名稱、IP 與序號都是虛構的示範資料。旁白是合成語音，用 [ZipVoice](https://github.com/k2-fsa/ZipVoice) 與 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 產生（Apache-2.0；模型的訓練資料限非商用，影片請不要用在商業宣傳）。
 
 ---
 

@@ -27,22 +27,22 @@
 <body>
 <main>
   <h1>教學影片：兩分鐘學會 Network Log Analysis Tool</h1>
-  <p>影片有字幕、沒有聲音。點下面的段落可以直接跳到那裡。</p>
+  <p>有中文旁白和字幕。點下面的段落可以直接跳到那裡。</p>
   <video id="v" controls playsinline preload="metadata" poster="./tutorial/poster.jpg" src="./tutorial/tutorial.mp4"></video>
   <p id="fail" role="alert" hidden>影片載入失敗：播放影片需要網路。請確認連線後重新整理，或從 README 下載影片檔。</p>
   <ol id="chapters"></ol>
-  <p><a href="./">開啟網頁版</a>　｜　<a href="https://github.com/tingchen0329/Log_Analysis_Tool#readme" rel="noopener">README（收集指令、判斷規則、exe 下載）</a><br>影片中的設備名稱、IP 與序號都是虛構的示範資料。</p>
+  <p><a href="./">開啟網頁版</a>　｜　<a href="https://github.com/tingchen0329/Log_Analysis_Tool#readme" rel="noopener">README（收集指令、判斷規則、exe 下載）</a><br>影片中的設備名稱、IP 與序號都是虛構的示範資料，旁白是合成語音。</p>
 </main>
 <script>
   // 段落起點（秒）由影片的剪輯時間決定，影片重做時要一起更新
   const CHAPTERS = [
-    [5.5, "準備 Log", "要收哪些指令、檔案怎麼放"],
-    [18, "放入 Log", "拖曳資料夾、勾選要分析的檔案"],
-    [35, "分析 Log，產生 Excel", "型號、序號、版本、電源、System Log"],
-    [49, "介面健康檢查", "找出有問題的 port 與處理建議"],
-    [65.5, "拓樸解析", "點設備、拖曳、復原、切換版面"],
-    [94.8, "與上季比對", "新增、移除、換機、異動"],
-    [111.6, "桌面版", "不能上網時用 exe 或 Python 版"],
+    [6.6, "準備 Log", "要收哪些指令、檔案怎麼放"],
+    [20.1, "放入 Log", "拖曳資料夾、勾選要分析的檔案"],
+    [36.7, "分析 Log，產生 Excel", "型號、序號、版本、電源、System Log"],
+    [48.7, "介面健康檢查", "找出有問題的 port 與處理建議"],
+    [65.6, "拓樸解析", "點設備、拖曳、復原、切換版面"],
+    [95.8, "與上季比對", "新增、移除、換機、異動"],
+    [110.5, "桌面版", "不能上網時用 exe 或 Python 版"],
   ];
   const v = document.getElementById("v"), list = document.getElementById("chapters");
   v.addEventListener("error", () => { document.getElementById("fail").hidden = false; });
