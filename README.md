@@ -665,7 +665,7 @@ python tools/release_check.py                                 # 看目前的版�
 
 - **每週維護**：`python tools/maintain.py` 依序檢查語法、沒用的程式碼、單元測試（不同順序 / 時區 / 日期重複跑，找出有時會失敗的測試）、GUI、壞 Log、拓樸圖與網頁版，最後列出要處理的項目。只檢查、不改檔案。
 - 網頁版已啟用（Repo **Settings → Pages → Source** 為 **GitHub Actions**）；fork 本專案時需自行開啟這項設定。
-- 發佈新版本：改 `APP_VERSION` 與 CHANGELOG → push 到 main。網頁版自動更新；Linux 與 Windows 測試全部通過、exe 試跑正常後，自動建立 `vXX` tag 與 Release（約 10 分鐘）。版本號沒有變新就不會發佈；測試沒過也不會發佈，修好再推一次即可。自動發佈失敗時，可以雙擊 `push_release_tag.bat` 手動發佈。
+- 發佈新版本：改 `APP_VERSION` 與 CHANGELOG → push 到 main。網頁版自動更新；Linux 與 Windows 測試全部通過、exe 試跑正常後，自動建立 `vXX` tag 與 Release（約 5 分鐘）。版本號沒有變新就不會發佈；測試沒過也不會發佈，修好再推一次即可。自動發佈失敗時，可以雙擊 `push_release_tag.bat` 手動發佈。
 - `push_to_github.bat` 會先執行 `tools/repo_sync.py`：GitHub 上有較新的 commit（例：在對話中直接推送的修正）時先快轉；你資料夾裡改過、但內容與 GitHub 最新版相同的檔案（例：從對話下載後覆蓋）視為已同步；內容不同的檔案不會被覆蓋，會列出來並停止。
 - `push_release_tag.bat`：GitHub 已經有同名 tag 時不再推送（要發布新的修正請把 `APP_VERSION` 改成下一版）；只有本機有、但指向舊 commit 的 tag 會改建在目前的 commit。
 - 第一次在新電腦推送時，Git 會要求登入 GitHub：請用瀏覽器登入（`git config --global credential.helper manager`），不要輸入帳號密碼；GitHub 已不接受密碼推送。
