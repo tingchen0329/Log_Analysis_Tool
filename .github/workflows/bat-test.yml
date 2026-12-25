@@ -12,6 +12,7 @@ on:
       - "Cisco_Log_Analysis.py"
       - "requirements*.txt"
       - ".github/workflows/bat-test.yml"
+  workflow_call:            # build.yml 發佈 exe 之前呼叫
   workflow_dispatch:
     inputs:
       old_ref:

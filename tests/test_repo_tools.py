@@ -1,5 +1,6 @@
 """
 推送腳本的 Git 輔助工具（V28）：tools/repo_sync.py（推送前先跟 GitHub 同步）、tools/release_tag.py（建立版本 tag）、
+tools/release_check.py（要不要自動發佈 exe）、
 tools/push.py（push_to_github.bat 的實際步驟：commit 訊息、隱私檢查、tag、推送）。
 用暫存的 bare repo 當作 GitHub，另一份 clone 模擬「在別處（例：對話中）推送了新 commit」。
 """
@@ -9,11 +10,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SYNC = os.path.join(ROOT, "tools", "repo_sync.py")
 TAG = os.path.join(ROOT, "tools", "release_tag.py")
 PUSH = os.path.join(ROOT, "tools", "push.py")
+CHECK = os.path.join(ROOT, "tools", "release_check.py")
 ENV = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t",
            GIT_COMMITTER_EMAIL="t@example.com", PYTHONIOENCODING="utf-8")
 
@@ -182,6 +185,48 @@ class RepoToolTest(unittest.TestCase):
 
     def test_bad_tag_name(self):
         self.assertEqual(self.run_tool(TAG, "V28 & echo x")[0], 1)
+
+    # ── release_check.py（GitHub 自動發佈 exe）────────────────────────────────
+    def main_version(self, version, tags=()):
+        """把 main 設成指定版本，並在 GitHub 上放好已發佈的 tag。"""
+        self.write(self.me, "Cisco_Log_Analysis.py", f'APP_VERSION = "V{version}"\n')
+        self.commit(self.me, f"V{version}")
+        self.git(self.me, "push", "-q", "origin", "HEAD:main")
+        for t in tags:
+            self.git(self.me, "tag", "-a", t, "-m", t)
+            self.git(self.me, "push", "-q", "origin", t)
+
+    def release_check(self):
+        path = os.path.join(self.tmp, "output.txt")
+        if os.path.exists(path):
+            os.remove(path)
+        with unittest.mock.patch.dict(ENV, GITHUB_OUTPUT=path):
+            code, out = self.run_tool(CHECK)
+        self.assertEqual(code, 0, out)
+        with open(path, encoding="utf-8") as f:
+            return dict(line.strip().split("=") for line in f)
+
+    def test_release_check_new_version(self):
+        self.main_version(35, tags=("v9", "v25"))                   # v9 < v25：要比數字，不能比文字
+        self.assertEqual(self.release_check(), {"release": "true", "tag": "v35"})
+
+    def test_release_check_already_released_or_older(self):
+        self.main_version(35, tags=("v35",))
+        self.assertEqual(self.release_check()["release"], "false")
+        self.main_version(34)                                       # 還原成沒有 tag 的舊版
+        self.assertEqual(self.release_check()["release"], "false")
+
+    def test_release_check_main_reverted_while_building(self):
+        self.main_version(36, tags=("v35",))
+        self.git(self.other, "pull", "-q", "origin", "main")
+        self.write(self.other, "Cisco_Log_Analysis.py", 'APP_VERSION = "V35"\n')
+        self.commit(self.other, "revert")
+        self.git(self.other, "push", "-q", "origin", "HEAD:main")
+        self.assertEqual(self.release_check()["release"], "false")
+
+    def test_release_check_without_version(self):
+        code, out = self.run_tool(CHECK)
+        self.assertEqual(code, 1, out)
 
     # ── push.py（push_to_github.bat）────────────────────────────────────────
     def test_push_special_characters_and_tag(self):

@@ -1,5 +1,6 @@
 # 每次 push / PR：在 Linux 用 Python 3.8 / 3.11 / 3.13 跑單元測試（含 GUI）
-# 推送版本 tag（例：git tag v20 && git push origin v20）：在 Windows 打包 exe 並建立 GitHub Release
+# 推到 main 且 APP_VERSION 比已發佈的版本新：加跑 Windows 測試，全部通過後自動打包 exe、試跑、建立 tag 與 GitHub Release
+# 手動推送版本 tag（push_release_tag.bat）仍然可以發佈；手動執行（workflow_dispatch）只打包與試跑，不發佈
 name: Test & Build
 
 on:
@@ -40,9 +41,35 @@ jobs:
           docker run --rm -v "$PWD:/app" -w /app python:3.8
           sh -c "pip install -q -r requirements.txt && python -m unittest discover -s tests"
 
+  version:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.check.outputs.release }}
+      tag: ${{ steps.check.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: 版本號有沒有比已發佈的新
+        id: check
+        run: python3 tools/release_check.py
+
+  # exe 是給 Windows 用的：發佈前一定要通過 Windows 實機測試
+  test-windows:
+    needs: version
+    if: needs.version.outputs.release == 'true'
+    uses: ./.github/workflows/bat-test.yml
+
   build-windows:
-    needs: [test, test-python38]
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: [test, test-python38, version, test-windows]
+    # 推 tag / 手動執行時 version、test-windows 會略過，所以要逐項寫明條件（預設是任何一項略過就跟著略過）
+    if: >-
+      ${{ !cancelled() && needs.test.result == 'success' && needs.test-python38.result == 'success' &&
+      (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' ||
+      (needs.version.outputs.release == 'true' && needs.test-windows.result == 'success')) }}
+    # 一次只發佈一個，連續推送時後面的會等前面做完再重新判斷
+    concurrency:
+      group: release
+      cancel-in-progress: false
     runs-on: windows-latest
     permissions:
       contents: write
@@ -53,13 +80,45 @@ jobs:
           python-version: "3.11"
       - run: pip install -r requirements-build.txt
       - run: pyinstaller --noconfirm --clean --onefile --windowed --name Log_Analysis_Tool Cisco_Log_Analysis.py
+      - name: 試跑 exe（產生三種報表、開啟視窗）
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $exe = "dist\Log_Analysis_Tool.exe"
+          $out = Join-Path $env:RUNNER_TEMP "exe_check"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $p = Start-Process $exe -ArgumentList "tests\fixtures", "--all", "-o", "$out\report.xlsx" -PassThru
+          $null = $p.Handle                                  # 先取得 Handle，結束後才讀得到 ExitCode
+          if (-not $p.WaitForExit(120000)) { throw "exe 2 分鐘還沒跑完（可能跳出錯誤視窗）" }
+          if ($p.ExitCode -ne 0) { throw "exe 結束碼 $($p.ExitCode)" }
+          Get-ChildItem $out | Format-Table Name, Length
+          if ((Get-ChildItem $out -Filter *.xlsx).Count -ne 2 -or (Get-ChildItem $out -Filter *.html).Count -ne 1) { throw "報表數量不對，應為 2 個 Excel 與 1 個拓樸圖" }
+          Start-Process $exe
+          $title = ""
+          foreach ($i in 1..60) {
+            Start-Sleep 1
+            $title = (Get-Process Log_Analysis_Tool -ErrorAction SilentlyContinue | Where-Object MainWindowTitle | Select-Object -First 1).MainWindowTitle
+            if ($title) { break }
+          }
+          Get-Process Log_Analysis_Tool -ErrorAction SilentlyContinue | Stop-Process -Force
+          if ($title -ne "Network Analysis Tool") { throw "視窗沒有正常開啟：「$title」" }
+          Write-Host "視窗正常開啟：$title"
       - uses: actions/upload-artifact@v6
         with:
           name: Log_Analysis_Tool-windows
           path: dist/Log_Analysis_Tool.exe
-      - name: 建立 Release 並附上 exe
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: 發佈前再確認一次（打包期間可能已經發佈過，或 main 已經還原）
+        id: again
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python tools/release_check.py
+      - name: 建立 Release 並附上 exe（自動發佈時一併建立 tag）
+        if: startsWith(github.ref, 'refs/tags/v') || steps.again.outputs.release == 'true'
         uses: softprops/action-gh-release@v3
         with:
+          tag_name: ${{ steps.again.outputs.tag || github.ref_name }}
+          target_commitish: ${{ github.sha }}
+          fail_on_unmatched_files: true
           files: dist/Log_Analysis_Tool.exe
           generate_release_notes: true

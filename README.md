@@ -638,13 +638,14 @@ web/smoke_test.cjs             網頁版煙霧測試（Node 模擬瀏覽器 Work
 web/requirements-web.txt       網頁版使用的 wheel
 build_exe.bat                  Windows 打包腳本
 push_to_github.bat             一鍵 commit / tag / 推送（先跟 GitHub 同步；commit 訊息可含任何符號與中文）
-push_release_tag.bat           發佈：自動讀取 APP_VERSION，更新本機 repo 並推送對應的 vXX tag（已發布就不再推）
+push_release_tag.bat           手動發佈（平常不需要，GitHub 會自動發佈）：讀取 APP_VERSION 並推送對應的 vXX tag
 tools/privacy_check.py         推送前隱私檢查（兩個 .bat 推送前自動執行）
 tools/push.py                  一鍵推送的實際步驟（push_to_github.bat 執行）：同步 → commit → 隱私檢查 → tag → 推送
 tools/repo_sync.py             推送前先跟 GitHub 同步（push_to_github.bat 自動執行）
+tools/release_check.py         判斷要不要自動發佈 exe（GitHub Actions 執行）
 tools/release_tag.py           建立版本 tag（push_release_tag.bat 自動執行）
 privacy_denylist.example       客戶關鍵字清單範本（複製成 privacy_denylist.txt，不會提交）
-.github/workflows/build.yml    CI：push 跑測試；推送 v* tag 自動打包 exe 並建立 Release
+.github/workflows/build.yml    CI：push 跑測試；main 的版本號變新且測試全部通過，自動打包 exe 並建立 Release
 .github/workflows/pages.yml    CI：push 到 main 自動部署網頁版到 GitHub Pages
 .github/workflows/bat-test.yml CI：Windows 實機跑全部測試（含 GUI）與兩個推送腳本、打包 exe
 ```
@@ -659,12 +660,12 @@ python web/build_site.py _site                                # 組出網頁版
 node --no-warnings web/smoke_test.cjs _site tests/fixtures    # 網頁版煙霧測試（含維護設備比對、介面健康檢查、拓樸解析、Log 事件）
 python tools/privacy_check.py                                 # 推送前隱私檢查
 
-git tag -a v25 -m v25 && git push origin main --follow-tags   # 發佈新版本（GitHub Actions 自動產出 exe）
+python tools/release_check.py                                 # 看目前的版本推上 main 後會不會自動發佈 exe
 ```
 
 - **每週維護**：`python tools/maintain.py` 依序檢查語法、沒用的程式碼、單元測試（不同順序 / 時區 / 日期重複跑，找出有時會失敗的測試）、GUI、壞 Log、拓樸圖與網頁版，最後列出要處理的項目。只檢查、不改檔案。
 - 網頁版已啟用（Repo **Settings → Pages → Source** 為 **GitHub Actions**）；fork 本專案時需自行開啟這項設定。
-- 發佈新版本：改 `APP_VERSION` 與 CHANGELOG → push 到 main（網頁版自動更新）→ 推送新的 `vXX` tag（自動打包 exe 並建立 Release）。也可以雙擊 `push_to_github.bat` 一次完成；程式已 push 到 main 時，雙擊 `push_release_tag.bat` 只推送 tag（版本號自動讀取 `APP_VERSION`）。
+- 發佈新版本：改 `APP_VERSION` 與 CHANGELOG → push 到 main。網頁版自動更新；Linux 與 Windows 測試全部通過、exe 試跑正常後，自動建立 `vXX` tag 與 Release（約 10 分鐘）。版本號沒有變新就不會發佈；測試沒過也不會發佈，修好再推一次即可。自動發佈失敗時，可以雙擊 `push_release_tag.bat` 手動發佈。
 - `push_to_github.bat` 會先執行 `tools/repo_sync.py`：GitHub 上有較新的 commit（例：在對話中直接推送的修正）時先快轉；你資料夾裡改過、但內容與 GitHub 最新版相同的檔案（例：從對話下載後覆蓋）視為已同步；內容不同的檔案不會被覆蓋，會列出來並停止。
 - `push_release_tag.bat`：GitHub 已經有同名 tag 時不再推送（要發布新的修正請把 `APP_VERSION` 改成下一版）；只有本機有、但指向舊 commit 的 tag 會改建在目前的 commit。
 - 第一次在新電腦推送時，Git 會要求登入 GitHub：請用瀏覽器登入（`git config --global credential.helper manager`），不要輸入帳號密碼；GitHub 已不接受密碼推送。
