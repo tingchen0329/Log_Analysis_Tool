@@ -10,7 +10,7 @@
 
 ## 教學影片
 
-[![教學影片預覽：放入 Log、產生報表、健康檢查、拓樸圖、兩季比對](web/tutorial/preview.gif)](https://tingchen0329.github.io/Log_Analysis_Tool/tutorial.html)
+https://github.com/user-attachments/assets/afb66218-aeb1-47cf-84a2-ea84b831f628
 
 ▶ **[看完整影片（2 分鐘，中文旁白 + 字幕）](https://tingchen0329.github.io/Log_Analysis_Tool/tutorial.html)**，可以直接跳到想看的段落；公司網路打不開時，也可以[下載影片檔](https://github.com/tingchen0329/Log_Analysis_Tool/raw/main/web/tutorial/tutorial.mp4)（9.5 MB）。
 
