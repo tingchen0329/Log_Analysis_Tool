@@ -10,15 +10,17 @@
   - 點設備 → 畫面置中、縮放不變、資訊卡沒有超出邊界
   - 拖曳 → 復原 / 重做 / 重新排列；換版面、篩選、只看這台、改層級都可以復原
   - 方向鍵、搜尋、清單、匯出 SVG，過程中沒有任何 JavaScript 錯誤
-設定比對：收合清單、換設備、兩種顯示方式、跳到上一處 / 下一處改變、左右對齊
+設定比對：收合清單、換設備、兩種顯示方式、跳到上一處 / 下一處改變、左右對齊、位置條、匯出
 """
 import argparse
+import io
 import os
 import subprocess
 import sys
 import tempfile
 import time
 
+from openpyxl import load_workbook
 from playwright.sync_api import sync_playwright
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -220,6 +222,90 @@ def check(p, shots):
     p.ok("沒有 JavaScript 錯誤", not p.errors, p.errors[:3])
 
 
+def check_config_place(ctx, ok, errors):
+    """位置條：藍色方塊跟著捲動、拖曳可以移動、下一處從目前位置往後找。用 3,000 行的設定，超過一個畫面才測得到。"""
+    lines = [x for n in range(1, 1001) for x in (f"interface Vlan{n}", f"  description SITE-{n}", "  no shutdown")]
+    new = [x + "-B" if x in ("  description SITE-100", "  description SITE-900") else x for x in lines]
+    with tempfile.TemporaryDirectory() as d:
+        for side, body in (("old", lines), ("new", new)):
+            os.makedirs(os.path.join(d, side))
+            with open(os.path.join(d, side, "big.log"), "w", encoding="utf-8") as f:
+                f.write("\n".join(["DEMO-SW#show version", "Cisco IOS XE Software, Version 17.09.04a", "Processor board ID SN000000001", "DEMO-SW#show running-config",
+                                   "Building configuration...", "hostname DEMO-SW", *body, "end", "DEMO-SW#"]))
+        path = os.path.join(d, "big.html")
+        cla.write_config_diff_html(path, cla.analyze_config_diff(os.path.join(d, "old"), os.path.join(d, "new"), log=lambda _m: None))
+        url = "http://config-big.test/"
+        ctx.route(url, lambda route: route.fulfill(path=path, content_type="text/html; charset=utf-8"))
+        page = ctx.new_page()
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(url)
+        page.click("#mode-full")
+        # 方塊中心在位置條的比例，和畫面中間那一列在整份設定的比例，要一致（方塊有最小高度，所以頭尾允許差 2%）
+        where = """() => {
+          const m = document.getElementById("map").getBoundingClientRect(), h = document.getElementById("here").getBoundingClientRect();
+          const v = document.getElementById("view").getBoundingClientRect(), rows = [...document.querySelectorAll(".row")];
+          const mid = document.elementFromPoint(v.left + 60, (document.getElementById("tools").getBoundingClientRect().bottom + v.bottom) / 2).closest(".row");
+          return [(h.top + h.height / 2 - m.top) / m.height, rows.indexOf(mid) / rows.length];
+        }"""
+        def at(name, share=None):
+            page.wait_for_timeout(100)                       # 方塊在下一個畫面更新時才移動
+            box, row = page.evaluate(where)
+            ok(f"{name}（方塊 {box:.2f}、畫面 {row:.2f}）", abs(box - row) < 0.02 and (share is None or abs(box - share) < 0.03))
+        for share in (0.3, 0.7):
+            page.evaluate("(f) => { const v = document.getElementById('view'); v.scrollTop = f * v.scrollHeight; }", share)
+            at(f"捲到 {share:.0%}")
+        box = page.locator("#map").bounding_box()
+        page.mouse.move(box["x"] + 4, box["y"] + box["height"] * 0.7)
+        page.mouse.down()
+        page.mouse.move(box["x"] + 4, box["y"] + box["height"] * 0.5, steps=4)
+        page.mouse.up()
+        at("拖曳位置條", 0.5)
+        page.keyboard.press("n")
+        ok("下一處從目前位置往後找", "目前第 2 處" in page.inner_text("#count"))
+        page.close()
+
+
+def check_config_export(page, ctx, diff, ok, errors):
+    """匯出：只含選到的設備；Excel 能開、內容與比對結果一致；HTML 預設沒有完整設定；PDF 只印選到的設備。"""
+    changed = [d for d in diff["devices"] if d["state"] == "有改"]
+    def export(kind, pick, whole=False):
+        page.click("#export")
+        page.check(f"[name=fmt][value={kind}]")
+        page.click(f"[data-pick={pick}]")
+        if kind == "html":
+            page.locator("#ex-full input").set_checked(whole)
+        if kind == "pdf":
+            page.click("#ex-go")
+            return None
+        with page.expect_download() as got:
+            page.click("#ex-go")
+        return got.value.path()
+
+    book = load_workbook(io.BytesIO(open(export("xlsx", "changed"), "rb").read()))
+    total, detail = list(book["總表"].values)[1:], list(book["改變明細"].values)[1:]
+    ok("Excel 總表", [r[0] for r in total] == [d["host"] for d in changed])
+    want = [(d["host"], s["title"], r[0]) for d in changed for s in d["sections"] for r in s["rows"] if r[0] not in "=…"]
+    lines = sum(max(str(r[3] or "").count("\n"), str(r[4] or "").count("\n")) + 1 for r in detail)
+    ok("Excel 改變明細沒有遺漏", lines == len(want) and {r[:2] for r in detail} == {w[:2] for w in want})
+    page.select_option("#pick", str(diff["devices"].index(changed[1])))
+    for whole in (False, True):
+        with open(export("html", "current", whole), encoding="utf-8") as f:
+            text = f.read()
+        url = f"http://config-{int(whole)}.test/"
+        ctx.route(url, lambda route, _r, text=text: route.fulfill(body=text, content_type="text/html; charset=utf-8"))
+        sub = ctx.new_page()
+        sub.on("pageerror", lambda e: errors.append(str(e)))
+        sub.goto(url)
+        ok(f"匯出 HTML（完整設定 {whole}）", sub.locator("#pick option").count() == 1 and changed[0]["host"] not in text and sub.is_visible(".seg") == whole)
+        sub.close()
+    page.evaluate("() => { window.print = () => { window.printed = [...document.querySelectorAll('#print h1')].map((h) => h.textContent); }; }")
+    export("pdf", "changed")
+    page.wait_for_function("window.printed")
+    ok("PDF 只印選到的設備", page.evaluate("window.printed") == [d["host"] for d in changed])
+    page.evaluate("dispatchEvent(new Event('afterprint'))")
+    ok("印完恢復原本的畫面", page.locator("#print > *").count() == 0 and not page.evaluate("document.documentElement.classList.contains('printing')"))
+
+
 def check_config_diff(ctx, path):
     """設定比對頁面；回傳 (檢查項數, 失敗的項目)。"""
     sides = [os.path.join(HERE, "fixtures", "config_diff", d) for d in ("old", "new")]
@@ -234,7 +320,7 @@ def check_config_diff(ctx, path):
     page.goto(url)
     ok("預設只看改變、清單展開", page.is_visible("#side") and page.locator("section").count() == len(diff["devices"][0]["sections"]))
     page.click("#fold")
-    ok("收合清單", page.is_hidden("#side"))
+    ok("收合清單", page.is_hidden("#list") and page.is_hidden("#q") and page.inner_text("#fold") == ">>")
     page.click("#mode-full")
     for i, d in enumerate(diff["devices"]):
         page.select_option("#pick", str(i))
@@ -261,8 +347,10 @@ def check_config_diff(ctx, path):
     again, remembered, deadline = ctx.new_page(), False, time.monotonic() + 10
     while not remembered and time.monotonic() < deadline:
         again.goto(url)
-        remembered = again.is_hidden("#side") and again.get_attribute("#mode-full", "aria-pressed") == "true"
+        remembered = again.is_hidden("#list") and again.get_attribute("#mode-full", "aria-pressed") == "true"
     ok("記住收合與顯示方式", remembered)
+    check_config_place(ctx, ok, errors)
+    check_config_export(page, ctx, diff, ok, errors)
     ok(f"沒有 JavaScript 錯誤 {errors}", not errors)
     failed = [name for name, good in results if not good]
     for name in failed:

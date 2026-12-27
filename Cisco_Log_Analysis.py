@@ -54,9 +54,9 @@
 # 改完執行 python tools/maintain.py（語法、沒用的程式碼、單元測試、壞 Log 測試一次檢查完）。
 #
 # 版本：見 APP_VERSION；各版本改了什麼見 CHANGELOG.md
-# V37 重點（設定比對的顯示方式）：
-#   - 新增「完整設定」：整份 running-config 左右對齊、一起捲動，可跳到上一處 / 下一處改變；原本的畫面是「只看改變」
-#   - 左邊的設備清單可以收合，上方選單隨時可以換設備
+# V38 重點（設定比對的操作與匯出）：
+#   - 完整設定右側的位置條以藍色方塊標出目前看到哪裡；設備清單改用搜尋欄旁的 << / >> 收合
+#   - 結果頁可以選設備匯出成 Excel、PDF 或 HTML
 # =============================================================================
 
 
@@ -98,7 +98,7 @@ except ImportError:                                   # pragma: no cover
 # 1. 全域常數
 # ==============================================================================
 
-APP_VERSION = "V37"
+APP_VERSION = "V38"
 MARK = "○"                       # Stack / HA 非首列「與首列共用」標記
 
 # ── Syslog：擷取等級 0~4（保留時間戳記），並排除雜訊 ─────────────────────────
@@ -9797,7 +9797,7 @@ CONFIGDIFF_HTML = r"""<!DOCTYPE html>
   #stats { color: var(--muted); font-size: 13px; flex: 1 1 200px; }
   header label { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; cursor: pointer; }
   header button { border: 1px solid var(--line); border-radius: 8px; background: none; padding: 4px 11px; font-size: 13px; }
-  header button:hover, #tools button:hover { border-color: var(--accent); color: var(--accent); }
+  header button:hover, #side .icon:hover { border-color: var(--accent); color: var(--accent); }
   #pick { font: inherit; font-size: 13px; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; max-width: 320px; }
   .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
   header .seg button { border: 0; border-radius: 0; }
@@ -9805,7 +9805,10 @@ CONFIGDIFF_HTML = r"""<!DOCTYPE html>
   [hidden] { display: none !important; }
   main { flex: 1; min-height: 0; display: flex; }
   nav { flex: none; width: 262px; background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; }
-  nav input { margin: 10px 10px 8px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg);
+  .find { display: flex; gap: 6px; padding: 10px 8px 8px 10px; }
+  .icon { flex: none; border: 1px solid var(--line); border-radius: 8px; background: none; padding: 0 9px; min-height: 32px; font-weight: 700; letter-spacing: -1px; }
+  nav.closed { width: 46px; } nav.closed input, nav.closed #list { display: none; } nav.closed .find { padding: 10px 4px; justify-content: center; }
+  nav input { flex: 1; min-width: 0; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg);
               color: var(--ink); font: inherit; font-size: 13px; }
   #list { overflow: auto; padding: 0 6px 10px; flex: 1; }
   .dev { display: block; width: 100%; border: 0; border-radius: 8px; background: none; text-align: left; padding: 7px 9px; }
@@ -9820,8 +9823,10 @@ CONFIGDIFF_HTML = r"""<!DOCTYPE html>
   #view.full { padding: 0 0 40px; }
   #view.full .top { padding: 14px 18px 2px; }
   #tools { position: sticky; top: 0; z-index: 2; background: var(--panel); border: solid var(--line); border-width: 1px 0; }
-  #tools > div:first-child { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 6px 18px; font-size: 13px; }
-  #tools button { border: 1px solid var(--line); border-radius: 8px; background: none; padding: 3px 11px; }
+  #tools > div:first-child { background: var(--accent); color: var(--panel); font-weight: 600; display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 6px 18px; font-size: 13px; }
+  #tools button { border: 1.5px solid currentColor; border-radius: 8px; background: none; padding: 3px 11px; }
+  #tools button:hover { background: var(--panel); color: var(--accent); }
+  #place { margin-left: auto; font-variant-numeric: tabular-nums; }
   #tools button:disabled { opacity: .45; pointer-events: none; }
   .cols, .row { display: grid; grid-template-columns: 1fr 1fr; }
   .cols { font-weight: 600; font-size: 12px; color: var(--muted); background: var(--band); }
@@ -9833,10 +9838,13 @@ CONFIGDIFF_HTML = r"""<!DOCTYPE html>
   .row.r-mod > div { background: var(--mod); color: var(--mod-ink); }
   .row.r-mod > div:first-child mark { background: var(--del-mark); color: inherit; } .row.r-mod > div:last-child mark { background: var(--add-mark); color: inherit; }
   .row.at > div { box-shadow: inset 0 2px var(--accent), inset 0 -2px var(--accent); }
-  /* 右側的位置條：整份設定裡哪幾處有改，點了直接跳過去 */
-  #map { flex: none; width: 16px; position: relative; background: var(--band); border-left: 1px solid var(--line); }
-  #map button { position: absolute; left: 2px; right: 2px; height: 5px; min-height: 5px; padding: 0; border: 0; border-radius: 2px; background: var(--mod-ink); }
+  /* 右側的位置條：標出有改的地方；藍色方塊是目前畫面看到的範圍，拖曳或點一下可以移動 */
+  #map { flex: none; width: 34px; position: relative; background: var(--band); border-left: 1px solid var(--line); cursor: pointer; touch-action: none; }
+  #map button { position: absolute; left: 9px; right: 4px; height: 5px; min-height: 5px; padding: 0; border: 0; border-radius: 2px; background: var(--mod-ink); }
   #map button.r-add { background: var(--add-ink); } #map button.r-del { background: var(--del-ink); }
+  #here { position: absolute; left: 0; right: 0; z-index: 1; pointer-events: none; border: 3px solid var(--accent); border-radius: 4px; }
+  #here.small { background: var(--accent); color: var(--panel); font-size: 11px; font-weight: 700; line-height: 17px; text-align: center; }
+  #here::before { content: ""; position: absolute; right: 100%; top: 50%; margin: -9px 2px 0 0; border: 9px solid transparent; border-left-color: var(--accent); border-right: 0; }
   h1 { font-size: 19px; margin: 0; overflow-wrap: anywhere; }
   .meta { color: var(--muted); font-size: 13px; margin: 2px 0 10px; overflow-wrap: anywhere; }
   .note { background: var(--warn-bg); color: var(--warn); border-radius: 8px; padding: 6px 11px; margin: 0 0 8px; font-size: 13px; }
@@ -9858,35 +9866,68 @@ CONFIGDIFF_HTML = r"""<!DOCTYPE html>
   small { display: block; font: 600 12px/1.6 "Segoe UI", "Microsoft JhengHei", sans-serif; }
   .r-same small { display: inline; font-weight: 400; margin-left: 8px; }
   .fold td { padding: 0; } .fold button { width: 100%; border: 0; background: var(--band); color: var(--accent); font-size: 12px; padding: 1px; }
-  @media (max-width: 760px) { main { flex-direction: column; } nav { width: auto; max-height: 34vh; border-right: 0; border-bottom: 1px solid var(--line); }
+  @media (max-width: 760px) { main { flex-direction: column; } nav, nav.closed { width: auto; max-height: 34vh; border-right: 0; border-bottom: 1px solid var(--line); }
                               #view { padding: 12px 10px 30px; } td, th { padding-left: 6px; padding-right: 6px; } }
+  dialog { width: min(560px, calc(100vw - 24px)); max-height: 88vh; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--ink); padding: 18px 20px; }
+  dialog::backdrop { background: #0009; }
+  dialog h2 { font-size: 17px; margin: 0 0 10px; } dialog fieldset { border: 0; padding: 0; margin: 0 0 12px; } dialog legend { font-weight: 600; padding: 0; margin-bottom: 4px; }
+  dialog label { display: flex; gap: 8px; align-items: baseline; padding: 3px 0; cursor: pointer; } dialog label small { font-weight: 400; color: var(--muted); }
+  #ex-list { border: 1px solid var(--line); border-radius: 8px; max-height: 30vh; overflow: auto; padding: 4px 10px; }
+  dialog .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 4px 0 6px; } dialog .bar span { flex: 1; color: var(--muted); font-size: 13px; }
+  dialog button { border: 1px solid var(--line); border-radius: 8px; background: none; padding: 5px 13px; } dialog button.go { background: var(--accent); border-color: var(--accent); color: var(--panel); font-weight: 700; }
+  dialog button:disabled { opacity: .45; }
+  #print { display: none; }
   @media print { html, body { height: auto; } nav, #map, #tools button, header label, header button, header select { display: none; } main, #view { display: block; overflow: visible; } }
+  @page { size: A4 landscape; margin: 10mm; }
+  @media print {                                      /* 匯出 PDF：只印 #print 裡選到的設備 */
+    html, body { height: auto; } body { display: block; background: none; } .printing body > *:not(#print) { display: none !important; }
+    #print { display: block; } * { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+    #print article + article { break-before: page; } section { break-inside: auto; } section h2, tr { break-inside: avoid; } section h2 { break-after: avoid; }
+    table { font-size: 9.5px; } .fold button { color: var(--muted); }
+  }
 </style>
 </head>
 <body>
-<header><button type="button" id="fold" aria-controls="side" aria-expanded="true">收合清單</button><b>__TITLE__</b>
+<header><b>__TITLE__</b>
   <select id="pick" aria-label="選擇設備"></select><span id="stats"></span>
   <span class="seg" role="group" aria-label="顯示方式"><button type="button" id="mode-part">只看改變</button><button type="button" id="mode-full">完整設定</button></span>
   <label id="only-box"><input type="checkbox" id="only"> 只看需注意的改變</label>
-  <button type="button" id="theme">深色 / 淺色</button></header>
+  <button type="button" id="export">匯出…</button><button type="button" id="theme">深色 / 淺色</button></header>
 <main>
-  <nav id="side"><input type="search" id="q" placeholder="搜尋設備或設定內容" aria-label="搜尋設備或設定內容"><div id="list"></div></nav>
+  <nav id="side"><div class="find"><input type="search" id="q" placeholder="搜尋設備或設定內容" aria-label="搜尋設備或設定內容"><button type="button" class="icon" id="fold" aria-controls="list"></button></div><div id="list"></div></nav>
   <div id="view" tabindex="0"></div>
   <div id="map" hidden></div>
 </main>
+<dialog id="ex" aria-labelledby="ex-title"><form method="dialog">
+  <h2 id="ex-title">匯出比對結果</h2>
+  <fieldset><legend>格式</legend>
+    <label><input type="radio" name="fmt" value="xlsx" checked><span>Excel <small>總表＋改變明細，可篩選、加註（建議）</small></span></label>
+    <label><input type="radio" name="fmt" value="pdf"><span>PDF <small>左右對照，適合附在報告；在列印視窗選「另存為 PDF」</small></span></label>
+    <label><input type="radio" name="fmt" value="html"><span>HTML <small>可以搜尋、展開；用瀏覽器開啟</small></span></label>
+    <label id="ex-full"><input type="checkbox"><span>附上完整設定 <small>整份 running-config 都會給出去，預設不附</small></span></label>
+  </fieldset>
+  <fieldset><legend>設備</legend>
+    <div class="bar"><button type="button" data-pick="changed">有改的</button><button type="button" data-pick="all">全選</button><button type="button" data-pick="none">全不選</button><button type="button" data-pick="current">只選目前這台</button><span id="ex-count"></span></div>
+    <div id="ex-list"></div>
+  </fieldset>
+  <div class="bar"><span id="ex-note">密碼都是代號；內容仍有 IP、VLAN 與設備名稱。</span><button type="submit">取消</button><button type="button" class="go" id="ex-go">匯出</button></div>
+</form></dialog>
+<div id="print"></div>
 <script type="application/json" id="data">__DATA__</script>
 <script>
 "use strict";
 (() => {
   const $ = (id) => document.getElementById(id);
   const DATA = JSON.parse($("data").textContent);
+  const BLANK = document.documentElement.cloneNode(true);              // 還沒畫上內容的頁面：匯出 HTML 時換掉資料再存
+  BLANK.querySelector("#data").textContent = "";
   const CONTEXT = 3;                                  // 有改的行前後各留幾行沒改的
   const TAG = { "+": ["t-add", "新增"], "-": ["t-del", "移除"], "~": ["t-mod", "修改"] };
   const ROW = { "+": "r-add", "-": "r-del", "~": "r-mod", ">": "r-mod", "=": "r-same", "…": "r-same" };
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
   const same = (r) => r[0] === "=" || r[0] === "…";
   const indent = (r) => { const t = r[2] || r[1]; return t.length - t.trimStart().length; };
-  let current = 0, full = false, spots = [], spot = -1;     // spots：完整設定裡每一處改變的第一列
+  let current = 0, full = false, spots = [], spotRows = [], spot = -1;     // 完整設定裡每一處改變：第一列的元素、列號、目前是第幾處
 
   // 記住收合與顯示方式（有些環境不能存，不影響使用）
   const store = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* 不能存就算了 */ } } };
@@ -9895,14 +9936,24 @@ CONFIGDIFF_HTML = r"""<!DOCTYPE html>
   if (matchMedia("(prefers-color-scheme: dark)").matches) root.dataset.theme = "dark";
   $("theme").addEventListener("click", () => { root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark"; });
 
-  // 修改的行：標出不同的字（從前後相同的地方往中間夾）
+  // 修改的行：標出不同的字。VLAN 這類逗號清單逐項比對，其他從前後相同的地方往中間夾
   function marked(text, other, tag) {
-    const a = text.split(/(\s+|,)/), b = other.split(/(\s+|,)/);
+    const td = el(tag), a = text.split(/(\s+|,)/), b = other.split(/(\s+|,)/);
     let s = 0, e = 0;
     while (s < a.length && s < b.length && a[s] === b[s]) s++;
     while (e < a.length - s && e < b.length - s && a[a.length - 1 - e] === b[b.length - 1 - e]) e++;
-    const td = el(tag);
-    td.append(a.slice(0, s).join(""), el("mark", "", a.slice(s, a.length - e).join("")), a.slice(a.length - e).join(""));
+    const mid = a.slice(s, a.length - e), have = new Set(b);
+    td.append(a.slice(0, s).join(""));
+    if (mid.filter((x) => x === ",").length > 1) {
+      let same = "";
+      for (const x of mid) {
+        if (x === "," || have.has(x)) { same += x; continue; }
+        td.append(same, el("mark", "", x));
+        same = "";
+      }
+      td.append(same);
+    } else td.append(el("mark", "", mid.join("")));
+    td.append(a.slice(a.length - e).join(""));
     return td;
   }
   function line(r, tag = "tr", cell = "td") {
@@ -9968,18 +10019,21 @@ CONFIGDIFF_HTML = r"""<!DOCTYPE html>
       last = sign;
       box.append(row);
     });
-    const tools = el("div"), bar = el("div"), cols = el("div", "cols"), count = el("span"), prev = el("button", "", "上一處"), next = el("button", "", "下一處");
-    tools.id = "tools"; count.id = "count"; prev.type = next.type = "button";
+    const tools = el("div"), bar = el("div"), cols = el("div", "cols"), count = el("span"), prev = el("button", "", "上一處"), next = el("button", "", "下一處"), place = el("span");
+    tools.id = "tools"; count.id = "count"; place.id = "place"; prev.type = next.type = "button";
     prev.disabled = next.disabled = !spots.length;
     prev.addEventListener("click", () => jump(-1)); next.addEventListener("click", () => jump(1));
-    bar.append(prev, next, count);
+    bar.append(prev, next, count, place);
     cols.append(el("span", "", `改前（${d.source[0]}）`), el("span", "", `改後（${d.source[1]}）`));
     tools.append(bar, cols);
-    $("map").replaceChildren(...marks.map(([i, cls], n) => {
+    const here = el("div");
+    here.id = "here";
+    spotRows = marks.map(([i]) => i);
+    $("map").replaceChildren(here, ...marks.map(([i, cls], n) => {
       const b = el("button", cls);
       b.type = "button"; b.style.top = `${i / d.full.length * 99}%`; b.title = `第 ${n + 1} 處改變`;
       b.setAttribute("aria-label", b.title);
-      b.addEventListener("click", () => moveTo(n));
+      b.addEventListener("click", (e) => { if (!e.detail) moveTo(n); });     // 鍵盤按的；滑鼠在 pointerdown 處理
       return b;
     }));
     return [tools, ...chunks];
@@ -9995,11 +10049,71 @@ CONFIGDIFF_HTML = r"""<!DOCTYPE html>
     spots[n].scrollIntoView({ block: "center" });           // 畫面外的列高度是估計值，排版後再對一次才準
     countText();
   }
-  const jump = (step) => { if (spots.length) moveTo(spot < 0 ? (step > 0 ? 0 : spots.length - 1) : (spot + step + spots.length) % spots.length); };
+  // 目前畫面看到第幾列到第幾列（畫面外的列高度是估計值，所以用實際的列去找，不用捲動比例換算）
+  function seen() {
+    const view = $("view").getBoundingClientRect(), tools = $("tools").getBoundingClientRect();
+    const find = (list, y) => {                              // 第一個下緣超過 y 的元素
+      let lo = 0, hi = list.length - 1;
+      while (lo < hi) { const m = (lo + hi) >> 1; if (list[m].getBoundingClientRect().bottom > y) hi = m; else lo = m + 1; }
+      return lo;
+    };
+    const chunks = $("view").querySelectorAll(".chunk"), at = (y) => { const c = find(chunks, y); return c * 200 + find(chunks[c].children, y); };
+    return [at(Math.min(tools.bottom, view.bottom) + 1), at(view.bottom - 1)];
+  }
+  function showPlace() {
+    const d = DATA.devices[current];
+    if ($("map").hidden || !d.full.length) return;
+    const [from, to] = seen(), n = d.full.length, h = $("map").clientHeight, size = Math.max(23, (to - from + 1) / n * h);
+    const top = Math.min(h - size, Math.max(0, (from + to + 1) / 2 / n * h - size / 2));
+    $("here").style.top = `${top}px`;
+    $("here").style.height = `${size}px`;
+    const percent = `${Math.round((to + 1) / n * 100)}%`, small = size < 40;       // 方塊小就填滿並寫上 %；方塊大時只畫框，才看得到裡面的標記
+    $("here").classList.toggle("small", small);
+    $("here").textContent = small ? percent : "";
+    $("place").textContent = `目前位置 ${percent}（第 ${from + 1}–${to + 1} 列，共 ${n} 列）`;
+  }
+  let waiting = false;
+  function placeSoon() {
+    if (waiting) return;
+    waiting = true;
+    requestAnimationFrame(() => { waiting = false; showPlace(); });
+  }
+  $("view").addEventListener("scroll", placeSoon, { passive: true });
+  addEventListener("resize", placeSoon);
+  // 位置條：點一下或拖曳就移到那個位置；點到標記就跳到那一處改變
+  function dragMap(e) {
+    const box = $("map").getBoundingClientRect(), rows = DATA.devices[current].full.length;
+    const i = Math.min(rows - 1, Math.max(0, Math.floor((e.clientY - box.top) / box.height * rows)));
+    const row = $("view").querySelectorAll(".chunk")[Math.floor(i / 200)].children[i % 200];
+    row.scrollIntoView({ block: "center" });
+    row.scrollIntoView({ block: "center" });
+  }
+  let press = null;                                          // 按下的位置；移動超過 4px 才算拖曳，按標記時手抖不會跑掉
+  $("map").addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    press = e.clientY;
+    $("map").setPointerCapture(e.pointerId);
+    const n = [...$("map").querySelectorAll("button")].indexOf(e.target);
+    if (n >= 0) moveTo(n); else dragMap(e);
+  });
+  $("map").addEventListener("pointermove", (e) => {
+    if (press === null || (press !== true && Math.abs(e.clientY - press) <= 4)) return;
+    press = true;
+    dragMap(e);
+  });
+  for (const t of ["pointerup", "pointercancel"]) $("map").addEventListener(t, () => { press = null; });
+  // 上一處 / 下一處：自己捲到別的地方之後，從目前看到的位置往前 / 往後找
+  function jump(step) {
+    if (!spots.length) return;
+    const [from, to] = seen(), n = spots.length;
+    if (spot >= 0 && spotRows[spot] >= from && spotRows[spot] <= to) { moveTo((spot + step + n) % n); return; }
+    const i = step > 0 ? spotRows.findIndex((r) => r >= from) : spotRows.filter((r) => r <= to).length - 1;
+    moveTo(i >= 0 ? i : step > 0 ? 0 : n - 1);
+  }
 
   function show() {
     const d = DATA.devices[current], view = $("view");
-    const whole = full && d && d.state !== "無法比對";
+    const whole = full && d && d.full.length > 0;
     view.classList.toggle("full", Boolean(whole));
     $("map").hidden = !whole;
     $("only-box").hidden = full;
@@ -10022,6 +10136,7 @@ CONFIGDIFF_HTML = r"""<!DOCTYPE html>
       if (!list.length) view.append(el("p", "empty", "沒有符合目前篩選條件的區塊"));
     }
     view.scrollTop = 0;
+    showPlace();
   }
   const info = (d) => d.state === "有改" ? `${d.sections.length} 個區塊有改` + (d.attention ? `，${d.attention} 個需注意` : "") : d.state;
   function choose(i) { current = i; render(); }
@@ -10042,29 +10157,172 @@ CONFIGDIFF_HTML = r"""<!DOCTYPE html>
     show();
   }
   function setSide(open) {
-    $("side").hidden = !open;
-    $("fold").textContent = open ? "收合清單" : "展開清單";
+    $("side").classList.toggle("closed", !open);
+    $("fold").textContent = open ? "<<" : ">>";
+    $("fold").title = open ? "收合清單" : "展開清單";
+    $("fold").setAttribute("aria-label", $("fold").title);
     $("fold").setAttribute("aria-expanded", String(open));
+    placeSoon();
   }
   function setMode(whole) { full = whole; render(); }
   $("pick").append(...DATA.devices.map((d, i) => { const o = el("option", "", `${d.host}（${info(d)}）`); o.value = String(i); return o; }));
   $("pick").hidden = !DATA.devices.length;
   $("pick").addEventListener("change", (e) => choose(Number(e.target.value)));
-  $("fold").addEventListener("click", () => { setSide($("side").hidden); store.set("cfgdiff-side", $("side").hidden ? "0" : "1"); });
+  $("fold").addEventListener("click", () => {
+    const open = $("side").classList.contains("closed");
+    setSide(open);
+    store.set("cfgdiff-side", open ? "1" : "0");
+  });
   // 只在使用者按下時才存：開啟頁面時不寫入，才不會蓋掉上次的選擇
   $("mode-part").addEventListener("click", () => { setMode(false); store.set("cfgdiff-full", "0"); });
   $("mode-full").addEventListener("click", () => { setMode(true); store.set("cfgdiff-full", "1"); });
   document.addEventListener("keydown", (e) => {
-    if (!full || e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|SELECT)$/.test(e.target.tagName)) return;
+    if (!full || $("ex").open || e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|SELECT)$/.test(e.target.tagName)) return;
     const key = e.key.toLowerCase();
     if (key === "n" || key === "p") { e.preventDefault(); jump(key === "n" ? 1 : -1); }
   });
+
+  // ── 匯出：選設備、選格式 ─────────────────────────────────────────────────────
+  const KIND = { "+": "新增", "-": "移除", "~": "修改", ">": "順序改變" };
+  const NOTE = "密碼、SNMP community 與金鑰以代號表示（例：<密碼1>）；同一個代號代表同一組密碼。";
+  const picked = () => [...$("ex-list").querySelectorAll("input:checked")].map((x) => DATA.devices[Number(x.value)]);
+  const format = () => $("ex").querySelector("[name=fmt]:checked").value;
+  function exportState() {
+    const n = picked().length;
+    $("ex-count").textContent = `已選 ${n} 台`;
+    $("ex-go").disabled = !n;
+    $("ex-full").hidden = format() !== "html";
+  }
+  function pick(which) {
+    for (const x of $("ex-list").querySelectorAll("input")) {
+      const i = Number(x.value);
+      x.checked = which === "all" || (which === "changed" && DATA.devices[i].state === "有改") || (which === "current" && i === current);
+    }
+    exportState();
+  }
+  $("ex-list").append(...DATA.devices.map((d, i) => {
+    const l = el("label"), x = el("input"), t = el("span", "", d.host + " ");
+    x.type = "checkbox"; x.value = String(i);
+    t.append(el("small", "", info(d)));
+    l.append(x, t);
+    return l;
+  }));
+  $("ex").addEventListener("change", exportState);
+  for (const b of $("ex").querySelectorAll("[data-pick]")) b.addEventListener("click", () => pick(b.dataset.pick));
+  $("export").addEventListener("click", () => { pick(DATA.stats["有改"] ? "changed" : "all"); $("ex").showModal(); });
+  $("ex-go").addEventListener("click", () => {
+    const list = picked(), kind = format();
+    $("ex").close();
+    if (kind === "xlsx") save(workbook(list), "xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    else if (kind === "html") save([pageOf(list, $("ex-full").querySelector("input").checked)], "html", "text/html;charset=utf-8");
+    else printOut(list);
+  });
+  function save(parts, ext, type) {
+    const a = el("a"), url = URL.createObjectURL(new Blob(parts, { type }));
+    a.href = url;
+    a.download = `${document.title.replace(/ /g, "_").replace(/-/g, "")}.${ext}`;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+  function pageOf(list, whole) {
+    const stats = Object.fromEntries(Object.keys(DATA.stats).map((k) => [k, list.filter((d) => d.state === k).length]));
+    const devices = whole ? list : list.map((d) => ({ ...d, full: [] }));
+    const copy = BLANK.cloneNode(true);
+    copy.querySelector("#data").textContent = JSON.stringify({ devices, stats }).replace(/<\//g, "<\\/");
+    return "<!DOCTYPE html>\n" + copy.outerHTML;
+  }
+  function printOut(list) {
+    const theme = root.dataset.theme;
+    root.dataset.theme = "light";
+    root.classList.add("printing");
+    $("print").replaceChildren(...list.map((d) => {
+      const box = el("article"), c = d.counts;
+      box.append(el("h1", "", d.host), el("p", "meta", [d.type, d.model, d.serial, document.title].filter(Boolean).join("｜")), ...d.notes.map((n) => el("p", "note", n)),
+        el("p", "meta", d.state === "有改" ? `${d.sections.length} 個區塊有改：新增 ${c["新增"]} 行、移除 ${c["移除"]} 行、修改 ${c["修改"]} 行。${NOTE}` : d.state === "沒有改" ? "設定沒有改" : `無法比對：${d.reason}`),
+        ...d.sections.map(card));
+      for (const b of box.querySelectorAll(".fold button")) b.textContent = b.textContent.replace("顯示中間", "中間");
+      return box;
+    }));
+    addEventListener("afterprint", () => { $("print").replaceChildren(); root.classList.remove("printing"); root.dataset.theme = theme || "light"; }, { once: true });
+    setTimeout(() => print(), 50);                            // 等畫面更新再開列印視窗
+  }
+
+  // Excel：總表、改變明細、說明。自己組 xlsx（zip 不壓縮），不需要網路與其他套件
+  function workbook(list) {
+    const H = 1, TEXT = 2, CODE = 3, ADD = 4, DEL = 5, MOD = 6, STATE = { "有改": MOD, "沒有改": ADD, "無法比對": TEXT };
+    const labels = (d) => [...new Set(d.sections.flatMap((s) => s.attention))].join("、");
+    const total = [["設備", "型號", "序號", "結果", "有改的區塊", "新增行數", "移除行數", "修改行數", "需注意的類別", "備註"].map((t) => [t, H]),
+      ...list.map((d) => [[d.host, TEXT], [d.model, TEXT], [d.serial, TEXT], [d.state, STATE[d.state]], [d.sections.length, TEXT], [d.counts["新增"], TEXT], [d.counts["移除"], TEXT],
+        [d.counts["修改"], TEXT], [labels(d), TEXT], [[d.reason, ...d.notes].filter(Boolean).join("\n"), TEXT]])];
+    const detail = [["設備", "設定區塊", "類型", "改前", "改後", "說明", "需注意"].map((t) => [t, H])];
+    for (const d of list) for (const s of d.sections) {
+      const rows = s.rows.filter((r) => !same(r));
+      for (let i = 0; i < rows.length; i++) {
+        const [sign] = rows[i], a = [rows[i][1]], b = [rows[i][2]];
+        // 連續新增 / 移除的行放在同一格；一格最多 25 行（Excel 的列高上限約 27 行）
+        while ((sign === "+" || sign === "-") && rows[i + 1] && rows[i + 1][0] === sign && a.length < 25) { i++; a.push(rows[i][1]); b.push(rows[i][2]); }
+        detail.push([[d.host, TEXT], [s.title, CODE], [KIND[sign], { "+": ADD, "-": DEL }[sign] || MOD], [sign === "+" ? "" : a.join("\n"), CODE], [sign === "-" ? "" : b.join("\n"), CODE],
+          [rows[i][3], TEXT], [s.attention.join("、"), TEXT]]);
+      }
+    }
+    const about = [[[document.title, H]], [[`共 ${list.length} 台設備。`, TEXT]], [["「改變明細」只列有改的設定；沒有列出的設定與改前相同。", TEXT]], [[NOTE, TEXT]]];
+    const sheets = [["總表", total, [24, 20, 26, 11, 12, 10, 10, 10, 34, 46]], ["改變明細", detail, [22, 32, 10, 52, 52, 30, 24]], ["說明", about, [90]]];
+    const x = (t) => String(t).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    const col = (i) => String.fromCharCode(65 + i);
+    const cell = ([v, style], r, c) => typeof v === "number" ? `<c r="${col(c)}${r}" s="${style}"><v>${v}</v></c>`
+      : `<c r="${col(c)}${r}" s="${style}" t="inlineStr"><is><t xml:space="preserve">${x(v.length > 32000 ? v.slice(0, 32000) + "…" : v)}</t></is></c>`;
+    const HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n', MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main", REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    const sheet = ([, rows, widths], i) => `${HEAD}<worksheet xmlns="${MAIN}"><sheetPr>${i < 2 ? '<pageSetUpPr fitToPage="1"/>' : ""}</sheetPr><sheetViews><sheetView workbookViewId="0"${i ? "" : ' tabSelected="1"'}>`
+      + `${i < 2 ? '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>' : ""}</sheetView></sheetViews><cols>${widths.map((w, c) => `<col min="${c + 1}" max="${c + 1}" width="${w}" customWidth="1"/>`).join("")}</cols>`
+      + `<sheetData>${rows.map((row, r) => `<row r="${r + 1}">${row.map((v, c) => cell(v, r + 1, c)).join("")}</row>`).join("")}</sheetData>`
+      + `${i < 2 ? `<autoFilter ref="A1:${col(widths.length - 1)}${rows.length}"/><pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.3" footer="0.3"/><pageSetup paperSize="9" orientation="landscape" fitToHeight="0"/>` : ""}</worksheet>`;
+    const fill = (rgb) => `<fill><patternFill patternType="solid"><fgColor rgb="FF${rgb}"/><bgColor indexed="64"/></patternFill></fill>`;
+    const xf = (font, bg) => `<xf numFmtId="0" fontId="${font}" fillId="${bg}" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>`;
+    const side = (n) => `<${n} style="thin"><color rgb="FFBFC7D5"/></${n}>`;
+    const styles = `${HEAD}<styleSheet xmlns="${MAIN}"><fonts count="3"><font><sz val="11"/><name val="Microsoft JhengHei"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Microsoft JhengHei"/></font><font><sz val="10"/><name val="Consolas"/></font></fonts>`
+      + `<fills count="6"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>${fill("2F75B5")}${fill("C6EFCE")}${fill("FFC7CE")}${fill("FFEB9C")}</fills>`
+      + `<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border>${["left", "right", "top", "bottom"].map(side).join("")}<diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>`
+      + `<cellXfs count="7"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>${xf(1, 2)}${xf(0, 0)}${xf(2, 0)}${xf(0, 3)}${xf(0, 4)}${xf(0, 5)}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
+    const each = (f) => sheets.map((_s, i) => f(i + 1)).join("");
+    return zip([
+      ["[Content_Types].xml", `${HEAD}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${each((i) => `<Override PartName="/xl/worksheets/sheet${i}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`)}</Types>`],
+      ["_rels/.rels", `${HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
+      ["xl/workbook.xml", `${HEAD}<workbook xmlns="${MAIN}" xmlns:r="${REL}"><sheets>${sheets.map(([n], i) => `<sheet name="${n}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join("")}</sheets><definedNames>${sheets.slice(0, 2).map(([n, rows, w], i) => `<definedName name="_xlnm._FilterDatabase" localSheetId="${i}" hidden="1">'${n}'!$A$1:$${col(w.length - 1)}$${rows.length}</definedName>`).join("")}</definedNames></workbook>`],
+      ["xl/_rels/workbook.xml.rels", `${HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${each((i) => `<Relationship Id="rId${i}" Type="${REL}/worksheet" Target="worksheets/sheet${i}.xml"/>`)}<Relationship Id="rId9" Type="${REL}/styles" Target="styles.xml"/></Relationships>`],
+      ["xl/styles.xml", styles], ...sheets.map((s, i) => [`xl/worksheets/sheet${i + 1}.xml`, sheet(s, i)])]);
+  }
+  function zip(files) {
+    const table = Array.from({ length: 256 }, (_x, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xEDB88320 ^ (n >>> 1) : n >>> 1; return n >>> 0; });
+    const crc = (d) => { let c = 0xFFFFFFFF; for (const v of d) c = table[(c ^ v) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+    const bytes = (...items) => {                             // [位元組數, 值] → 小端序
+      const out = new Uint8Array(items.reduce((n, [size]) => n + size, 0));
+      let at = 0;
+      for (const [size, v] of items) for (let k = 0; k < size; k++) out[at++] = Math.floor(v / 256 ** k) & 255;
+      return out;
+    };
+    const parts = [], central = [], enc = new TextEncoder();
+    let offset = 0;
+    for (const [name, text] of files) {
+      const n = enc.encode(name), d = enc.encode(text);
+      const info = [[2, 20], [2, 0x800], [2, 0], [2, 0], [2, 0x5A21], [4, crc(d)], [4, d.length], [4, d.length], [2, n.length], [2, 0]];
+      parts.push(bytes([4, 0x04034B50], ...info), n, d);
+      central.push(bytes([4, 0x02014B50], [2, 20], ...info, [2, 0], [2, 0], [2, 0], [4, 0], [4, offset]), n);
+      offset += 30 + n.length + d.length;
+    }
+    const size = central.reduce((s, c) => s + c.length, 0);
+    return [...parts, ...central, bytes([4, 0x06054B50], [2, 0], [2, 0], [2, files.length], [2, files.length], [4, size], [4, offset], [2, 0])];
+  }
+
   const s = DATA.stats;
   $("stats").textContent = `${s["有改"]} 台有改、${s["沒有改"]} 台沒有改、${s["無法比對"]} 台無法比對`;
   $("q").addEventListener("input", render);
   $("only").addEventListener("change", render);
   setSide(store.get("cfgdiff-side") !== "0" && innerWidth > 760);
-  setMode(store.get("cfgdiff-full") === "1");
+  const hasFull = DATA.devices.some((d) => d.full.length);             // 匯出時沒附完整設定，就只有「只看改變」
+  document.querySelector(".seg").hidden = !hasFull;
+  setMode(hasFull && store.get("cfgdiff-full") === "1");
 })();
 </script>
 </body>

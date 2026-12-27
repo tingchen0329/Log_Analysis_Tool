@@ -4,7 +4,7 @@
 
 ![Python](https://img.shields.io/badge/Python-3.8%2B-blue?logo=python)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Web-lightgrey)
-![Version](https://img.shields.io/badge/Version-V37-green)
+![Version](https://img.shields.io/badge/Version-V38-green)
 
 ---
 
@@ -135,7 +135,7 @@ python Cisco_Log_Analysis.py <Log資料夾> --all -o 報表.xlsx
 
 👉 **https://tingchen0329.github.io/Log_Analysis_Tool/**
 
-1. 開啟網頁，等右上角顯示「就緒（V37）」。
+1. 開啟網頁，等右上角顯示「就緒（V38）」。
 2. 把 Log 資料夾或檔案拖曳到網頁（或按「選擇資料夾」「選擇檔案」，會一併讀取子資料夾）。
    展開「檔案清單」可取消不要分析的檔案（預設全選；「Select All」全選 ↔ 全不選；按住 Shift 可連續勾選）。
 3. 按「開始分析」→「下載 Excel 報表」（預設同時產出介面健康檢查報表，兩份都可下載）。
@@ -448,7 +448,16 @@ FortiGate 目前不解析鄰居，連線由對端交換器的 LLDP 帶出（Fort
 | 只看改變（預設） | 只列有改的區塊，並標出需注意的改變；可用「只看需注意的改變」篩選 |
 | 完整設定 | 整份 running-config 左右對齊、一起捲動，Log 裡的其他指令不顯示。有改的行標色，按「上一處 / 下一處」（或鍵盤 P / N）跳到改變的地方，也可以點右側的位置條 |
 
-左邊的設備清單可以按「收合清單」收起來；上方選單隨時可以換設備。
+- **目前位置**：完整設定右側的位置條，以藍色方塊與百分比標出畫面看到哪裡，點一下或拖曳就能移動；上方藍色橫條同時顯示第幾列。
+- **設備清單**：按搜尋欄旁的 `<<` 收起來、`>>` 展開；上方選單隨時可以換設備。
+
+**匯出**（結果頁右上角「匯出…」，先選設備再選格式）
+
+| 格式 | 適合 | 內容 |
+|---|---|---|
+| Excel（建議） | 給客戶逐項確認、篩選、加註 | 總表（每台改了多少）、改變明細（設備、區塊、改前、改後、說明） |
+| PDF | 附在變更報告、不希望被修改 | 左右對照，每台從新的一頁開始；在瀏覽器的列印視窗選「另存為 PDF」 |
+| HTML | 客戶要自己搜尋、展開 | 與結果頁相同；預設只有改變，要附整份設定需自己勾選 |
 
 **比對方式**
 
@@ -457,7 +466,7 @@ FortiGate 目前不解析鄰居，連線由對端交換器的 LLDP 帶出（Fort
 - **VLAN 清單先展開再比**：NX-OS 的 VLAN 清單太長會折成好幾行，多一個 VLAN 後面全部移位；這裡只會列出「新增 VLAN x」。`switchport trunk allowed vlan add` 也會先合併。
 - **不列入比對**：產生時間、註解（完整設定也不顯示），以及 FortiGate 的 ENC 密碼與私鑰（[沒改設定時每次匯出也會不同](https://community.fortinet.com/t5/FortiGate/Technical-Tip-Constant-changing-of-password-and-encrypted/ta-p/258874)）。
 - **需注意**：標出會影響連線、管理或安全的改變，例如埠啟用 / 關閉、埠的 VLAN、STP、IP 位址、路由、ACL、帳號、SNMP。
-- **密碼**：密碼、SNMP community、金鑰都換成代號（`<密碼1>`），看得出有沒有改，但結果裡沒有原文。HTML 裡有整份設定（IP、VLAN、設備名稱、規則），請當成客戶資料保管。
+- **密碼**：密碼、SNMP community、金鑰都換成代號（`<密碼1>`），看得出有沒有改，但結果裡沒有原文。產生的 HTML 裡有整份設定（IP、VLAN、設備名稱、規則），請當成客戶資料保管；給客戶請用「匯出」。
 - **提醒**：設定可能沒收完整、同一份 Log 有兩次 `show running-config`（採用最後一份）、同一台有兩份 Log 時，會在畫面上註明。
 
 ## Log 收集指令
