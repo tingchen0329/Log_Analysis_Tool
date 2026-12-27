@@ -118,8 +118,8 @@
   .offline-note.update { color: var(--accent); font-weight: 600; cursor: pointer; text-decoration: underline; }
   label.also { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 13px; color: var(--muted); cursor: pointer; }
   label.also input { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); }
-  /* 拓樸圖很寬：結果區用滿瀏覽器寬度（其他區塊維持閱讀寬度） */
-  #result-topology { width: min(calc(100vw - 40px), 2200px); position: relative; left: 50%; transform: translateX(-50%); }
+  /* 拓樸圖、設定比對很寬：結果區用滿瀏覽器寬度（其他區塊維持閱讀寬度） */
+  #result-topology, #result-configdiff { width: min(calc(100vw - 40px), 2200px); position: relative; left: 50%; transform: translateX(-50%); }
   .topo-frame { width: 100%; height: max(620px, min(86vh, 1100px)); border: 1px solid var(--line); border-radius: 10px; margin-top: 10px;
                 background: var(--bg); }
   .files-box { margin: 6px 0 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
@@ -276,6 +276,7 @@
     <button class="tab" type="button" role="tab" id="tab-compare" aria-controls="panel-compare" aria-selected="false">維護設備比對</button>
     <button class="tab" type="button" role="tab" id="tab-health" aria-controls="panel-health" aria-selected="false">介面健康檢查</button>
     <button class="tab" type="button" role="tab" id="tab-topology" aria-controls="panel-topology" aria-selected="false">拓樸解析</button>
+    <button class="tab" type="button" role="tab" id="tab-configdiff" aria-controls="panel-configdiff" aria-selected="false">設定比對</button>
   </div>
 
   <div class="notice">
@@ -500,6 +501,72 @@
   </section>
   </div>
 
+  <div id="panel-configdiff" role="tabpanel" aria-labelledby="tab-configdiff" hidden>
+  <section class="card">
+    <h2><span class="step">1</span>選擇改前與改後的 Log 資料夾</h2>
+    <div class="slots">
+      <div class="drop slot" id="cfg-old">
+        <p class="slot-label">改前 Log（基準）</p>
+        <p class="slot-file empty" id="cfg-old-file"></p>
+        <p class="slot-meta" id="cfg-old-meta"></p>
+        <button class="btn" type="button" data-cfg="folder">選擇資料夾</button>
+        <button class="btn" type="button" data-cfg="files">選擇檔案</button>
+      </div>
+      <div class="drop slot" id="cfg-new">
+        <p class="slot-label">改後 Log</p>
+        <p class="slot-file empty" id="cfg-new-file"></p>
+        <p class="slot-meta" id="cfg-new-meta"></p>
+        <button class="btn" type="button" data-cfg="folder">選擇資料夾</button>
+        <button class="btn" type="button" data-cfg="files">選擇檔案</button>
+      </div>
+    </div>
+    <div class="slot-actions">
+      <span>同一台設備依序號配對（改過 Hostname、換過 Stack 成員也配得到），再依 Hostname</span>
+      <span class="spacer"></span>
+      <button class="btn link" type="button" id="cfg-swap">改前 / 改後對調</button>
+      <button class="btn link" type="button" id="cfg-clear">清除</button>
+    </div>
+    <input type="file" id="cfg-folder-input" webkitdirectory multiple hidden>
+    <input type="file" id="cfg-files-input" accept=".log,.txt,.conf" multiple hidden>
+  </section>
+
+  <section class="card">
+    <h2><span class="step">2</span>設定比對</h2>
+    <div class="run">
+      <button class="btn primary" type="button" id="run-configdiff" disabled>開始比對</button>
+      <div class="progress">
+        <div class="bar"><i id="bar-configdiff"></i></div>
+        <div class="status" id="status-configdiff" aria-live="polite">正在準備執行環境…</div>
+      </div>
+    </div>
+    <p class="hint-left">列出每台設備的 running-config 改了什麼，並標出會影響連線、管理或安全的改變。
+      密碼、SNMP community 與金鑰都換成代號，結果裡看不到原文，只看得出「有沒有改」。</p>
+    <details class="hint-left cmds">
+      <summary>各平台要收的指令</summary>
+      <ul>
+        <li>Cisco IOS / IOS-XE / C9800 / NX-OS / C1300、Aruba AOS-CX：<code>show running-config</code>（完整的，不要加 <code>|</code> 過濾），另需 <code>show version</code>、<code>show inventory</code>（AOS-CX 為 <code>show system</code>）取得序號</li>
+        <li>FortiGate：備份設定檔 <code>.conf</code>，或 <code>show full-configuration</code></li>
+        <li>AireOS：<code>show run-config commands</code></li>
+      </ul>
+    </details>
+  </section>
+
+  <section class="card result" id="result-configdiff">
+    <div class="result-head">
+      <h2 style="margin:0"><span class="step">3</span>比對結果</h2>
+      <span class="spacer"></span>
+      <button class="btn" type="button" id="open-configdiff">另開視窗（全螢幕）</button>
+      <a class="btn primary" id="download-configdiff" href="#" download>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M12 3v12m0 0-5-5m5 5 5-5M5 21h14"/></svg>
+        下載比對結果（HTML）
+      </a>
+    </div>
+    <div class="chips" id="chips-configdiff"></div>
+    <iframe class="topo-frame" id="configdiff-frame" title="設定比對結果"></iframe>
+    <p class="hint-left">下載的 HTML 不需網路就能開啟。裡面沒有密碼，但仍有 IP、VLAN 與設備名稱，請當成客戶資料保管。</p>
+  </section>
+  </div>
+
   <pre class="log" id="log" aria-label="執行紀錄"></pre>
 </main>
 
@@ -536,11 +603,12 @@
   const chosenEntries = () => [...selected].filter(([name]) => !excluded.has(name));
   let ready = false;
   let running = false;
-  let job = "";                        // 執行中的工作：analyze / compare / health / topology（決定進度顯示在哪一頁）
+  let job = "";                        // 執行中的工作：analyze / compare / health / topology / configdiff（決定進度顯示在哪一頁）
   let parsedKey = "";                  // worker 已解析（快取）的那批檔案；同一批再按其他功能時不重送、不重新解析
   let downloadUrl = null;
   const reports = { old: null, new: null };     // 維護設備比對的兩份 .xlsx
   let compareUrl = null;
+  const configs = { old: [], new: [] };          // 設定比對：改前 / 改後的 Log 檔
 
   function setStatus(text) { $("status").textContent = text; }
   function setStatusTopology(text) { $("status-topology").textContent = text; }
@@ -579,10 +647,11 @@
     $("run-health").disabled = !ready || running || none;
     $("run-topology").disabled = !ready || running || none;
     $("run-compare").disabled = !ready || running || !reports.old || !reports.new;
+    $("run-configdiff").disabled = !ready || running || !configs.old.length || !configs.new.length;
   }
 
-  // ── 標籤頁：分析 Log / 維護設備比對 / 介面健康檢查（網址 #compare、#health 可直接開啟）──
-  const TABS = ["analyze", "compare", "health", "topology"];
+  // ── 標籤頁：分析 Log / 維護設備比對 / 介面健康檢查（網址 #compare、#health、#configdiff 可直接開啟）──
+  const TABS = ["analyze", "compare", "health", "topology", "configdiff"];
   let currentTab = "analyze";
   function showTab(name, updateHash) {
     currentTab = name;
@@ -591,7 +660,7 @@
       $(`tab-${t}`).tabIndex = t === name ? 0 : -1;
       $(`panel-${t}`).hidden = t !== name;
     }
-    $("shared-select").hidden = name === "compare";     // 「選擇 Log」由分析 Log 與介面健康檢查共用
+    $("shared-select").hidden = name === "compare" || name === "configdiff";     // 其他三頁共用「選擇 Log」
     $("select-note").textContent = name === "health" || name === "topology" ? "與「分析 Log」共用，選一次即可" : "";
     if (updateHash) history.replaceState(null, "", name === "analyze" ? location.pathname + location.search : `#${name}`);
   }
@@ -721,19 +790,20 @@
   for (const type of ["dragleave", "drop"]) {
     drop.addEventListener(type, () => drop.classList.remove("over"));
   }
-  drop.addEventListener("drop", async (e) => {
+  async function droppedFiles(e) {
     e.preventDefault();
     const items = [...(e.dataTransfer.items || [])];
     const entries = items.map((it) => it.webkitGetAsEntry && it.webkitGetAsEntry()).filter(Boolean);
-    if (!entries.length) { addFiles(e.dataTransfer.files); return; }
+    if (!entries.length) return e.dataTransfer.files;
     const files = [];
     try {
       for (const entry of entries) await walk(entry, files);
     } catch (err) {
       logLine(`讀取拖放的檔案失敗：${err && err.message ? err.message : err}`, "err");
     }
-    addFiles(files);
-  });
+    return files;
+  }
+  drop.addEventListener("drop", async (e) => addFiles(await droppedFiles(e)));
   // 拖放到頁面其他位置時，避免瀏覽器直接開啟檔案
   window.addEventListener("dragover", (e) => e.preventDefault());
   window.addEventListener("drop", (e) => e.preventDefault());
@@ -908,6 +978,7 @@
     setStatusCompare(text);
     setStatusHealth(text);
     setStatusTopology(text);
+    setStatusConfig(text);
     logLine(text, "err");
   }
   worker.addEventListener("error", (e) => {
@@ -929,6 +1000,7 @@
         setStatusTopology("請先選擇 Log，再按「開始解析」");
         logLine(`就緒（${m.version}）`);
         renderReports();
+        renderConfigs();
         break;
       case "log":
         logLine(m.text);
@@ -940,6 +1012,9 @@
         } else if (job === "topology") {
           $("bar-topology").style.width = `${Math.round(m.done / m.total * 100)}%`;
           setStatusTopology(`解析中… ${m.done} / ${m.total}`);
+        } else if (job === "configdiff") {
+          $("bar-configdiff").style.width = `${Math.round(m.done / m.total * 100)}%`;
+          setStatusConfig(`解析中… ${m.done} / ${m.total}`);
         } else {
           setProgress(m.done, m.total);
           setStatus(`分析中… ${m.done} / ${m.total}`);
@@ -964,6 +1039,11 @@
         showTopology(m);
         updateRunButton();
         break;
+      case "configdiff-done":
+        running = false;
+        showConfigDiff(m);
+        updateRunButton();
+        break;
       case "compared":
         running = false;
         showCompare(m);
@@ -983,6 +1063,10 @@
           $("bar-topology").style.width = "0";
           setStatusTopology(`解析失敗：${m.text}`);
           logLine(`拓樸解析失敗：${m.text}`, "err");
+        } else if (m.job === "configdiff") {
+          $("bar-configdiff").style.width = "0";
+          setStatusConfig(`比對失敗：${m.text}`);
+          logLine(`設定比對失敗：${m.text}`, "err");
         } else {
           setProgress(0, 1);
           setStatus(`分析失敗：${m.text}`);
@@ -1230,6 +1314,98 @@
       setStatusTopology(`讀取檔案失敗：${err && err.message ? err.message : err}`);
     }
   });
+
+  // ── 設定比對（V36）：改前 / 改後各選一個資料夾，worker 回傳單一 HTML ─────────────────
+  function setStatusConfig(text) { $("status-configdiff").textContent = text; }
+  let configUrl = null;
+  let pickSide = "old";                              // 兩格共用同一組選檔元件：記住是哪一格按的
+  function renderConfigs() {
+    for (const side of ["old", "new"]) {
+      const files = configs[side], name = $(`cfg-${side}-file`);
+      const folder = files.length ? (files[0].webkitRelativePath || "").split("/")[0] : "";
+      name.textContent = files.length ? folder || files[0].name + (files.length > 1 ? " 等檔案" : "")
+        : `把${side === "old" ? "改前" : "改後"}的 Log 資料夾拖曳到這裡`;
+      name.classList.toggle("empty", !files.length);
+      $(`cfg-${side}-meta`).textContent = files.length ? `${files.length} 個 Log（${formatSize(files.reduce((n, f) => n + f.size, 0))}）` : "";
+      $(`cfg-${side}`).classList.toggle("filled", files.length > 0);
+    }
+    if (ready && !running) setStatusConfig(configs.old.length && configs.new.length ? "請按「開始比對」" : "請選擇改前與改後的 Log 資料夾");
+    updateRunButton();
+  }
+  function setConfigs(side, files) {
+    const good = [...files].filter(accept);
+    if (good.length) configs[side] = good;
+    renderConfigs();
+    if (!good.length && files.length) setStatusConfig("裡面沒有 Log 檔（只收 .log / .txt / .conf）");
+  }
+  for (const side of ["old", "new"]) {
+    const slot = $(`cfg-${side}`);
+    for (const b of slot.querySelectorAll("[data-cfg]")) {
+      b.addEventListener("click", () => { pickSide = side; $(`cfg-${b.dataset.cfg}-input`).click(); });
+    }
+    for (const type of ["dragenter", "dragover"]) slot.addEventListener(type, (e) => { e.preventDefault(); slot.classList.add("over"); });
+    for (const type of ["dragleave", "drop"]) slot.addEventListener(type, () => slot.classList.remove("over"));
+    slot.addEventListener("drop", async (e) => setConfigs(side, await droppedFiles(e)));
+  }
+  for (const id of ["cfg-folder-input", "cfg-files-input"]) {
+    $(id).addEventListener("change", (e) => { setConfigs(pickSide, e.target.files); e.target.value = ""; });
+  }
+  $("cfg-swap").addEventListener("click", () => { [configs.old, configs.new] = [configs.new, configs.old]; renderConfigs(); });
+  $("cfg-clear").addEventListener("click", () => {
+    configs.old = []; configs.new = [];
+    $("result-configdiff").classList.remove("show");
+    renderConfigs();
+  });
+  function showConfigDiff(m) {
+    if (configUrl) URL.revokeObjectURL(configUrl);
+    configUrl = URL.createObjectURL(new Blob([m.html], { type: "text/html" }));
+    $("download-configdiff").href = configUrl;
+    $("download-configdiff").download = m.fileName;
+    $("configdiff-frame").srcdoc = m.html;
+    const s = m.stats;
+    const chips = [["有改", s["有改"], "lv-1", "台"], ["沒有改", s["沒有改"], "lv-0", "台"]];
+    if (s["無法比對"]) chips.push(["無法比對", s["無法比對"], "lv-x", "台"]);
+    if (m.attention) chips.push(["需注意", m.attention, "lv-2", "個區塊"]);
+    $("chips-configdiff").replaceChildren(...chips.map(([k, v, cls, unit]) => {
+      const chip = el("span", `chip ${cls}`, `${k} `);
+      chip.append(el("b", "", String(v)), ` ${unit}`);
+      return chip;
+    }));
+    $("bar-configdiff").style.width = "100%";
+    setStatusConfig(`完成：${s["有改"]} 台有改、${s["沒有改"]} 台沒有改` + (s["無法比對"] ? `、${s["無法比對"]} 台無法比對` : ""));
+    logLine(`設定比對完成：${m.fileName}`);
+    $("result-configdiff").classList.add("show");
+    $("result-configdiff").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+  $("open-configdiff").addEventListener("click", () => { if (configUrl) window.open(configUrl, "_blank", "noopener"); });
+  $("run-configdiff").addEventListener("click", async () => {
+    if (!ready || running || !configs.old.length || !configs.new.length) return;
+    running = true;
+    job = "configdiff";
+    updateRunButton();
+    $("result-configdiff").classList.remove("show");
+    $("bar-configdiff").style.width = "0";
+    setStatusConfig("讀取檔案…");
+    logLine(`開始設定比對：改前 ${configs.old.length} 個檔案、改後 ${configs.new.length} 個檔案`);
+    try {
+      const msg = { type: "configdiff" }, transfer = [];
+      for (const side of ["old", "new"]) {
+        msg[side] = [];
+        for (const [i, file] of configs[side].entries()) {
+          const data = await file.arrayBuffer();
+          const dup = configs[side].findIndex((f) => f.name === file.name) !== i;      // 不同子資料夾的同名檔：前面加編號
+          msg[side].push({ name: dup ? `${i + 1}_${file.name}` : file.name, data });
+          transfer.push(data);
+        }
+      }
+      worker.postMessage(msg, transfer);
+    } catch (err) {
+      running = false;
+      updateRunButton();
+      setStatusConfig(`讀取檔案失敗：${err && err.message ? err.message : err}`);
+    }
+  });
+  renderConfigs();
 })();
 </script>
 </body>

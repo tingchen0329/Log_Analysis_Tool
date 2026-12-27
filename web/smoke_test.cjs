@@ -330,6 +330,20 @@ async function main() {
     if (e["嚴重"] !== 6 || e["警告"] !== 14 || e["注意"] !== 8) fail(`Log 事件數量不符：${JSON.stringify(e)}`);
     console.log(`✓ Log 事件：嚴重 ${e["嚴重"]}、警告 ${e["警告"]}、注意 ${e["注意"]}（介面 / 路由 / HSRP / MAC flapping 交叉比對）`);
   }
+  // 設定比對（V36）：config_diff/old、config_diff/new；數字與 tests/test_config_diff.py 相同
+  const CFX = path.join(LOGS, "config_diff");
+  if (fs.existsSync(CFX)) {
+    const side = (dir) => fs.readdirSync(path.join(CFX, dir)).map((name) => {
+      const buf = fs.readFileSync(path.join(CFX, dir, name));
+      return { name, data: buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) };
+    });
+    context.onmessage({ data: { type: "configdiff", old: side("old"), new: side("new") } });
+    const c = await waitFor((m) => m.type === "configdiff-done", "設定比對");
+    if (c.stats["有改"] !== 4 || c.stats["沒有改"] !== 1 || c.stats["無法比對"] !== 1 || !c.html.includes("vlan 167")) {
+      fail(`設定比對結果不符：${JSON.stringify(c.stats)}`);
+    }
+    console.log(`✓ 設定比對：${c.stats["有改"]} 台有改、${c.stats["沒有改"]} 台沒有改、${c.stats["無法比對"]} 台無法比對，${c.attention} 個區塊需注意`);
+  }
   clearTimeout(timer);
   console.log("✓ 網頁版煙霧測試通過");
 }

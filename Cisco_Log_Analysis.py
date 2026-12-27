@@ -6,7 +6,8 @@
 #       並可比對上季 / 本季兩份維護報表，列出新增、移除、換機與欄位異動（維護設備比對）；
 #       以及依各家官方文件判斷每個實體介面與光模組是否有問題（介面健康檢查），兩季健康檢查報表可相減找出
 #       仍在增加的錯誤（介面健康比對）；依 CDP / LLDP 鄰居畫出網路拓樸圖（拓樸解析）；
-#       show logging 與介面健康 / 光模組 / 對端 Log / 拓樸 / 設備狀態交叉分析（Log 事件，放在介面健康檢查報表）。
+#       show logging 與介面健康 / 光模組 / 對端 Log / 拓樸 / 設備狀態交叉分析（Log 事件，放在介面健康檢查報表）；
+#       改前 / 改後兩個 Log 資料夾，列出每台設備的 running-config 改了什麼（設定比對）。
 #
 # 支援設備：
 #   - Cisco C9800 WLC / EWC（IOS-XE，含 HA SSO 雙機判定）
@@ -26,6 +27,7 @@
 #         （維護報表 → 維護設備比對；介面健康檢查報表 → 計數器增量比對，依報表內容自動判斷）
 #   介面：python Cisco_Log_Analysis.py <Log資料夾> --health [-o 介面健康檢查.xlsx]
 #   拓樸：python Cisco_Log_Analysis.py <Log資料夾> --topology [-o 拓樸圖.html]
+#   設定：python Cisco_Log_Analysis.py --config-diff 改前資料夾 改後資料夾 [-o 設定比對.html]
 #   全部：python Cisco_Log_Analysis.py <Log資料夾> --all [-o 報表.xlsx]（解析一次，三份一起輸出）
 #
 # 程式架構（依檔案順序，各區塊以「# N. 標題」分隔）：
@@ -43,7 +45,8 @@
 #   15-2. 介面健康比對      compare_health_reports（兩季計數器相減）；compare_any 自動判斷報表種類
 #   15-3. 拓樸解析          build_topology / topology_html（CDP / LLDP 鄰居 + Port-channel / vPC → 單一 HTML 互動拓樸圖）
 #   15-4. Log 事件          collect_log_info（解析 show logging）/ build_log_events（交叉比對）/ build_log_sheets
-#   16. GUI（Tkinter）      分析 Log / 維護設備比對 / 介面健康檢查 / 拓樸解析四種模式；背景執行緒解析，
+#   15-5. 設定比對          collect_config / pair_configs / redact_config / diff_config / config_diff_html（密碼換成代號）
+#   16. GUI（Tkinter）      分析 Log / 維護設備比對 / 介面健康檢查 / 拓樸解析 / 設定比對五種模式；背景執行緒解析，
 #                           同一批檔案沒變動時沿用上次解析結果；Tk 只在主執行緒
 #   17. 程式進入點          無參數開 GUI；帶參數為 CLI
 #
@@ -51,13 +54,15 @@
 # 改完執行 python tools/maintain.py（語法、沒用的程式碼、單元測試、壞 Log 測試一次檢查完）。
 #
 # 版本：見 APP_VERSION；各版本改了什麼見 CHANGELOG.md
-# V35 重點（教學）：
-#   - 新增教學影片（README 首頁與網頁版 tutorial.html）；網頁版選好 Log 後的提示文字修正；解析與報表沒有改變
+# V36 重點（設定比對）：
+#   - 新增「設定比對」：選改前 / 改後兩個 Log 資料夾，列出每台設備的 running-config 改了什麼（GUI / CLI / 網頁版）
+#   - 修正：終端機逐條輸入指令的 AOS-CX Log 判成 Unknown、沒有報表
 # =============================================================================
 
 
 # ── 標準函式庫 ────────────────────────────────────────────────────────────────
 import argparse
+import hashlib
 import ipaddress
 import json
 import math
@@ -93,7 +98,7 @@ except ImportError:                                   # pragma: no cover
 # 1. 全域常數
 # ==============================================================================
 
-APP_VERSION = "V35"
+APP_VERSION = "V36"
 MARK = "○"                       # Stack / HA 非首列「與首列共用」標記
 
 # ── Syslog：擷取等級 0~4（保留時間戳記），並排除雜訊 ─────────────────────────
@@ -166,6 +171,8 @@ AIREOS_PROMPT_RE = re.compile(r"^\([^)\n]{1,40}\)[ \t]*>[ \t]*(?P<cmd>[^\n]*)$",
 ARUBA_SECTION_RE = re.compile(
     r"^\*{5,}[ \t]*\nCommand[ \t]*:[ \t]*(?P<cmd>[^\n]*?)[ \t]*\n\*{5,}[ \t]*$", re.M
 )
+# AOS-CX 的 show version 第一行，單獨一行：「ArubaOS-CX」（舊版）或「AOS-CX」（新版）
+ARUBA_VERSION_RE = re.compile(r"^(?:ArubaOS|AOS)-CX[ \t]*$", re.M)
 # 指令執行錯誤的輸出（視為空輸出，繼續找下一個同名指令）
 CLI_ERROR_RE = re.compile(
     r"\A\s*(?:\^\s*\n\s*)?(?:%\s*(?:Invalid input|Ambiguous command|Incomplete command|"
@@ -1355,7 +1362,7 @@ class AireOSParser(BaseParser):
 
 class ArubaParser(BaseParser):
     """
-    AOS-CX show tech：區塊邊界為「*****\\nCommand : show X\\n*****」。
+    AOS-CX show tech：區塊邊界為「*****\\nCommand : show X\\n*****」；終端機逐條輸入的 Log 則用提示符「SW# show X」。
 
     Switch Info（與 Cisco 共用欄位）：
       Hostname / 型號 / 序號 / CPU / Memory / MAC → show system
@@ -1384,7 +1391,8 @@ class ArubaParser(BaseParser):
         self.cfg_sec = self.cmd("show running-config")
 
     def _build_index(self) -> CommandIndex:
-        return CommandIndex(self.content, ARUBA_SECTION_RE)
+        idx = CommandIndex(self.content, ARUBA_SECTION_RE)
+        return idx if len(idx) else (build_prompt_index(self.content) or idx)      # show tech → 終端機逐條輸入
 
     def _parse_hostname(self):
         self.info.hostname = rsearch(r"^Hostname\s*:\s*(\S+)", self.sys_sec, default="Unknown")
@@ -1866,7 +1874,7 @@ def detect_type(content: str) -> Tuple[str, Optional[CommandIndex]]:
 
       1. AireOS : 行首「(xxx) >」提示符出現 ≥ 2 次
                   （不能只看全文有沒有 RTOS Version：CDP 鄰居是 AireOS WLC 的交換器也會有）
-      2. Aruba  : 含「AOS-CX」且有「Command : show」區塊
+      2. Aruba  : 含「AOS-CX」且有「Command : show」區塊（show tech）；終端機 Log 看 show version 第一行
       2-1. FortiGate : 首行「#config-version=FG…」（.conf）或「Version: FortiGate-…」（get system status）
       3. NX-OS  : 開頭 3000 字元內有 NX-OS 登入 Banner
       4. C1300  : 含 Catalyst 1300 / PID: C1300-，且有 show tech 的「show system」區段
@@ -1893,6 +1901,8 @@ def detect_type(content: str) -> Tuple[str, Optional[CommandIndex]]:
     ver = ((idx.get("show version") if idx else "")
            or CommandIndex(content, TECH_SECTION_RE).get("show version")
            or content[:5000])
+    if ARUBA_VERSION_RE.search(ver):                       # 終端機逐條輸入指令的 AOS-CX Log
+        return "Aruba", idx
     if "NXOS" in ver or "Nexus" in ver:
         return "NX-OS", idx
     if "Wireless LAN Controller" in ver or "C9800" in ver:
@@ -1924,6 +1934,7 @@ class FileResult:
     topo: Optional["TopoInfo"] = None            # 拓樸解析：設備節點資訊
     neighbors: List["Neighbor"] = field(default_factory=list)   # CDP / LLDP 鄰居
     logs: Optional["LogInfo"] = None             # Log 事件：show logging 規則內的事件與摘要
+    config: Optional["DeviceConfig"] = None      # 設定比對：完整的 running-config；沒收到為 None
 
 
 def analyze_file(path: str) -> FileResult:
@@ -1956,6 +1967,10 @@ def analyze_file(path: str) -> FileResult:
                 res.logs = collect_log_info(parser, res.dev_type)
             except Exception as e:                           # Log 事件解析失敗不影響其他功能
                 res.logs = LogInfo(False, error=f"{type(e).__name__}: {e}")
+            try:
+                res.config = collect_config(parser, res.dev_type)
+            except Exception as e:                           # 只影響設定比對
+                res.warnings.append(f"running-config（{type(e).__name__}: {e}）")
             res.summary = f"{res.dev_type} | {layout} | {len(res.rows)} 台"
     except Exception as e:                                   # 單檔失敗不影響其他檔案
         res.error = f"{type(e).__name__}: {e}"
@@ -6183,13 +6198,16 @@ def default_topology_name() -> str:
     return f"拓樸圖_{datetime.now():%Y%m%d}.html"
 
 
+def fill_page(page: str, title: str, data: Dict) -> str:
+    """把標題、版本與資料（JSON）填進內嵌頁面；資料裡的 </ 與特殊換行要跳脫，否則會提早結束 <script>。"""
+    text = json.dumps(data, ensure_ascii=False).replace("</", "<\\/").replace("\u2028", "\\u2028") \
+        .replace("\u2029", "\\u2029")
+    return (page.replace("__TITLE__", html_escape(title)).replace("__VERSION__", APP_VERSION).replace("__DATA__", text))
+
+
 def topology_html(topo: Dict, title: str = "") -> str:
     """拓樸資料 → 單一 HTML（不連外、不需安裝；雙擊即可用瀏覽器開啟）。"""
-    data = json.dumps(topo, ensure_ascii=False).replace("</", "<\\/").replace("\u2028", "\\u2028") \
-        .replace("\u2029", "\\u2029")
-    title = title or f"網路拓樸圖 {datetime.now():%Y-%m-%d}"
-    return (TOPOLOGY_HTML.replace("__TITLE__", html_escape(title)).replace("__VERSION__", APP_VERSION)
-            .replace("__DATA__", data))
+    return fill_page(TOPOLOGY_HTML, title or f"網路拓樸圖 {datetime.now():%Y-%m-%d}", topo)
 
 
 def write_topology_html(path: str, topo: Dict, title: str = ""):
@@ -8990,6 +9008,917 @@ def _decorate_log(name: str, ws, col: Dict[str, int], name_fill: Dict[str, str])
 
 
 # ==============================================================================
+# 15-5. 設定比對：改前 / 改後兩個 Log 資料夾 → 每台設備的 running-config 改了什麼
+# ==============================================================================
+# 流程：collect_config（取出設定，analyze_file 呼叫）→ pair_configs（配對同一台）→ redact_config（密碼換成代號）
+#       → parse_config（依縮排 / FortiGate 的 config…end 切成樹）→ 逐層比對 → config_diff_html（單一 HTML，不連外）
+# 比對原則：
+#   - 以「區塊」為單位（interface、vlan、router…），同名區塊互相比，區塊換位置不算改變；ACL / 防火牆規則另外看順序
+#   - 密碼先換成代號再比，畫面看得出「密碼有改」，但 HTML 裡沒有密碼；FortiGate 的 ENC 密碼與私鑰每次匯出都會不同
+#     （沒改設定也一樣），不比對：
+#     https://community.fortinet.com/t5/FortiGate/Technical-Tip-Constant-changing-of-password-and-encrypted/ta-p/258874
+#   - VLAN 清單先展開成編號再比。NX-OS 清單太長會折成好幾行，多一個 VLAN 後面全部移位，逐行比會誤報
+
+CONFIG_CMDS = {                    # 各平台「完整設定」的指令；帶 | 過濾或參數（show run interface…）的不算
+    "FortiGate": (("show", "full-configuration"), ("show",)),
+    "AireOS": (("show", "run-config", "commands"),),
+}
+CONFIG_CMDS_DEFAULT = (("show", "running-config"),)
+CONFIG_NEED = {"FortiGate": "備份設定檔 .conf 或 show full-configuration", "AireOS": "show run-config commands"}
+CONFIG_END_TYPES = ("Switch", "WLC")                 # IOS / IOS-XE 的設定一定以 end 結尾
+CONFIG_NOISE_RE = re.compile(                        # 每次執行都不同、不是設定的行
+    r"^(?:Building configuration|Current configuration|Load for |Time source |No configuration change|ntp clock-period"
+    r"|#(?!config-version)|!(?!\s*Version )|[*.]?[A-Z][a-z]{2}\s+\d+ .*%[A-Z0-9_]+-\d-|\d{4} [A-Z][a-z]{2}\s+\d+ .*%[A-Z0-9_]+-\d-)")
+CERT_HEX_RE = re.compile(r"^\s*(?:[0-9A-Fa-f]{2,8}\s*){1,10}$")
+VLAN_IDS = r"\d{1,4}(?:-\d{1,4})?(?:,\d{1,4}(?:-\d{1,4})?)*,?"
+VLAN_LINE_RE = re.compile(rf"^vlan ({VLAN_IDS})$")
+VLAN_IN_LINE_RE = re.compile(rf"^(.*?\bvlan (?:(?:trunk )?allowed )?(?:add )?)({VLAN_IDS})( .*)?$")
+TRUNK_RE = re.compile(rf"^((?:switchport .*\b)?(?:trunk )?(?:allowed vlan|vlan trunk allowed)) (?:add )?({VLAN_IDS})$")
+
+
+@dataclass
+class DeviceConfig:
+    """從一份 Log 取出的設定。"""
+    lines: List[str]
+    source: str = ""                                 # 由哪個指令取得
+    notes: List[str] = field(default_factory=list)   # 提醒：可能沒收完整、有兩份以上…
+
+
+def _config_outputs(parser: "BaseParser", dev_type: str) -> List[Tuple[str, str, bool]]:
+    """依優先順序找完整設定的輸出：[(指令, 內容, 後面還有沒有其他輸出)]；找到第一種來源就回傳。"""
+    sources = [parser.idx, _extra_index(parser)]
+    if parser.TECH_FALLBACK:
+        sources.append(CommandIndex(parser.content, TECH_SECTION_RE))
+    for want in CONFIG_CMDS.get(dev_type, CONFIG_CMDS_DEFAULT):
+        for idx in sources:
+            found = []
+            for toks, pipe, start, end in (idx._entries if idx else ()):
+                if pipe or not idx._abbrev_match(toks, want):
+                    continue
+                out = idx.text[start:end]
+                if out.strip() and not CLI_ERROR_RE.match(out.strip()):
+                    found.append((" ".join(want), out, end < len(idx.text)))
+            if found:
+                return found
+    return []
+
+
+def collect_config(parser: "BaseParser", dev_type: str) -> Optional[DeviceConfig]:
+    """取出完整的 running-config；沒收到回傳 None。同一份 Log 收了好幾次時用最後一份（改完設定後常會再收一次）。"""
+    if dev_type == "FortiGate" and re.match(r"\s*#config-version=", parser.content[:300]):
+        found = [("備份設定檔", parser.content, True)]
+    else:
+        found = _config_outputs(parser, dev_type)
+    if not found:
+        return None
+    source, text, closed = found[-1]
+    cfg = DeviceConfig([ln.rstrip() for ln in text.split("\n") if ln.strip() and not CONFIG_NOISE_RE.match(ln)], source)
+    if len(found) > 1:
+        cfg.notes.append(f"這份 Log 有 {len(found)} 次 {source}，採用最後一份")
+    if dev_type in CONFIG_END_TYPES or dev_type == "FortiGate":
+        ends = [i for i, ln in enumerate(cfg.lines) if ln == "end"]
+        closed = bool(ends)
+        if ends and dev_type != "FortiGate":
+            del cfg.lines[ends[-1]:]                 # end 之後不是設定（例：畫面上跳出來的訊息）
+        elif ends and cfg.lines[-1] != "end":
+            closed = source != "備份設定檔"           # .conf 被截斷；CLI 後面可能接著提示符，不當成截斷
+    if not closed:
+        cfg.notes.append("設定可能沒收完整（結尾不完整），後半段會被看成「移除」或「新增」，請先確認 Log")
+    return cfg
+
+
+# ── 密碼：換成代號 ────────────────────────────────────────────────────────────
+_SEC = r"(?P<s>\"[^\"]*\"|\S+)"
+_TYP = (r"(?:(?:\d{1,2}|ciphertext|plaintext|encrypted|cipher|clear|clear-text|ascii|hex|md5|text|key-string|"
+        r"auth-pass|priv-pass|hmac-\S+|sha\d*(?:-\d+)?|aes(?:-\d+)?)\s+)*")
+# 所有平台共用的密碼規則（只有這一份）：群組 s 是要換掉的內容。寧可多遮，不可漏掉
+MASK_RES = [re.compile(p, re.I) for p in (
+    rf"(?<![\w-])(?:password|secret|passphrase|passwd|key-string|auth-pass|priv-pass)\s+(?!lifetime\b|strength|polic|encryption|expir|history|prompt|min-|complex|recovery)"
+    rf"(?:level\s+\d+\s+)?(?:encrypted\s+)?{_TYP}{_SEC}",
+    rf"(?<!crypto )(?<!ssh )(?<![\w-])key\s+(?!chain\b|config-key\b|\d+$){_TYP}{_SEC}",
+    rf"\bcrypto (?:isakmp|ikev\d) key\s+{_TYP}{_SEC}",
+    rf"\bpre-shared-key\s+(?:(?:local|remote)\s+)?(?:address\s+\S+(?:\s+\d\S+)?\s+key\s+)?{_TYP}{_SEC}",
+    rf"\b(?:server-key|authentication-key(?:\s+\d+)?|message-digest-key\s+\d+)\s+{_TYP}{_SEC}",
+    rf"\b(?:wpa-psk|set-key|wep\d*)\s+{_TYP}{_SEC}",
+    rf"^\s*(?:standby|vrrp|glbp|hsrp|authentication)\b.*?\bauthentication\s+(?!mode\b|key-chain\b|open\b|order\b|priority\b){_TYP}{_SEC}",
+    rf"^\s*authentication\s+(?:text|md5)\s+(?!key-chain\b){_TYP}{_SEC}",
+    rf"\bsnmp-server community\s+{_SEC}",
+    r"\bsnmp-server host\s+\S+(?:\s+vrf\s+\S+)?(?:\s+(?:traps?|informs?))?(?:\s+version\s+(?:1|v1|2c|v2c|3\s+\w+|v3\s+\w+))?"
+    rf"(?:\s+community)?\s+(?!version\b|traps?\b|informs?\b|udp-port\b|source-interface\b|use-vrf\b|filter-vrf\b){_SEC}",
+    rf"\bauth\s+(?:md5|sha\S*)\s+(?:auth-pass\s+)?{_TYP}{_SEC}",
+    rf"\bpriv\s+(?:(?:des|3des|aes(?:-\d+)?(?:\s+\d{{3}})?)\s+)?(?:priv-pass\s+)?{_TYP}{_SEC}",
+    rf"\bid-?token\s+{_SEC}",
+    r"://[^\s:/@]+:(?P<s>[^\s@/]+)@",
+    # AireOS：show run-config commands
+    rf"^\s*config snmp community (?:create|delete)\s+{_SEC}",
+    rf"^\s*config snmp community (?:accessmode|mode)\s+\S+\s+{_SEC}",
+    rf"^\s*config snmp community ipaddr\s+\S+\s+\S+\s+{_SEC}",
+    rf"^\s*config (?:mgmtuser|netuser) add\s+\S+\s+{_SEC}",
+    rf"^\s*config snmp v3user create\s+\S+\s+\S+\s+\S+\s+\S+\s+{_SEC}",
+    rf"^\s*config snmp v3user create\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+{_SEC}",
+    rf"^\s*config (?:radius|tacacs) \w+ add\s+\d+\s+\S+\s+\d+\s+(?:ascii|hex)\s+{_SEC}",
+)]
+FGT_MASK_RE = re.compile(r"^\s*set\s+(?:\S*(?:passw(?:or)?d|passphrase|psksecret|secret|token|-pwd|-key)\S*|key|community)\s+"
+                         r"(?P<s>\"(?:[^\"\\]|\\.)*\"|\S.*)$", re.I)
+FGT_ENC_RE = re.compile(r"\bENC\s+\S+|\"?-----BEGIN [A-Z ]*PRIVATE KEY-----[^\"]*\"?")
+FGT_ENC_TEXT = "<密碼，每次匯出都不同，不比對>"
+REMOVED_RE = re.compile(r"<removed>|<hidden>|\*{4,}", re.I)
+
+
+class Redactor:
+    """密碼 → 流水號代號。同一個密碼永遠是同一個代號，所以看得出有沒有改、哪些地方用同一組。"""
+
+    def __init__(self):
+        self.ids: Dict[str, str] = {}
+
+    def label(self, secret: str) -> str:
+        return self.ids.setdefault(secret.strip('"'), f"<密碼{len(self.ids) + 1}>")
+
+    def line(self, text: str) -> str:
+        for rx in MASK_RES:
+            pos = 0
+            while True:
+                m = rx.search(text, pos)
+                if not m:
+                    break
+                a, b = m.span("s")
+                s = m.group("s")
+                if s.startswith("<密碼") or REMOVED_RE.fullmatch(s.strip('"')):
+                    pos = max(b, pos + 1)
+                    continue
+                new = self.label(s)
+                text = text[:a] + new + text[b:]
+                pos = a + len(new)
+        return text
+
+    def sweep(self, lines: List[str]) -> List[str]:
+        """已知的密碼如果也出現在其他地方（例：description 裡），一併換掉。太短或純數字的不掃，避免把一般內容換掉。"""
+        known = sorted((s for s in self.ids if len(s) >= 4 and not s.isdigit()), key=len, reverse=True)
+        if not known:
+            return lines
+        rx = re.compile(r"(?<![\w-])(?:" + "|".join(map(re.escape, known)) + r")(?![\w-])")
+        return rx.sub(lambda m: self.ids[m.group()], "\n".join(lines)).split("\n")
+
+
+def join_quotes(lines: List[str]) -> List[str]:
+    """FortiGate：引號內換行的字串（憑證、私鑰、登入頁面）接成一行，憑證換成指紋；超過 400 行沒有結尾就不接。"""
+    out, i, n = [], 0, len(lines)
+    odd = lambda t: t.replace("\\\\", "").replace('\\"', "").count('"') % 2
+    while i < n:
+        text = lines[i]
+        i += 1
+        if odd(text):
+            j = next((k for k in range(i, min(n, i + 400)) if odd(lines[k])), None)
+            if j is None and "PRIVATE KEY" in text:              # Log 在私鑰中間斷掉：後面全部當成私鑰遮掉
+                j = n - 1
+            if j is not None:
+                text = " ⏎ ".join([text] + [ln.strip() for ln in lines[i:j + 1]])
+                i = j + 1
+        if "-----BEGIN CERT" in text:
+            text = re.sub(r"-----BEGIN CERT.*-----END [^\"]*", lambda m: cert_text([m.group()]), text)
+        out.append(text)
+    return out
+
+
+def cert_text(lines: List[str]) -> str:
+    """憑證 →「憑證內容（指紋 xxxxxxxx）」：重新產生時只列一行，不會列出幾十行亂碼。"""
+    return f"憑證內容（指紋 {hashlib.sha256(''.join(''.join(lines).split()).encode('utf-8')).hexdigest()[:8]}）"
+
+
+def redact_config(lines: List[str], red: Redactor, fortigate: bool = False) -> List[str]:
+    """設定裡的密碼全部換成代號（在比對與寫進 HTML 之前）。"""
+    if not fortigate:
+        return [red.line(ln) for ln in lines]
+    out, path = [], []
+    for ln in join_quotes(lines):                      # 先接成一行再遮：私鑰有很多行，逐行遮會漏掉內文
+        s = ln.strip()
+        if s.startswith("config "):
+            path.append(s[7:])
+        elif s == "end" and path:
+            path.pop()
+        ln = FGT_ENC_RE.sub(FGT_ENC_TEXT, ln)
+        m = FGT_MASK_RE.match(ln)
+        if not m and path and path[-1] == "system snmp community":
+            m = re.match(r'^\s*set name (?P<s>"[^"]*"|\S+)$', ln)
+        if m and FGT_ENC_TEXT not in m.group("s"):
+            ln = ln[:m.start("s")] + red.label(m.group("s"))
+        out.append(ln)
+    return out
+
+
+# ── 設定 → 樹 ────────────────────────────────────────────────────────────────
+class CfgNode:
+    """設定的一行，以及縮排在它底下的行。"""
+    __slots__ = ("text", "kids")
+
+    def __init__(self, text: str, kids: Optional[List["CfgNode"]] = None):
+        self.text, self.kids = text, kids or []
+
+
+def join_blocks(lines: List[str]) -> List[Tuple[int, str]]:
+    """設定 → [(縮排, 文字)]：憑證（十六進位或 BEGIN…END）收成一行，banner 的內文縮排在 banner 底下。"""
+    out, i, n = [], 0, len(lines)
+    while i < n:
+        ln = lines[i]
+        text, ind = ln.strip(), len(ln) - len(ln.lstrip())
+        i += 1
+        if "-----BEGIN" in text:
+            j = i
+            while j < n and "-----END" not in lines[j - 1]:
+                j += 1
+            out.append((ind, cert_text(lines[i - 1:j])))
+            i = j
+            continue
+        out.append((ind, text))
+        if re.match(r"certificate \S", text):
+            j = i
+            while j < n and CERT_HEX_RE.match(lines[j]):
+                j += 1
+            if j > i:
+                out.append((ind + 1, cert_text(lines[i:j])))
+                i = j + (j < n and lines[j].strip() == "quit")
+            continue
+        m = re.match(r"banner \S+ (\S.*)$", text)
+        if m:
+            rest = m[1]
+            mark = "^C" if rest.startswith("^C") else rest[0]
+            if not mark.isalnum() and mark not in rest[len(mark):]:
+                j = next((k for k in range(i, min(n, i + 200)) if mark in lines[k]), None)
+                if j is not None:
+                    out += [(ind + 1, x.strip()) for x in lines[i:j + 1] if x.strip(f" {mark}")]
+                    i = j + 1
+    return out
+
+
+def parse_config(lines: List[str], fortigate: bool = False) -> List[CfgNode]:
+    """設定 → 頂層節點。一般設備看縮排；FortiGate 看 config / edit … next / end（vdom 裡的區塊沒有縮排）。"""
+    root = CfgNode("")
+    stack: List[Tuple[int, CfgNode]] = [(-1, root)]
+    for ind, text in ([(0, ln.strip()) for ln in lines] if fortigate else join_blocks(lines)):
+        if fortigate:
+            if text in ("next", "end"):
+                if text == "end" and len(stack) > 2 and stack[-1][1].text.startswith("edit "):
+                    stack.pop()                                  # vdom：edit 沒有 next，直接 end
+                if len(stack) > 1:
+                    stack.pop()
+                continue
+            node = CfgNode(text)
+            stack[-1][1].kids.append(node)
+            if text.startswith(("config ", "edit ")):
+                stack.append((0, node))
+            continue
+        while len(stack) > 1 and stack[-1][0] >= ind:
+            stack.pop()
+        node = CfgNode(text)
+        stack[-1][1].kids.append(node)
+        stack.append((ind, node))
+    return root.kids
+
+
+def expand_vlans(text: str) -> set:
+    """「1,10-12」→ {1, 10, 11, 12}"""
+    out = set()
+    for part in text.split(","):
+        if part:
+            a, _, b = part.partition("-")
+            out.update(range(int(a), min(int(b or a), 4095) + 1))
+    return out
+
+
+def vlan_text(ids: set) -> str:
+    """{1, 10, 11, 12} →「1,10-12」"""
+    out, ids = [], sorted(ids)
+    for v in ids:
+        if out and out[-1][1] == v - 1:
+            out[-1][1] = v
+        else:
+            out.append([v, v])
+    return ",".join(str(a) if a == b else f"{a}-{b}" for a, b in out)
+
+
+def vlan_change(old: set, new: set) -> str:
+    return "；".join(f"{name} VLAN {vlan_text(ids)}" for name, ids in (("新增", new - old), ("移除", old - new)) if ids)
+
+
+def _merge_trunk(node: CfgNode):
+    """介面底下的 VLAN 清單常拆成好幾行（allowed vlan … / allowed vlan add …），合併成一行再比。"""
+    first: Dict[str, CfgNode] = {}
+    kids = []
+    for k in node.kids:
+        m = TRUNK_RE.match(k.text) if not k.kids else None
+        if not m:
+            kids.append(k)
+        elif m[1] in first:
+            f = first[m[1]]
+            f.text = f"{m[1]} {vlan_text(expand_vlans(f.text.rsplit(' ', 1)[1]) | expand_vlans(m[2]))}"
+        else:
+            first[m[1]] = k
+            k.text = f"{m[1]} {vlan_text(expand_vlans(m[2]))}"
+            kids.append(k)
+    node.kids = kids
+
+
+def split_sections(top: List[CfgNode], fortigate: bool = False) -> Tuple[Dict[str, CfgNode], set]:
+    """
+    頂層節點 → ({區塊名稱: 節點}, 全部 VLAN 編號)。
+    沒有下層的單行設定放進「全域設定」；同一條 access-list / prefix-list 的各行收成一個區塊（要看順序）。
+    """
+    out: Dict[str, CfgNode] = {}
+    vlans: set = set()
+
+    def put(name: str, kids: List[CfgNode]):
+        out.setdefault(name, CfgNode(name)).kids.extend(kids)
+
+    for node in top:
+        text = node.text
+        m = VLAN_LINE_RE.match(text)
+        if m:
+            vlans |= expand_vlans(m[1])
+            if node.kids and m[1].isdigit():
+                put(text, node.kids)
+                continue
+            if not node.kids:
+                continue
+        if fortigate and text == "config vdom":
+            for vdom in node.kids:
+                for k in vdom.kids:
+                    put(f"{vdom.text[5:]} › {k.text}", k.kids)
+            continue
+        if fortigate and text == "config global":
+            for k in node.kids:
+                put(f"global › {k.text}", k.kids)
+            continue
+        m = re.match(r"((?:ip(?:v6)? )?(?:access-list|prefix-list) \S+)\s+(\S.*)$", text)
+        if m and not node.kids and m[1].split()[-1] not in ("standard", "extended", "resequence"):
+            put(m[1], [CfgNode(text)])
+        elif node.kids or re.match(r"(?:interface|config) \S", text):
+            _merge_trunk(node)
+            put(text, node.kids)
+        else:
+            put("", [node])
+    return out, vlans
+
+
+# ── 比對 ─────────────────────────────────────────────────────────────────────
+ORDERED_RE = re.compile(r"access-list|prefix-list|^policy-map|^aaa group server|config firewall (?:\S*policy|central-snat-map)", re.I)
+# 同一個指令改值時算「修改」：至少要有幾個字相同才配成一對。沒列到的：3 個字以內 1、其他 2
+PAIR_RULES = [(re.compile(p, re.I), n) for p, n in (
+    (r"(?:vlan \d|interface|feature|access-list|permit|deny|remark|member vni)\b", 99),
+    (r"\d+ (?:permit|deny|remark)\b", 1),
+    (r"ip(?:v6)? route vrf\b", 6), (r"ip(?:v6)? route \S+/\d+", 3), (r"ip(?:v6)? route\b", 4),
+    (r"(?:ntp|logging|snmp-server|radius-server|tacacs-server) (?:server|peer|host)\b", 3), (r"logging server\b", 3),
+    (r"neighbor\b", 3), (r"(?:username|user|network|aggregate-address|redistribute|edit|snmpv3)\b", 2),
+    (r"ip(?:v6)? (?:prefix-list|host|name-server)\b", 5), (r"standby|vrrp|crypto|aaa\b", 3), (r"config\b", 4),
+    (r"(?:description|channel-group)\b", 1))]
+# 需注意的改變（會影響連線、管理或安全）：（類別, 區塊名稱或該行符合的內容）；判斷時忽略開頭的 no / undo / unset
+ATTENTION = [(name, re.compile(p, re.I)) for name, p in (
+    ("埠啟用 / 關閉", r"^(?:shutdown|set status (?:up|down|enable|disable))\b"),
+    ("埠的 VLAN 成員", r"^(?:switchport (?!nonegotiate|port-security)|vlan (?:access|trunk)\b|voice vlan|private-vlan\b)"),
+    ("VLAN", r"^(?:vlan \d|vn-segment\b|VLAN 清單)"),
+    ("STP", r"^spanning-tree\b"),
+    ("Port-channel / vPC", r"^(?:channel-group|lag |vpc\b|lacp\b|peer-keepalive|vsx\b|set member\b)"),
+    ("IP 位址", r"^(?:ip(?:v6)? (?:address|static)\b|set ip\b)"),
+    ("閘道備援", r"^(?:standby|vrrp|hsrp|glbp|active-gateway|fabric forwarding)\b"),
+    ("路由", r"^(?:ip(?:v6)? route\b|router \S|network \S|neighbor \S|redistribute\b|ip default-gateway|vrf\b|route-map\b)|"
+            r"config router\b"),
+    ("ACL / 防火牆規則", r"access-list\b|access-group\b|prefix-list\b|access-class\b|config firewall\b|^(?:\d+ )?(?:permit|deny)\b"),
+    ("VXLAN", r"^(?:interface nve|member vni|evpn|vni \d)"),
+    ("帳號 / 認證", r"^(?:username|user |aaa\b|radius|tacacs|enable (?:secret|password)|login\b|dot1x|mab\b)|config (?:system admin|user)\b"),
+    ("管理存取", r"^(?:line (?:vty|con)|transport input|ip (?:http|ssh)|ssh |telnet|https-server|feature (?:telnet|ssh)|set allowaccess)|"
+                r"config system global\b"),
+    ("SNMP", r"^(?:config )?(?:system )?snmp|system snmp"),
+)]
+
+
+def _pair_need(text: str, tokens: int) -> int:
+    for rx, n in PAIR_RULES:
+        if rx.match(text):
+            return n
+    return 1 if tokens <= 3 else 2
+
+
+def _strip_no(text: str) -> str:
+    return re.sub(r"^(?:no|undo|unset) ", "", text)
+
+
+def pair_lines(old: List[str], new: List[str]) -> List[Tuple[int, int]]:
+    """同一層裡「移除的行」與「新增的行」配對：是同一個指令改了值 → [(old 索引, new 索引)]，其餘維持一刪一增。"""
+    if len(old) * len(new) > 40000:                              # 整個區塊換掉，逐行配對沒有意義
+        return []
+    A, B = [_strip_no(t) for t in old], [_strip_no(t) for t in new]
+    cand = []
+    for i, a in enumerate(A):
+        ta, va = a.split(), VLAN_IN_LINE_RE.match(a)
+        need = _pair_need(a, len(ta))
+        for j, b in enumerate(B):
+            tb = b.split()
+            if ta[0] != tb[0]:
+                continue
+            vb = VLAN_IN_LINE_RE.match(b) if va and need != 99 else None
+            if a == b or (vb and va[1] == vb[1] and va[3] == vb[3]):
+                score = 1000
+            else:
+                score = next((k for k, (x, y) in enumerate(zip(ta, tb)) if x != y), min(len(ta), len(tb)))
+                if score < need:
+                    continue
+            cand.append((-score, abs(i - j), i, j))
+    used_a, used_b, out = set(), set(), []
+    for _s, _d, i, j in sorted(cand):
+        if i not in used_a and j not in used_b:
+            used_a.add(i)
+            used_b.add(j)
+            out.append((i, j))
+    return out
+
+
+def _change_note(a: str, b: str) -> str:
+    """修改的補充說明：VLAN 清單差在哪、密碼有改。"""
+    va, vb = VLAN_IN_LINE_RE.match(a), VLAN_IN_LINE_RE.match(b)
+    if va and vb and va[1] == vb[1] and va[3] == vb[3] and re.search(r"[,-]|allowed", va[2] + vb[2] + va[1]):
+        return vlan_change(expand_vlans(va[2]), expand_vlans(vb[2]))
+    if re.sub(r"<密碼\d+>", "", a) == re.sub(r"<密碼\d+>", "", b):
+        return "密碼有改"
+    return "憑證內容不同" if "憑證內容" in a and "憑證內容" in b else ""
+
+
+def _keyed(nodes: List[CfgNode]) -> Dict[Tuple[str, int], CfgNode]:
+    """同一層可能有內容相同的行：加上出現次序當作鍵。"""
+    seen: Counter = Counter()
+    out = {}
+    for n in nodes:
+        out[(n.text, seen[n.text])] = n
+        seen[n.text] += 1
+    return out
+
+
+def _size(node: CfgNode) -> int:
+    return sum(1 + _size(k) for k in node.kids)
+
+
+def _emit(rows: List[List], sign: str, node: CfgNode, depth: int):
+    text = "  " * depth + node.text
+    rows.append([sign, "", text, ""] if sign == "+" else [sign, text, "", ""])
+    for k in node.kids:
+        _emit(rows, sign, k, depth + 1)
+
+
+def _moved(old: List, new: List) -> set:
+    """兩邊都有、但前後順序不同的項目（最少要搬動哪幾個）。"""
+    pos = {k: i for i, k in enumerate(old)}
+    tails: List[int] = []                                        # 最長遞增子序列：不在裡面的就是被搬動的
+    prev, idx = {}, []
+    for k in new:
+        p = pos[k]
+        at = bisect_right(tails, p)
+        if at == len(tails):
+            tails.append(p)
+            idx.append(k)
+        else:
+            tails[at] = p
+            idx[at] = k
+        prev[k] = idx[at - 1] if at else None
+    keep, k = set(), idx[-1] if idx else None
+    while k is not None:
+        keep.add(k)
+        k = prev[k]
+    return set(new) - keep
+
+
+def diff_nodes(old: List[CfgNode], new: List[CfgNode], rows: List[List], depth: int = 0, ordered: bool = False):
+    """
+    比對同一層的行，結果依「改後」的順序加進 rows：[符號, 改前, 改後, 說明]
+      = 相同、~ 修改、- 移除、+ 新增、> 順序改變、… 相同的下層區塊（只寫行數）
+    """
+    A, B = _keyed(old), _keyed(new)
+    gone = [k for k in A if k not in B]
+    came = [k for k in B if k not in A]
+    leaf_a, leaf_b = [k for k in gone if not A[k].kids], [k for k in came if not B[k].kids]
+    pairs = {leaf_b[j]: leaf_a[i] for i, j in pair_lines([k[0] for k in leaf_a], [k[0] for k in leaf_b])}
+    paired = set(pairs.values())
+    both_a, both_b = [k for k in A if k in B], [k for k in B if k in A]
+    moved = _moved(both_a, both_b) if ordered and both_a != both_b else set()
+    after: Dict[Optional[Tuple], List] = {}                      # 移除的行：接在改前的上一個「兩邊都有」的行後面
+    last = None
+    for k in A:
+        if k in B:
+            last = k
+        elif k not in paired:
+            after.setdefault(last, []).append(k)
+    pad = "  " * depth
+    for k in after.get(None, []):
+        _emit(rows, "-", A[k], depth)
+    for k in B:
+        node = B[k]
+        if k in A:
+            text = pad + node.text
+            if k in moved:
+                rows.append([">", text, text, "順序改變"])
+            sub: List[List] = []
+            if node.kids or A[k].kids:
+                diff_nodes(A[k].kids, node.kids, sub, depth + 1, ordered or bool(ORDERED_RE.search(node.text)))
+            if any(r[0] not in "=…" for r in sub):
+                if k not in moved:
+                    rows.append(["=", text, text, ""])
+                rows += sub
+            elif k not in moved:
+                rows.append(["…", text, text, f"{_size(node)} 行沒有改"] if node.kids else ["=", text, text, ""])
+        elif k in pairs:
+            a = pairs[k][0]
+            rows.append(["~", pad + a, pad + node.text, _change_note(a, node.text)])
+        else:
+            _emit(rows, "+", node, depth)
+        for g in after.get(k, []):
+            _emit(rows, "-", A[g], depth)
+
+
+def attention_of(title: str, rows: List[List]) -> List[str]:
+    """這個區塊的改變屬於哪些「需注意」類別。"""
+    texts = [_strip_no(title.split(" › ")[-1])] + [_strip_no(t.strip()) for r in rows if r[0] not in "=…" for t in r[1:3] if t]
+    return [name for name, rx in ATTENTION if any(rx.search(t) for t in texts)]
+
+
+def diff_config(old: List[str], new: List[str], fortigate: bool = False) -> List[Dict]:
+    """兩份（已換掉密碼的）設定 → 有改的區塊 [{title, state, attention, rows}]，依改後設定的順序。"""
+    (A, va), (B, vb) = (split_sections(parse_config(x, fortigate), fortigate) for x in (old, new))
+    out = []
+
+    def add(title: str, state: str, rows: List[List]):
+        out.append({"title": title or "全域設定", "state": state, "attention": attention_of(title, rows), "rows": rows})
+
+    shown = {int(t[5:]) for t in set(A) ^ set(B) if re.fullmatch(r"vlan \d+", t)}   # 自己有區塊的 VLAN，下面會列
+    if (va ^ vb) - shown:
+        add("VLAN 清單", "~", [["~", f"vlan {vlan_text(va)}", f"vlan {vlan_text(vb)}", vlan_change(va, vb)]])
+    for title in list(B) + [t for t in A if t not in B]:
+        a, b = A.get(title), B.get(title)
+        m = re.fullmatch(r"vlan (\d+)", title)
+        if (a is None or b is None) and not (m and int(m[1]) in va & vb):   # VLAN 原本就在清單裡，只是多了名稱 → 算修改
+            sign = "+" if a is None else "-"
+            if title:
+                rows: List[List] = []
+                _emit(rows, sign, CfgNode(title.split(" › ")[-1], (b or a).kids), 0)
+                add(title, sign, rows)
+                continue
+        rows = []
+        diff_nodes(a.kids if a else [], b.kids if b else [], rows, 0, bool(ORDERED_RE.search(title)))
+        if not title:                                              # 全域設定彼此無關，只列有改的
+            rows = [r for r in rows if r[0] not in "=…"]
+        if any(r[0] not in "=…" for r in rows):
+            add(title, "~", rows)
+    return out
+
+
+# ── 配對與整體結果 ────────────────────────────────────────────────────────────
+@dataclass
+class ConfigDevice:
+    """一台設備在一個資料夾裡的設定。"""
+    host: str
+    dev_type: str
+    model: str
+    serials: List[str]
+    file: str
+    config: Optional[DeviceConfig]
+    notes: List[str] = field(default_factory=list)
+
+
+def config_devices(results: List["FileResult"]) -> List[ConfigDevice]:
+    """各檔解析結果 → 設備清單；同一台收了好幾份時只留一份（有設定的優先，其次檔名排序最後的）。"""
+    groups: Dict[Tuple, List[ConfigDevice]] = {}
+    for r in results:
+        rows = r.rows or []
+        host = next((str(x["Hostname"]) for x in rows if not str(x["Hostname"]).startswith(MARK)
+                     and x["Hostname"] not in EMPTY_VALUES), "") or (r.health.host if r.health else "")
+        serials = [s for s in (_norm_serial(x.get("Serial Number")) for x in rows) if s not in NO_SERIAL]
+        d = ConfigDevice(host if host not in EMPTY_VALUES else r.source, r.dev_type, str(rows[0].get("Model", "")) if rows else "",
+                         serials, r.source, r.config)
+        groups.setdefault((d.dev_type, d.host.lower(), serials[0] if serials else ""), []).append(d)
+    for key in [k for k in groups if not k[2]]:                    # .conf 沒有序號：併進同名、有序號的那台
+        same = [k for k in groups if k[:2] == key[:2] and k[2]]
+        if len(same) == 1:
+            groups[same[0]] += groups.pop(key)
+    out = []
+    for items in groups.values():
+        items.sort(key=lambda d: d.file)
+        best = max(items, key=lambda d: (d.config is not None, items.index(d)))
+        if len(items) > 1:
+            best.notes.append(f"這台有 {len(items)} 份 Log，採用 {best.file}")
+            best.serials = best.serials or next((d.serials for d in items if d.serials), [])
+        out.append(best)
+    return out
+
+
+def pair_configs(old: List[ConfigDevice], new: List[ConfigDevice]) -> List[Tuple[Optional[ConfigDevice], Optional[ConfigDevice]]]:
+    """
+    配對同一台設備：先看序號（Stack / HA 有一台相同就算，所以改 Hostname、更換成員都配得到），再看 Hostname。
+    一對多時依「序號、Hostname、首台序號、檔名」相同的項目多寡決定。
+    """
+    cand = []
+    for i, a in enumerate(old):
+        for j, b in enumerate(new):
+            serial = bool(set(a.serials) & set(b.serials))
+            host = a.host.lower() == b.host.lower() and a.dev_type == b.dev_type
+            if serial or host:
+                cand.append((-serial, -host, -(a.serials[:1] == b.serials[:1]), -(a.file == b.file), i, j))
+    left, right, out = set(range(len(old))), set(range(len(new))), []
+    for *_score, i, j in sorted(cand):
+        if i in left and j in right:
+            left.discard(i)
+            right.discard(j)
+            out.append((old[i], new[j]))
+    return out + [(old[i], None) for i in sorted(left)] + [(None, new[j]) for j in sorted(right)]
+
+
+def _diff_pair(a: Optional[ConfigDevice], b: Optional[ConfigDevice], red: Redactor) -> Dict:
+    """一對設備 → 結果（寫進 HTML 的內容，密碼已換成代號）。"""
+    d = b or a
+    out = {"host": d.host, "type": d.dev_type, "model": d.model, "serial": "、".join(d.serials), "state": "無法比對", "reason": "",
+           "files": [x.file if x else "" for x in (a, b)], "notes": [], "sections": []}
+    for x, side in ((a, "改前"), (b, "改後")):
+        if x is None:
+            out["reason"] = f"「{side}」資料夾沒有這台的 Log"
+            return out
+        out["notes"] += [f"{side}：{t}" for t in x.notes + (x.config.notes if x.config else [])]
+    missing = [side for x, side in ((a, "改前"), (b, "改後")) if x.config is None]
+    if missing:
+        out["reason"] = ("判斷不出設備類型" if d.dev_type not in PARSERS else
+                         f"{'與'.join(missing)}的 Log 沒有完整設定（{CONFIG_NEED.get(d.dev_type, 'show running-config')}）")
+        return out
+    if a.host.lower() != b.host.lower():
+        out["notes"].append(f"Hostname 不同（改前 {a.host}），依序號配對")
+    if a.serials and b.serials and not set(a.serials) & set(b.serials):
+        out["notes"].append("序號不同，可能已換機（依 Hostname 配對）")
+    elif set(a.serials) != set(b.serials) and a.serials and b.serials:
+        out["notes"].append("成員序號有變（依相同的序號配對）")
+    if a.config.source != b.config.source:
+        out["notes"].append(f"兩邊的設定來源不同（改前 {a.config.source}、改後 {b.config.source}），部分差異可能只是輸出格式不同")
+    fgt = d.dev_type == "FortiGate"
+    texts = [redact_config(x.config.lines, red, fgt) for x in (a, b)]
+    if any(REMOVED_RE.search(ln) for t in texts for ln in t):      # show tech 會把密碼拿掉：不能拿來判斷密碼有沒有改
+        texts = [[re.sub(r"\d{1,2} (?=<密碼)", "", re.sub(r"<密碼\d+>", "<密碼>", REMOVED_RE.sub("<密碼>", ln))) for ln in red.sweep(t)]
+                 for t in texts]
+        out["notes"].append("其中一份設定已把密碼移除（例：show tech），密碼有沒有改無法比對")
+    out["sections"] = diff_config(*texts, fgt)
+    out["state"] = "有改" if out["sections"] else "沒有改"
+    return out
+
+
+def build_config_diff(old: List["FileResult"], new: List["FileResult"]) -> Dict:
+    """兩個資料夾的解析結果 → 設定比對結果（可直接轉 JSON）。有改的排前面，其次無法比對。"""
+    red = Redactor()
+    devices = [_diff_pair(a, b, red) for a, b in pair_configs(config_devices(old), config_devices(new))]
+    sections = [s for d in devices for s in d["sections"]]           # 已知的密碼若出現在其他欄位，一起換掉
+    texts = iter(red.sweep([t for s in sections for t in [s["title"]] + [x for r in s["rows"] for x in r[1:3]]]))
+    for s in sections:
+        s["title"] = next(texts)
+        for r in s["rows"]:
+            r[1:3] = next(texts), next(texts)
+    for d in devices:
+        signs = Counter(r[0] for s in d["sections"] for r in s["rows"])
+        d["counts"] = {"新增": signs["+"], "移除": signs["-"], "修改": signs["~"] + signs[">"]}
+        d["attention"] = sum(bool(s["attention"]) for s in d["sections"])
+    order = {"有改": 0, "無法比對": 1, "沒有改": 2}
+    devices.sort(key=lambda d: (order[d["state"]], -d["attention"], natural_key(d["host"])))
+    return {"devices": devices, "stats": {k: sum(d["state"] == k for d in devices) for k in order}}
+
+
+def config_diff_log_lines(diff: Dict) -> List[str]:
+    """執行紀錄：每台一行。"""
+    s = diff["stats"]
+    out = [f"設定比對：{s['有改']} 台有改、{s['沒有改']} 台沒有改、{s['無法比對']} 台無法比對"]
+    for d in diff["devices"]:
+        if d["state"] == "有改":
+            c = d["counts"]
+            labels = list(dict.fromkeys(a for x in d["sections"] for a in x["attention"]))
+            out.append(f"  {d['host']}：{len(d['sections'])} 個區塊有改（新增 {c['新增']} 行、移除 {c['移除']} 行、修改 {c['修改']} 行）"
+                       + (f"；需注意：{'、'.join(labels)}" if labels else ""))
+        elif d["state"] == "無法比對":
+            out.append(f"  [WARN] {d['host']}：{d['reason']}")
+        out += [f"  [WARN] {d['host']}：{n}" for n in d["notes"] if "沒收完整" in n]
+    return out
+
+
+def analyze_config_diff(old_dir: str, new_dir: str, log: Callable[[str], None] = print,
+                        progress: Optional[Callable[[int, int], None]] = None) -> Dict:
+    """分析改前 / 改後兩個資料夾並比對設定（GUI / CLI / 網頁版共用）。"""
+    counts = [len(list_log_files(d)) for d in (old_dir, new_dir)]
+    results = []
+    for i, (folder, name) in enumerate(((old_dir, "改前"), (new_dir, "改後"))):
+        log(f"── {name} ──")
+        base = counts[0] * i
+        results.append(analyze_folder(folder, log=log, progress=progress and (lambda n, _t, b=base: progress(b + n, sum(counts))))[2])
+    diff = build_config_diff(*results)
+    for line in config_diff_log_lines(diff):
+        log(line)
+    return diff
+
+
+def default_config_diff_name() -> str:
+    return f"設定比對_{datetime.now():%Y%m%d}.html"
+
+
+def config_diff_html(diff: Dict) -> str:
+    """設定比對結果 → 單一 HTML（不連外；密碼已換成代號，只含有改的區塊）。"""
+    return fill_page(CONFIGDIFF_HTML, f"設定比對 {datetime.now():%Y-%m-%d}", diff)
+
+
+def write_config_diff_html(path: str, diff: Dict):
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(config_diff_html(diff))
+
+
+# 設定比對頁面（單一 HTML，不連外）：資料以 JSON 放在 <script type="application/json">
+CONFIGDIFF_HTML = r"""<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="generator" content="Network Analysis Tool __VERSION__">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<style>
+  :root { --bg:#f4f6fa; --panel:#ffffff; --ink:#1b2333; --muted:#5d687c; --line:#d2d9e4; --band:#eaeff6; --accent:#2563c9;
+          --add:#e0f4e5; --add-ink:#12602f; --del:#fde7e5; --del-ink:#97241b; --mod:#fdf2cf; --mod-ink:#6d4c00;
+          --add-mark:#a5dfb6; --del-mark:#f7b8b2; --warn:#8f4a00; --warn-bg:#fdebd3; color-scheme: light; }
+  [data-theme="dark"] { --bg:#10141b; --panel:#1a202a; --ink:#e6e9ef; --muted:#9aa5b8; --line:#364052; --band:#161c26; --accent:#74abff;
+          --add:#16321f; --add-ink:#8fe0a8; --del:#3d1e1d; --del-ink:#ffaca4; --mod:#383010; --mod-ink:#f5d876;
+          --add-mark:#23643a; --del-mark:#7a322d; --warn:#ffc078; --warn-bg:#3a2a14; color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body { background: var(--bg); color: var(--ink); display: flex; flex-direction: column;
+         font: 14px/1.5 "Segoe UI", "Microsoft JhengHei", "PingFang TC", "Noto Sans TC", "Noto Sans CJK TC", system-ui, sans-serif; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  header { flex: none; background: var(--panel); border-bottom: 1px solid var(--line); padding: 8px 14px; display: flex; flex-wrap: wrap;
+           gap: 6px 14px; align-items: center; }
+  header b { font-size: 16px; }
+  #stats { color: var(--muted); font-size: 13px; flex: 1 1 200px; }
+  header label { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; cursor: pointer; }
+  header button { border: 1px solid var(--line); border-radius: 8px; background: none; padding: 4px 11px; font-size: 13px; }
+  header button:hover { border-color: var(--accent); color: var(--accent); }
+  main { flex: 1; min-height: 0; display: flex; }
+  nav { flex: none; width: 262px; background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; }
+  nav input { margin: 10px 10px 8px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg);
+              color: var(--ink); font: inherit; font-size: 13px; }
+  #list { overflow: auto; padding: 0 6px 10px; flex: 1; }
+  .dev { display: block; width: 100%; border: 0; border-radius: 8px; background: none; text-align: left; padding: 7px 9px; }
+  .dev:hover { background: var(--band); }
+  .dev[aria-current="true"] { background: var(--accent); color: var(--panel); }
+  .dev strong { display: block; overflow-wrap: anywhere; line-height: 1.35; }
+  .dev span { font-size: 12px; color: var(--muted); }
+  .dev[aria-current="true"] span { color: inherit; }
+  #view { flex: 1; min-width: 0; overflow: auto; padding: 14px 18px 40px; }
+  h1 { font-size: 19px; margin: 0; overflow-wrap: anywhere; }
+  .meta { color: var(--muted); font-size: 13px; margin: 2px 0 10px; overflow-wrap: anywhere; }
+  .note { background: var(--warn-bg); color: var(--warn); border-radius: 8px; padding: 6px 11px; margin: 0 0 8px; font-size: 13px; }
+  .empty { border: 1px dashed var(--line); border-radius: 10px; padding: 26px; text-align: center; color: var(--muted); }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; margin: 0 0 12px; overflow: hidden; }
+  section h2 { margin: 0; font-size: 14px; padding: 7px 12px; background: var(--band); display: flex; flex-wrap: wrap; gap: 4px 9px; align-items: center; }
+  section h2 code { font: 600 13px/1.5 Consolas, "Cascadia Mono", Menlo, monospace; overflow-wrap: anywhere; }
+  .tag { font-size: 12px; font-weight: 600; border-radius: 99px; padding: 1px 9px; }
+  .tag.t-add { background: var(--add); color: var(--add-ink); } .tag.t-del { background: var(--del); color: var(--del-ink); }
+  .tag.t-mod { background: var(--mod); color: var(--mod-ink); } .tag.t-warn { background: var(--warn-bg); color: var(--warn); }
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; font: 12.5px/1.55 Consolas, "Cascadia Mono", Menlo, "Noto Sans Mono CJK TC", monospace; }
+  th { font: 600 12px/1.5 "Segoe UI", "Microsoft JhengHei", sans-serif; color: var(--muted); text-align: left; padding: 3px 12px; border-bottom: 1px solid var(--line); }
+  td { vertical-align: top; padding: 1px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  th + th, td + td { border-left: 1px solid var(--line); }
+  .r-add td:last-child { background: var(--add); color: var(--add-ink); } .r-del td:first-child { background: var(--del); color: var(--del-ink); }
+  .r-mod td { background: var(--mod); color: var(--mod-ink); }
+  .r-same td { color: var(--muted); }
+  .r-mod td:first-child mark { background: var(--del-mark); color: inherit; } .r-mod td:last-child mark { background: var(--add-mark); color: inherit; }
+  small { display: block; font: 600 12px/1.6 "Segoe UI", "Microsoft JhengHei", sans-serif; }
+  .r-same small { display: inline; font-weight: 400; margin-left: 8px; }
+  .fold td { padding: 0; } .fold button { width: 100%; border: 0; background: var(--band); color: var(--accent); font-size: 12px; padding: 1px; }
+  @media (max-width: 760px) { main { flex-direction: column; } nav { width: auto; max-height: 34vh; border-right: 0; border-bottom: 1px solid var(--line); }
+                              #view { padding: 12px 10px 30px; } td, th { padding-left: 6px; padding-right: 6px; } }
+  @media print { html, body { height: auto; } nav, header label, header button { display: none; } main, #view { display: block; overflow: visible; } }
+</style>
+</head>
+<body>
+<header><b>__TITLE__</b><span id="stats"></span>
+  <label><input type="checkbox" id="only"> 只看需注意的改變</label>
+  <button type="button" id="theme">深色 / 淺色</button></header>
+<main>
+  <nav><input type="search" id="q" placeholder="搜尋設備或設定內容" aria-label="搜尋設備或設定內容"><div id="list"></div></nav>
+  <div id="view"></div>
+</main>
+<script type="application/json" id="data">__DATA__</script>
+<script>
+"use strict";
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const DATA = JSON.parse($("data").textContent);
+  const CONTEXT = 3;                                  // 有改的行前後各留幾行沒改的
+  const TAG = { "+": ["t-add", "新增"], "-": ["t-del", "移除"], "~": ["t-mod", "修改"] };
+  const ROW = { "+": "r-add", "-": "r-del", "~": "r-mod", ">": "r-mod", "=": "r-same", "…": "r-same" };
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+  const same = (r) => r[0] === "=" || r[0] === "…";
+  const indent = (r) => { const t = r[2] || r[1]; return t.length - t.trimStart().length; };
+  let current = 0;
+
+  const root = document.documentElement;
+  if (matchMedia("(prefers-color-scheme: dark)").matches) root.dataset.theme = "dark";
+  $("theme").addEventListener("click", () => { root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark"; });
+
+  // 修改的行：標出不同的字（從前後相同的地方往中間夾）
+  function marked(text, other) {
+    const a = text.split(/(\s+)/), b = other.split(/(\s+)/);
+    let s = 0, e = 0;
+    while (s < a.length && s < b.length && a[s] === b[s]) s++;
+    while (e < a.length - s && e < b.length - s && a[a.length - 1 - e] === b[b.length - 1 - e]) e++;
+    const td = el("td");
+    td.append(a.slice(0, s).join(""), el("mark", "", a.slice(s, a.length - e).join("")), a.slice(a.length - e).join(""));
+    return td;
+  }
+  function line(r) {
+    const [sign, a, b, note] = r;
+    const tr = el("tr", ROW[sign]);
+    if (sign === "~") tr.append(marked(a, b), marked(b, a));
+    else tr.append(el("td", "", a), el("td", "", b));
+    if (note) tr.lastChild.append(el("small", "", note));
+    return tr;
+  }
+  // 沒改的行太長就收起來；有改的行的上層（縮排較少的行）一定保留，看得出是在哪個區塊
+  function visible(rows) {
+    const keep = new Set();
+    rows.forEach((r, i) => {
+      if (same(r)) return;
+      for (let k = i - CONTEXT; k <= i + CONTEXT; k++) keep.add(k);
+      let depth = indent(r);
+      for (let k = i - 1; k >= 0 && depth > 0; k--) if (indent(rows[k]) < depth) { depth = indent(rows[k]); keep.add(k); }
+    });
+    return keep;
+  }
+  function table(rows) {
+    const t = el("table"), body = el("tbody"), head = el("tr"), keep = visible(rows);
+    head.append(el("th", "", "改前"), el("th", "", "改後"));
+    for (let i = 0; i < rows.length; i++) {
+      let j = i;
+      while (j < rows.length && !keep.has(j)) j++;
+      if (j - i > 1) {
+        const hidden = rows.slice(i, j), tr = el("tr", "fold"), td = el("td"), b = el("button", "", `顯示中間 ${hidden.length} 行沒有改的設定`);
+        td.colSpan = 2; b.type = "button"; td.append(b); tr.append(td); body.append(tr);
+        b.addEventListener("click", () => tr.replaceWith(...hidden.map(line)));
+        i = j - 1;
+      } else body.append(line(rows[i]));
+    }
+    t.append(el("thead"), body);
+    t.tHead.append(head);
+    return t;
+  }
+  function card(s) {
+    const box = el("section"), h = el("h2");
+    h.append(el("code", "", s.title), el("span", `tag ${TAG[s.state][0]}`, TAG[s.state][1]), ...s.attention.map((a) => el("span", "tag t-warn", `需注意：${a}`)));
+    box.append(h, table(s.rows));
+    return box;
+  }
+
+  const words = () => $("q").value.trim().toLowerCase();
+  const hitSection = (s, q) => s.title.toLowerCase().includes(q) || s.rows.some((r) => !same(r) && (r[1] + "\n" + r[2]).toLowerCase().includes(q));
+  const hitDevice = (d, q) => [d.host, d.model, d.serial, ...d.files].join("\n").toLowerCase().includes(q);
+  function shown(d) {
+    const q = words();
+    return d.sections.filter((s) => (!$("only").checked || s.attention.length) && (!q || hitDevice(d, q) || hitSection(s, q)));
+  }
+  function show() {
+    const d = DATA.devices[current], view = $("view");
+    if (!d) { view.replaceChildren(el("p", "empty", "兩個資料夾都沒有可以比對的設備")); return; }
+    const list = shown(d), c = d.counts;
+    view.replaceChildren(el("h1", "", d.host),
+      el("p", "meta", [d.type, d.model, d.serial, `改前：${d.files[0] || "—"}`, `改後：${d.files[1] || "—"}`].filter(Boolean).join("｜")),
+      ...d.notes.map((n) => el("p", "note", n)));
+    if (d.state === "無法比對") view.append(el("p", "empty", `無法比對：${d.reason}`));
+    else if (d.state === "沒有改") view.append(el("p", "empty", "設定沒有改"));
+    else {
+      view.append(el("p", "meta", `${d.sections.length} 個區塊有改：新增 ${c["新增"]} 行、移除 ${c["移除"]} 行、修改 ${c["修改"]} 行` +
+        (list.length < d.sections.length ? `（目前顯示 ${list.length} 個區塊）` : "")), ...list.map(card));
+      if (!list.length) view.append(el("p", "empty", "沒有符合目前篩選條件的區塊"));
+    }
+    view.scrollTop = 0;
+  }
+  function render() {
+    const q = words();
+    $("list").replaceChildren(...DATA.devices.map((d, i) => {
+      if (q && !hitDevice(d, q) && !d.sections.some((s) => hitSection(s, q))) return "";
+      const b = el("button", "dev");
+      b.type = "button";
+      b.setAttribute("aria-current", String(i === current));
+      const info = d.state === "有改" ? `${d.sections.length} 個區塊有改` + (d.attention ? `，${d.attention} 個需注意` : "") : d.state;
+      b.append(el("strong", "", d.host), el("span", "", info));
+      b.addEventListener("click", () => { current = i; render(); });
+      return b;
+    }));
+    show();
+  }
+  const s = DATA.stats;
+  $("stats").textContent = `${s["有改"]} 台有改、${s["沒有改"]} 台沒有改、${s["無法比對"]} 台無法比對`;
+  $("q").addEventListener("input", render);
+  $("only").addEventListener("change", render);
+  render();
+})();
+</script>
+</body>
+</html>
+"""
+
+
+# ==============================================================================
 # 16. GUI（Tkinter）
 # ==============================================================================
 
@@ -9000,6 +9929,7 @@ class CiscoParserApp:
       介面健康檢查：同上，輸出介面健康檢查報表
       拓樸解析    ：同上，輸出 HTML 並用瀏覽器開啟
       維護設備比對：選擇上季 / 本季報表 → 產生比對報表（背景執行緒比對）→ 選擇儲存路徑 → 輸出 Excel
+      設定比對    ：選擇改前 / 改後 Log 資料夾 → 比對 running-config → 輸出 HTML 並用瀏覽器開啟
 
     執行緒模型：
       背景執行緒只做「解析」與「寫檔」，所有 Tk 呼叫（文字框、進度條、對話框）
@@ -9042,9 +9972,12 @@ class CiscoParserApp:
         self.selected_path = tk.StringVar()
         self.old_report = tk.StringVar()
         self.new_report = tk.StringVar()
-        self.mode = "analyze"                             # analyze / compare / health / topology
+        self.old_folder = tk.StringVar()                  # 設定比對：改前 / 改後的 Log 資料夾
+        self.new_folder = tk.StringVar()
+        self.mode = "analyze"                             # analyze / compare / health / topology / configdiff
         self.health: Optional[HealthResult] = None
         self.topology: Optional[Dict] = None
+        self.config_diff: Optional[Dict] = None
         self.with_health = tk.BooleanVar(value=True)       # 分析 Log 時同時產出介面健康檢查報表
         self._parsed: Optional[Tuple] = None              # (資料夾簽章, results, devices, aps)：同一批檔案只解析一次
         self._job_folder, self._job_with_health = "", False   # start_process 在主執行緒記下（背景執行緒不讀 Tk 變數）
@@ -9099,7 +10032,8 @@ class CiscoParserApp:
         self.mode_frame.pack(side="left")
         self.mode_tabs: Dict[str, "tk.Label"] = {}
         for i, (mode, text) in enumerate((("analyze", "分析 Log"), ("compare", "維護設備比對"),
-                                                ("health", "介面健康檢查"), ("topology", "拓樸解析"))):
+                                                ("health", "介面健康檢查"), ("topology", "拓樸解析"),
+                                                ("configdiff", "設定比對"))):
             lbl = tk.Label(self.mode_frame, text=text, font=(self.FONT_ZH, 10), padx=16, pady=4,
                            cursor="hand2")
             lbl.grid(row=0, column=i, padx=(1 if i else 0, 0))
@@ -9142,6 +10076,15 @@ class CiscoParserApp:
                                 lambda: self.select_report(self.new_report, "選擇本季報表（維護報表或介面健康檢查報表）")),
         ]
 
+        # 設定比對：改前 / 改後的 Log 資料夾
+        self.config_frame = tk.Frame(self.root, pady=4)
+        self.config_rows = [
+            self._make_path_row(self.config_frame, "改前 Log", self.old_folder,
+                                lambda: self.select_folder(self.old_folder, "選擇改前的 Log 資料夾")),
+            self._make_path_row(self.config_frame, "改後 Log", self.new_folder,
+                                lambda: self.select_folder(self.new_folder, "選擇改後的 Log 資料夾")),
+        ]
+
         # 佈局順序：先把固定高度元件鎖在底部，Log 文字框最後 pack 取剩餘空間
         self.btn_frame = tk.Frame(self.root, height=70)
         self.btn_frame.pack(fill="x", side="bottom")
@@ -9176,7 +10119,7 @@ class CiscoParserApp:
         self.txt_log.pack(fill="both", expand=True)
 
     def _make_path_row(self, parent, text: str, var: "tk.StringVar", command) -> Dict[str, object]:
-        """標籤 + 唯讀路徑框 + 🗁 按鈕（比對模式的上季 / 本季報表列）。"""
+        """標籤 + 唯讀路徑框 + 🗁 按鈕（維護設備比對、設定比對的兩列）。"""
         row = tk.Frame(parent, pady=6)
         row.pack(fill="x", padx=14)
         lbl = tk.Label(row, text=text, font=(self.FONT_ZH, 10), width=8, anchor="w")
@@ -9195,17 +10138,17 @@ class CiscoParserApp:
                 "btn_border": btn_border, "btn": btn}
 
     def set_mode(self, mode: str):
-        """切換四種功能；執行中不切換。除了維護設備比對，其他三種共用同一個 Log 資料夾欄位。"""
+        """切換功能；執行中不切換。維護設備比對、設定比對要選兩個來源，其他三種共用同一個 Log 資料夾欄位。"""
         if mode == self.mode or not self._btn_enabled:
             return
         self.mode = mode
-        if mode == "compare":
-            self.folder_frame.pack_forget()
-            self.compare_frame.pack(fill="x", before=self.log_border_frame)
+        for frame in (self.folder_frame, self.compare_frame, self.config_frame, self.opt_frame):
+            frame.pack_forget()
+        if mode in ("compare", "configdiff"):
+            frame = self.compare_frame if mode == "compare" else self.config_frame
+            frame.pack(fill="x", before=self.log_border_frame)
         else:
-            self.compare_frame.pack_forget()
             self.folder_frame.pack(fill="x", padx=14, before=self.log_border_frame)
-        self.opt_frame.pack_forget()
         if mode == "analyze":
             self.opt_frame.pack(fill="x", padx=14, before=self.log_border_frame)
         self.progress.configure(value=0)
@@ -9251,7 +10194,8 @@ class CiscoParserApp:
             c.create_arc(x0, y0, x0 + 2 * r, y0 + 2 * r, start=start, extent=90, fill=bg, outline="")
         c.create_rectangle(r, 0, w - r, h, fill=bg, outline="")
         c.create_rectangle(0, r, w, h - r, fill=bg, outline="")
-        label = {"compare": "產生比對報表", "health": "產生健康檢查報表", "topology": "產生拓樸圖"}.get(self.mode, "產生分析報表")
+        label = {"compare": "產生比對報表", "health": "產生健康檢查報表", "topology": "產生拓樸圖",
+                 "configdiff": "產生設定比對"}.get(self.mode, "產生分析報表")
         c.create_text(w // 2, h // 2, text=label,
                       fill=t["btn_run_fg"],
                       font=(self.FONT_ZH, 11, "bold"))
@@ -9276,7 +10220,7 @@ class CiscoParserApp:
     def _apply_theme(self):
         t = self._theme()
         for w in (self.root, self.folder_frame, self.prog_frame, self.btn_frame, self.btn_canvas,
-                  self.mode_outer, self.compare_frame, self.opt_frame):
+                  self.mode_outer, self.compare_frame, self.config_frame, self.opt_frame):
             w.config(bg=t["body_bg"] if w is not self.root else t["root_bg"])
         self.chk_health.config(bg=t["body_bg"], fg=t["label_fg"], activebackground=t["body_bg"],
                                activeforeground=t["label_fg"], selectcolor=t["entry_bg"])
@@ -9285,7 +10229,7 @@ class CiscoParserApp:
             on = mode == self.mode
             lbl.config(bg=t["btn_run_bg"] if on else t["entry_bg"],
                        fg=t["btn_run_fg"] if on else t["label_fg"])
-        for r in self.compare_rows:
+        for r in self.compare_rows + self.config_rows:
             r["row"].config(bg=t["body_bg"])
             r["label"].config(bg=t["body_bg"], fg=t["label_fg"])
             r["border"].config(bg=t["entry_border"])
@@ -9327,7 +10271,7 @@ class CiscoParserApp:
         handler 出錯也一定要排下一次並恢復按鈕，否則視窗會永遠停在執行中。
         """
         handlers = {"analyzed": self._on_analyzed, "compared": self._on_compared, "health": self._on_health,
-                    "topology": self._on_topology, "saved": self._on_saved}
+                    "topology": self._on_topology, "configdiff": self._on_config_diff, "saved": self._on_saved}
         lines: List[str] = []
         try:
             while True:
@@ -9357,10 +10301,10 @@ class CiscoParserApp:
             lines.clear()
 
     # ── 主流程 ───────────────────────────────────────────────────────────────
-    def select_folder(self):
-        path = filedialog.askdirectory()
+    def select_folder(self, var: Optional["tk.StringVar"] = None, title: str = "選擇 Log 資料夾"):
+        path = filedialog.askdirectory(title=title)
         if path:
-            self.selected_path.set(path)
+            (var or self.selected_path).set(path)
 
     def select_report(self, var: "tk.StringVar", title: str):
         path = filedialog.askopenfilename(title=title, filetypes=[("Excel", "*.xlsx")])
@@ -9371,6 +10315,9 @@ class CiscoParserApp:
         """按下執行：依目前的功能啟動對應的背景執行緒。"""
         if self.mode == "compare":
             self.start_compare()
+            return
+        if self.mode == "configdiff":
+            self.start_config_diff()
             return
         if not self.selected_path.get():
             messagebox.showwarning("警告", "請選擇資料夾")
@@ -9517,14 +10464,57 @@ class CiscoParserApp:
         if not path:
             self._set_run_btn_state(True)
             return
+        self._save_and_open(lambda: write_topology_html(path, self.topology), path)
+
+    def _save_and_open(self, write: Callable[[], None], path: str):
+        """主執行緒：存成 HTML 後用預設瀏覽器開啟（拓樸解析、設定比對共用）。"""
         try:
-            write_topology_html(path, self.topology)
+            write()
             self.log(f"已儲存：{path}")
             import webbrowser                                # 只在 GUI 用到
             webbrowser.open(pathlib.Path(os.path.abspath(path)).as_uri())   # 中文 / 空白路徑也正確編碼
             self._ui_queue.put(("saved", None))
         except Exception as e:
             self._ui_queue.put(("saved", e))
+
+    # ── 設定比對 ──────────────────────────────────────────────────────────────
+    def start_config_diff(self):
+        old, new = self.old_folder.get(), self.new_folder.get()
+        if not old or not new:
+            messagebox.showwarning("警告", "請選擇改前與改後的 Log 資料夾")
+            return
+        if os.path.abspath(old) == os.path.abspath(new):
+            messagebox.showwarning("警告", "改前與改後選到同一個資料夾")
+            return
+        self._set_run_btn_state(False)
+        self.progress.configure(value=0)
+        threading.Thread(target=self._config_diff_worker, args=(old, new), daemon=True).start()
+
+    def _config_diff_worker(self, old: str, new: str):
+        """背景執行緒：解析兩個資料夾並比對設定（不碰任何 Tk 物件）。"""
+        t0 = time.perf_counter()
+        try:
+            self.config_diff = analyze_config_diff(
+                old, new, log=self.log, progress=lambda i, n: self._ui_queue.put(("progress", i / n * 100)))
+            self.log(f"設定比對完成，耗時 {time.perf_counter() - t0:.2f} 秒")
+            self._ui_queue.put(("configdiff", None))
+        except Exception as e:
+            self.config_diff = None
+            self.log(f"[ERR] {e}")
+            self._ui_queue.put(("configdiff", e))
+
+    def _on_config_diff(self, error: Optional[Exception]):
+        """主執行緒：存成 HTML 並用預設瀏覽器開啟。"""
+        if error or not self.config_diff or not self.config_diff["devices"]:
+            messagebox.showwarning("警告", f"沒有可比對的設備{('：' + str(error)) if error else ''}")
+            self._set_run_btn_state(True)
+            return
+        path = filedialog.asksaveasfilename(initialfile=default_config_diff_name(), initialdir=self.new_folder.get(),
+                                            defaultextension=".html", filetypes=[("HTML", "*.html")])
+        if not path:
+            self._set_run_btn_state(True)
+            return
+        self._save_and_open(lambda: write_config_diff_html(path, self.config_diff), path)
 
     # ── 維護設備比對 ──────────────────────────────────────────────────────────
     def start_compare(self):
@@ -9586,7 +10576,8 @@ class CiscoParserApp:
             messagebox.showerror("錯誤", f"儲存失敗: {error}")
         else:
             done = {"compare": "比對報表已儲存", "health": "介面健康檢查報表已儲存",
-                    "topology": "拓樸圖已儲存，並已用瀏覽器開啟"}.get(self.mode, "報表已儲存")
+                    "topology": "拓樸圖已儲存，並已用瀏覽器開啟",
+                    "configdiff": "設定比對已儲存，並已用瀏覽器開啟"}.get(self.mode, "報表已儲存")
             if self.mode == "analyze" and self.health and self.health.devices:
                 done = "維護報表與介面健康檢查報表已儲存"
             messagebox.showinfo("成功", done)
@@ -9610,6 +10601,14 @@ def run_compare_cli(old_path: str, new_path: str, out: Optional[str] = None) -> 
     return out
 
 
+def run_config_diff_cli(old_dir: str, new_dir: str, out: Optional[str] = None) -> str:
+    """CLI 設定比對：印出每台的結果並輸出 HTML（預設放在改後資料夾），回傳輸出路徑。"""
+    out = out or os.path.join(new_dir, default_config_diff_name())
+    write_config_diff_html(out, analyze_config_diff(old_dir, new_dir))
+    print(f"已輸出：{out}")
+    return out
+
+
 def safe_console():
     """命令提示字元顯示不出來的字（例：中文版 cp950 沒有的符號、英文版 Windows 的中文）改印「?」，不要因此當掉。"""
     for stream in (sys.stdout, sys.stderr):              # pythonw / 無黑視窗的 exe 沒有主控台，兩者都是 None
@@ -9625,11 +10624,14 @@ def main(argv: Optional[List[str]] = None):
         epilog="維護設備比對：--compare 上季.xlsx 本季.xlsx [-o 比對.xlsx]；"
                "分析後順便比對：<Log資料夾> -o 本季.xlsx --compare-with 上季.xlsx；"
                "介面健康檢查：<Log資料夾> --health [-o 介面健康檢查.xlsx]；"
-               "拓樸圖：<Log資料夾> --topology [-o 拓樸圖.html]；三份一起：<Log資料夾> --all")
+               "拓樸圖：<Log資料夾> --topology [-o 拓樸圖.html]；三份一起：<Log資料夾> --all；"
+               "設定比對：--config-diff 改前資料夾 改後資料夾 [-o 設定比對.html]")
     ap.add_argument("folder", nargs="?", help="Log 資料夾（省略則開啟 GUI）")
     ap.add_argument("-o", "--output", help="輸出 Excel 路徑（預設存在 Log 資料夾內）")
     ap.add_argument("--compare", nargs=2, metavar=("上季.xlsx", "本季.xlsx"),
                     help="比對兩份本工具產出的報表：維護報表 → 維護設備比對；介面健康檢查報表 → 計數器增量比對")
+    ap.add_argument("--config-diff", nargs=2, metavar=("改前資料夾", "改後資料夾"),
+                    help="設定比對：列出兩個 Log 資料夾裡，每台設備的 running-config 改了什麼（輸出 HTML）")
     ap.add_argument("--compare-with", metavar="上季.xlsx",
                     help="分析 Log 資料夾後，再與這份上季報表比對")
     ap.add_argument("--health", action="store_true",
@@ -9639,7 +10641,9 @@ def main(argv: Optional[List[str]] = None):
     ap.add_argument("--all", action="store_true",
                     help="解析一次，同時輸出維護報表、介面健康檢查報表與拓樸圖（-o 指定維護報表路徑，其餘放同一資料夾）")
     args = ap.parse_args(argv)
-    if args.folder is None and not args.compare:
+    if args.config_diff and (args.folder or args.compare or args.compare_with or args.health or args.topology or args.all):
+        ap.error("--config-diff 不能與其他功能同時使用")
+    if args.folder is None and not args.compare and not args.config_diff:
         if args.compare_with or args.health or args.topology or args.all or args.output:
             ap.error("--compare-with / --health / --topology / --all / -o 需要搭配 Log 資料夾")
         if tk is None:
@@ -9648,8 +10652,9 @@ def main(argv: Optional[List[str]] = None):
         CiscoParserApp(root)
         root.mainloop()
         return
-    if args.folder is not None and not os.path.isdir(args.folder):
-        ap.error(f"找不到 Log 資料夾：{args.folder}")
+    for folder in [args.folder] + (args.config_diff or []):
+        if folder is not None and not os.path.isdir(folder):
+            ap.error(f"找不到 Log 資料夾：{folder}")
     try:
         _run_cli(ap, args)
     except OSError as e:                                # 輸出資料夾不存在、檔案被 Excel 開著（PermissionError）…
@@ -9657,7 +10662,10 @@ def main(argv: Optional[List[str]] = None):
 
 
 def _run_cli(ap: argparse.ArgumentParser, args: argparse.Namespace):
-    """CLI 各模式：--compare / --all / --topology / --health / 預設只輸出維護報表。"""
+    """CLI 各模式：--config-diff / --compare / --all / --topology / --health / 預設只輸出維護報表。"""
+    if args.config_diff:
+        run_config_diff_cli(*args.config_diff, out=args.output)
+        return
     if args.compare:
         if args.folder or args.compare_with:
             ap.error("--compare 不能與 Log 資料夾或 --compare-with 同時使用")

@@ -1,0 +1,29 @@
+CFG-CX# show version
+-----------------------------------------------------------------------------
+ArubaOS-CX
+(c) Copyright 2017-2025 Hewlett Packard Enterprise Development LP
+-----------------------------------------------------------------------------
+Version      : ML.10.10.1020
+Active Image : primary
+CFG-CX# show system
+Hostname               : CFG-CX
+Product Name           : JL726A 6200F 48G 4SFP+ Sw
+Chassis Serial Nbr     : SN000000501
+Base MAC Address       : aabbcc-000501
+ArubaOS-CX Version     : ML.10.10.1020
+Up Time                : 10 weeks
+CPU Util (%)           : 9
+Memory Usage (%)       : 30
+CFG-CX# show running-config
+Current configuration:
+!
+!Version ArubaOS-CX ML.10.10.1020
+hostname CFG-CX
+vlan 1,10,20
+interface 1/1/1
+    no shutdown
+    vlan access 10
+interface 1/1/2
+    no shutdown
+    vlan trunk native 1
+    vlan trunk allowed 10,20

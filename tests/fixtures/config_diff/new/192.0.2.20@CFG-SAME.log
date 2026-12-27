@@ -1,0 +1,68 @@
+CFG-SAME#show version
+Cisco IOS XE Software, Version 17.09.04a
+Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_LITE_IOSXE), Version 17.9.4a, RELEASE SOFTWARE (fc3)
+CFG-SAME uptime is 10 weeks, 2 days
+cisco C9200L-48P-4G (ARM64) processor with 634324K/6147K bytes of memory.
+Processor board ID FOC0000CF21
+
+Switch Ports Model              SW Version        SW Image              Mode   
+------ ----- -----              ----------        ----------            ----   
+*    1 52    C9200L-48P-4G      17.09.04a         CAT9K_LITE_IOSXE      INSTALL
+
+CFG-SAME#show inventory
+NAME: "c92xxL Stack", DESCR: "c92xxL Stack"
+PID: C9200L-48P-4G     , VID: V02  , SN: FOC0000CF21
+
+NAME: "Switch 1", DESCR: "C9200L-48P-4G"
+PID: C9200L-48P-4G     , VID: V02  , SN: FOC0000CF21
+
+CFG-SAME#show running-config
+Building configuration...
+
+Current configuration : 821 bytes
+!
+! Last configuration change at 10:00:00 TST Thu Dec 24 2026 by admin
+!
+version 17.9
+service timestamps log datetime msec localtime
+hostname CFG-SAME
+!
+vlan 10,20
+!
+!
+spanning-tree mode rapid-pvst
+!
+interface GigabitEthernet1/0/1
+ description PC
+ switchport access vlan 10
+ switchport mode access
+ spanning-tree portfast
+!
+interface GigabitEthernet1/0/2
+ switchport mode access
+!
+interface GigabitEthernet1/0/48
+ switchport trunk allowed vlan 10,20
+ switchport mode trunk
+!
+interface Vlan10
+ ip address 192.0.2.10 255.255.255.0
+!
+ip route 0.0.0.0 0.0.0.0 192.0.2.254
+!
+ip access-list extended MGMT
+ permit ip 192.0.2.0 0.0.0.255 any
+ permit ip 198.51.100.0 0.0.0.255 any
+ deny ip any any
+!
+crypto pki certificate chain TP-self-signed-1
+ certificate self-signed 01
+  3082032A 30820212 A0030201 02020101 300D0609
+  2A864886 F70D0101 05050030 31312F30
+  	quit
+line vty 0 4
+ transport input ssh
+!
+end
+
+CFG-SAME#exit

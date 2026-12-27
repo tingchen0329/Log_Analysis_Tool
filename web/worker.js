@@ -8,6 +8,7 @@
 //      維護設備比對（V23）：呼叫 compare_any()（維護報表 / 介面健康檢查報表自動判斷）
 //      介面健康檢查（V24）：呼叫 build_health() 與 write_health_excel()
 //      拓樸解析（V27）：呼叫 build_topology() 與 topology_html()
+//      設定比對（V36）：呼叫 analyze_config_diff() 與 config_diff_html()
 //   4. 回傳 Excel bytes 與各分頁列數
 // 解析結果快取（V27）：同一批檔案（檔名 + 大小 + 修改時間）只解析一次，分析 Log / 介面健康檢查 / 拓樸解析共用；
 //   主執行緒帶 cached: true 時不再傳檔案內容。
@@ -19,8 +20,9 @@
 //   主執行緒 → worker：{ type: "analyze", key, cached, withHealth, files: [{ name, data: ArrayBuffer }] }
 //                      { type: "health" | "topology", key, cached, files }
 //                      { type: "compare", old: { name, data }, new: { name, data } }
+//                      { type: "configdiff", old: [{ name, data }], new: [{ name, data }] }
 //   worker → 主執行緒：status / ready / log / progress / done（withHealth 時含 health）/ compared / health-done /
-//                      topology-done / error（含 job）/ fatal
+//                      topology-done / configdiff-done / error（含 job）/ fatal
 // =============================================================================
 
 import { loadPyodide } from "./pyodide/pyodide.mjs";
@@ -29,7 +31,7 @@ const BASE = new URL(".", import.meta.url);
 const send = (type, data = {}, transfer = []) => self.postMessage({ type, ...data }, transfer);
 
 // analyze_folder / write_excel / build_sheets / compare_any（AnyCompare）/ build_health / write_health_excel /
-// health_items / health_log_lines / build_topology / topology_html 為桌面版既有介面；若修改其參數，需同步修改這裡
+// health_items / health_log_lines / build_topology / topology_html / analyze_config_diff / config_diff_html 為桌面版既有介面；若修改其參數，需同步修改這裡
 const PY_HELPER = `
 import json
 import Cisco_Log_Analysis as cla
@@ -74,6 +76,11 @@ def run_topology(log):
         log(line)
     return json.dumps({"stats": topo["stats"], "noNeighbor": topo["no_neighbor"], "html": cla.topology_html(topo),
                        "fileName": cla.default_topology_name()}, ensure_ascii=False)
+
+def run_config_diff(old_dir, new_dir, log, progress):
+    diff = cla.analyze_config_diff(old_dir, new_dir, log=log, progress=progress)
+    return json.dumps({"stats": diff["stats"], "attention": sum(d["attention"] for d in diff["devices"]),
+                       "html": cla.config_diff_html(diff), "fileName": cla.default_config_diff_name()}, ensure_ascii=False)
 
 def run_compare(old_path, new_path, out_path):
     # 維護報表 / 介面健康檢查報表自動判斷（compare_any）
@@ -129,7 +136,7 @@ for _name in sorted(os.listdir("/wheels")):
   send("ready", { version });
   const g = (name) => pyodide.globals.get(name);
   return { pyodide, hasCache: g("has_cache"), parse: g("parse"), runWeb: g("run_web"), runCompare: g("run_compare"),
-           runHealth: g("run_health"), runTopology: g("run_topology") };
+           runHealth: g("run_health"), runTopology: g("run_topology"), runConfigDiff: g("run_config_diff") };
 }
 
 function resetDir(FS, dir) {
@@ -193,6 +200,22 @@ async function topology(engine, msg) {
   send("topology-done", { ...JSON.parse(engine.runTopology(logFn)), key: msg.key });
 }
 
+// 設定比對：改前 / 改後各自一個資料夾；不使用、也不影響上面的解析快取
+async function configDiff(engine, msg) {
+  const FS = engine.pyodide.FS;
+  const dirs = [["/cfg/old", msg.old], ["/cfg/new", msg.new]];
+  try {
+    for (const [dir, files] of dirs) {
+      resetDir(FS, dir);
+      for (const f of files) FS.writeFile(`${dir}/${f.name.replace(/[\\/]/g, "_")}`, new Uint8Array(f.data));
+    }
+    const result = engine.runConfigDiff("/cfg/old", "/cfg/new", logFn, (done, total) => send("progress", { done, total }));
+    send("configdiff-done", JSON.parse(result));
+  } finally {
+    for (const [dir] of dirs) resetDir(FS, dir);
+  }
+}
+
 async function compare(engine, oldFile, newFile) {
   const { pyodide, runCompare } = engine;
   const FS = pyodide.FS;
@@ -227,12 +250,13 @@ const ready = boot().catch((err) => {
 let busy = Promise.resolve();
 self.onmessage = (event) => {
   const msg = event.data || {};
-  if (!["analyze", "compare", "health", "topology"].includes(msg.type)) return;
+  if (!["analyze", "compare", "health", "topology", "configdiff"].includes(msg.type)) return;
   busy = busy.then(async () => {
     try {
       if (msg.type === "compare") await compare(await ready, msg.old, msg.new);
       else if (msg.type === "health") await health(await ready, msg);
       else if (msg.type === "topology") await topology(await ready, msg);
+      else if (msg.type === "configdiff") await configDiff(await ready, msg);
       else await analyze(await ready, msg);
     } catch (err) {
       // Python 例外（PythonError）的 message 是整段 Traceback：完整內容寫進 Log 視窗，狀態列只顯示最後一行

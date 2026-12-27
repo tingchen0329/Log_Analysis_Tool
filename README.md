@@ -4,7 +4,7 @@
 
 ![Python](https://img.shields.io/badge/Python-3.8%2B-blue?logo=python)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Web-lightgrey)
-![Version](https://img.shields.io/badge/Version-V35-green)
+![Version](https://img.shields.io/badge/Version-V36-green)
 
 ---
 
@@ -23,6 +23,8 @@ https://github.com/user-attachments/assets/afb66218-aeb1-47cf-84a2-ea84b831f628
 | 5. 拓樸解析 | 切到「拓樸解析」→「開始解析」；點設備看連線與兩端 port，拖曳後可按「復原」 |
 | 6. 與上季比對 | 切到「維護設備比對」，放入上季與本季的 Excel →「開始比對」 |
 
+[設定比對](#設定比對)是 V36 新增的功能，影片裡沒有介紹。
+
 影片中的設備名稱、IP 與序號都是虛構的示範資料。旁白是合成語音，用 [ZipVoice](https://github.com/k2-fsa/ZipVoice) 與 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 產生（Apache-2.0；模型的訓練資料限非商用，影片請不要用在商業宣傳）。
 
 ---
@@ -39,6 +41,7 @@ https://github.com/user-attachments/assets/afb66218-aeb1-47cf-84a2-ea84b831f628
 - [介面健康檢查](#介面健康檢查)
 - [Log 事件（show logging 交叉分析）](#log-事件show-logging-交叉分析)
 - [拓樸解析](#拓樸解析)
+- [設定比對](#設定比對)
 - [Log 收集指令](#log-收集指令)
 - [資安與隱私](#資安與隱私)
 - [開發與版本控制](#開發與版本控制)
@@ -119,6 +122,9 @@ python Cisco_Log_Analysis.py <Log資料夾> --health -o 介面健康檢查.xlsx
 # 拓樸解析（見下方「拓樸解析」）
 python Cisco_Log_Analysis.py <Log資料夾> --topology -o 拓樸圖.html
 
+# 設定比對（見下方「設定比對」）
+python Cisco_Log_Analysis.py --config-diff 改前資料夾 改後資料夾 -o 設定比對.html
+
 # 解析一次，維護報表 + 介面健康檢查報表 + 拓樸圖一起輸出
 python Cisco_Log_Analysis.py <Log資料夾> --all -o 報表.xlsx
 ```
@@ -129,7 +135,7 @@ python Cisco_Log_Analysis.py <Log資料夾> --all -o 報表.xlsx
 
 👉 **https://tingchen0329.github.io/Log_Analysis_Tool/**
 
-1. 開啟網頁，等右上角顯示「就緒（V35）」。
+1. 開啟網頁，等右上角顯示「就緒（V36）」。
 2. 把 Log 資料夾或檔案拖曳到網頁（或按「選擇資料夾」「選擇檔案」，會一併讀取子資料夾）。
    展開「檔案清單」可取消不要分析的檔案（預設全選；「Select All」全選 ↔ 全不選；按住 Shift 可連續勾選）。
 3. 按「開始分析」→「下載 Excel 報表」（預設同時產出介面健康檢查報表，兩份都可下載）。
@@ -137,6 +143,7 @@ python Cisco_Log_Analysis.py <Log資料夾> --all -o 報表.xlsx
 維護設備比對在「維護設備比對」標籤頁（可直接開啟 [#compare](https://tingchen0329.github.io/Log_Analysis_Tool/#compare)）；
 介面健康檢查在「介面健康檢查」標籤頁（[#health](https://tingchen0329.github.io/Log_Analysis_Tool/#health)），
 拓樸圖在「拓樸解析」標籤頁（[#topology](https://tingchen0329.github.io/Log_Analysis_Tool/#topology)），都與「分析 Log」共用選好的 Log；同一批 Log 只解析一次。
+設定比對在「設定比對」標籤頁（[#configdiff](https://tingchen0329.github.io/Log_Analysis_Tool/#configdiff)），改前與改後各選一個資料夾。
 
 - **Log 與報表不會上傳**：網頁以 [Pyodide](https://pyodide.org/)（WebAssembly 版 Python）在瀏覽器內執行與 exe 相同的程式，Log 只存在瀏覽器記憶體中，分析完即清除。
 - **全部自行託管**：Pyodide 與 openpyxl 都放在 GitHub Pages 上，不連任何外部 CDN（公司網路擋 CDN 也能用）。
@@ -416,6 +423,34 @@ FortiGate 目前不解析鄰居，連線由對端交換器的 LLDP 帶出（Fort
 
 ---
 
+## 設定比對
+
+選「改前」和「改後」兩個 Log 資料夾，自動取出每台設備的 running-config、配對同一台，列出哪幾台改了什麼，點進去看左右對照。
+
+| 使用方式 | 操作 |
+|---|---|
+| exe / Python GUI | 視窗上方切換到「設定比對」→ 選改前、改後的 Log 資料夾 →「產生設定比對」→ 存檔後自動用瀏覽器開啟 |
+| 網頁版 | 「設定比對」標籤頁 → 改前、改後各拖入一個資料夾 →「開始比對」→ 頁內直接顯示（可另開新分頁或下載 HTML） |
+| Python CLI | `python Cisco_Log_Analysis.py --config-diff 改前資料夾 改後資料夾 -o 設定比對.html` |
+
+**要收的設定**
+
+| 平台 | 指令 |
+|---|---|
+| Cisco IOS / IOS-XE / C9800、NX-OS、C1300、Aruba AOS-CX | `show running-config`（完整的，加了 `\|` 過濾的不算） |
+| FortiGate | 備份設定檔 `.conf`，或 `show full-configuration` |
+| AireOS | `show run-config commands` |
+
+**比對方式**
+
+- **配對**：先看序號，再看 Hostname。Stack / HA 只要有一台序號相同就算同一台，所以改 Hostname、更換成員都配得到；序號全部不同時會提醒「可能已換機」。
+- **以區塊為單位**：interface、vlan、router 等同名區塊互相比，區塊換位置不算改變；ACL、prefix-list、防火牆規則會另外檢查順序。
+- **VLAN 清單先展開再比**：NX-OS 的 VLAN 清單太長會折成好幾行，多一個 VLAN 後面全部移位；這裡只會列出「新增 VLAN x」。`switchport trunk allowed vlan add` 也會先合併。
+- **不列入比對**：產生時間、註解，以及 FortiGate 的 ENC 密碼與私鑰（[沒改設定時每次匯出也會不同](https://community.fortinet.com/t5/FortiGate/Technical-Tip-Constant-changing-of-password-and-encrypted/ta-p/258874)）。
+- **需注意**：標出會影響連線、管理或安全的改變，例如埠啟用 / 關閉、埠的 VLAN、STP、IP 位址、路由、ACL、帳號、SNMP。
+- **密碼**：密碼、SNMP community、金鑰都換成代號（`<密碼1>`），看得出有沒有改，但結果裡沒有原文。HTML 仍有 IP、VLAN 與設備名稱，請當成客戶資料保管。
+- **提醒**：設定可能沒收完整、同一份 Log 有兩次 `show running-config`（採用最後一份）、同一台有兩份 Log 時，會在畫面上註明。
+
 ## Log 收集指令
 
 - 指令可以用縮寫：`sh ver`、`sh ip int b`、`sh env all`、`sh proc cpu sort`、`get sys stat` 都能辨識（設備接受的縮寫一定唯一）。
@@ -472,6 +507,8 @@ show stats port summary 2
 show stats port detailed 2
 ! 拓樸解析（V27）
 show cdp neighbors detail
+! 設定比對（V36）
+show run-config commands
 ```
 
 ### Cisco NX-OS
@@ -613,6 +650,7 @@ tests/test_health.py           介面健康檢查單元測試
 tests/make_interface_fixtures.py  產生介面健康檢查合成 Log（tests/fixtures/interfaces/）
 tests/make_fiber_fixtures.py   產生光纖鏈路合成 Log（tests/fixtures/fiber/，兩端以 CDP / LLDP 配對）
 tests/test_topology.py         拓樸解析單元測試
+tests/test_config_diff.py      設定比對單元測試（樣本在 tests/fixtures/config_diff/old、new）
 tests/make_topology_fixtures.py  產生拓樸合成 Log（tests/fixtures/topology/）
 tests/make_topology_vpc_fixtures.py  產生 Spine-Leaf + vPC、HA 合成 Log（tests/fixtures/topology_vpc/、topology_ha/；--large 產生約 75 台的大型環境）
 tests/test_logevents.py        Log 事件交叉分析單元測試
@@ -625,7 +663,7 @@ tests/compare_scenario.py      比對用的合成兩季情境（產生 tests/fix
 tests/fixtures/                合成測試 Log 與範例報表（不含客戶資料）
 tests/compare_versions.py      新舊版本回歸比對（用真實 Log 在本機執行）
 tests/test_robustness.py       穩定性單元測試：雜訊、壞掉的數字、單一欄位失敗、主控台編碼
-tests/test_gui.py              GUI 測試：用真的視窗跑完四種功能與出錯情況（沒有畫面時略過）
+tests/test_gui.py              GUI 測試：用真的視窗跑完五種功能與出錯情況（沒有畫面時略過）
 tests/fuzz_logs.py             壞 Log 測試：把合成 Log 隨機弄壞，找出會當機 / 卡住的地方
 tests/browser_check.py         拓樸圖的瀏覽器檢查（需要 playwright）
 tools/maintain.py              每週維護檢查：一個指令跑完全部檢查
@@ -657,7 +695,7 @@ python -m unittest discover -s tests -v                       # 只跑單元測�
 python tests/compare_versions.py 舊版.py Cisco_Log_Analysis.py <真實Log資料夾>   # 改版回歸比對
 
 python web/build_site.py _site                                # 組出網頁版
-node --no-warnings web/smoke_test.cjs _site tests/fixtures    # 網頁版煙霧測試（含維護設備比對、介面健康檢查、拓樸解析、Log 事件）
+node --no-warnings web/smoke_test.cjs _site tests/fixtures    # 網頁版煙霧測試（含維護設備比對、介面健康檢查、拓樸解析、設定比對、Log 事件）
 python tools/privacy_check.py                                 # 推送前隱私檢查
 
 python tools/release_check.py                                 # 看目前的版本推上 main 後會不會自動發佈 exe
@@ -669,7 +707,7 @@ python tools/release_check.py                                 # 看目前的版�
 - `push_to_github.bat` 會先執行 `tools/repo_sync.py`：GitHub 上有較新的 commit（例：在對話中直接推送的修正）時先快轉；你資料夾裡改過、但內容與 GitHub 最新版相同的檔案（例：從對話下載後覆蓋）視為已同步；內容不同的檔案不會被覆蓋，會列出來並停止。
 - `push_release_tag.bat`：GitHub 已經有同名 tag 時不再推送（要發布新的修正請把 `APP_VERSION` 改成下一版）；只有本機有、但指向舊 commit 的 tag 會改建在目前的 commit。
 - 第一次在新電腦推送時，Git 會要求登入 GitHub：請用瀏覽器登入（`git config --global credential.helper manager`），不要輸入帳號密碼；GitHub 已不接受密碼推送。
-- 網頁版不需要另外改程式：只要 `analyze_folder` / `write_excel` / `build_sheets` / `compare_reports` / `write_compare_excel` / `compare_items` / `analyze_health` / `build_health` / `write_health_excel` / `health_items` / `build_topology` / `topology_html` 的介面不變，push 到 main 就會自動更新。
+- 網頁版不需要另外改程式：只要 `analyze_folder` / `write_excel` / `build_sheets` / `compare_reports` / `write_compare_excel` / `compare_items` / `analyze_health` / `build_health` / `write_health_excel` / `health_items` / `build_topology` / `topology_html` / `analyze_config_diff` / `config_diff_html` 的介面不變，push 到 main 就會自動更新。
 
 > ⚠️ 本 Repo 為公開專案，`.gitignore` 已排除 `*.log` / `*.conf` / `*.txt` / `*.xlsx`（`tests/fixtures/` 的合成資料除外），請勿提交客戶 Log 或報表；推送前的隱私檢查見[資安與隱私](#資安與隱私)。
 

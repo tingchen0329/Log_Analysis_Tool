@@ -1,0 +1,47 @@
+CFG-LEAF# show version
+Cisco Nexus Operating System (NX-OS) Software
+Software
+  NXOS: version 10.3(6) [Maintenance Release]
+Hardware
+  cisco Nexus9000 C93180YC-FX3 Chassis
+  Processor Board ID SN000000401
+  Device name: CFG-LEAF
+CFG-LEAF# show inventory
+NAME: "Chassis",  DESCR: "Nexus9000 C93180YC-FX3 Chassis"
+PID: N9K-C93180YC-FX3    ,  VID: V04 ,  SN: SN000000401
+
+CFG-LEAF# show running-config
+
+!Command: show running-config
+!Running configuration last done at: Tue Dec 15 14:32:03 2026
+!Time: Tue Dec 15 14:32:03 2026
+
+version 10.3(6) Bios:version 01.09
+hostname CFG-LEAF
+feature nv overlay
+vlan 1,100-105,120-125,140-145,160-165,
+vlan 180-185,200-205,220-225,240-245,260-265,
+vlan 280-285,300-305,320-325,340-345,360-365,
+vlan 380-385,400-405,420-425,440-445,460-465,
+vlan 480-485,500-505,520-525,540-545,560-565,
+vlan 580-585,600-605,620-625,640-645,660-665,
+vlan 680-685,700-705,720-725,740-745,760-765,
+vlan 780-785,800-805,820-825,840-845,860-865,
+vlan 880-885,900-905,920-925,940-945,960-965,
+vlan 980-985
+vlan 100
+  name SERVER
+  vn-segment 60100
+interface Vlan100
+  no shutdown
+  ip address 192.0.2.1/24
+interface nve1
+  member vni 60100
+  member vni 60282
+interface Ethernet1/1
+  switchport mode trunk
+  switchport trunk allowed vlan 100-199
+  switchport trunk allowed vlan add 300
+line vty
+
+CFG-LEAF# exit

@@ -2,6 +2,18 @@
 
 > 註：V19 起重新整理版號。2026/05 舊版 README 內的「V20～V24」是舊編號，與下列版本內容不同。
 
+## V36
+
+設定比對
+
+- 新增「設定比對」：選改前 / 改後兩個 Log 資料夾，列出每台設備的 running-config 改了什麼，左右對照，並標出需注意的改變（GUI、網頁版、CLI `--config-diff`）
+- 依序號配對同一台設備，改 Hostname、更換 Stack 成員都配得到；NX-OS 折行的 VLAN 清單先展開再比，不會誤報
+- 密碼、SNMP community、金鑰在比對前換成代號，輸出的 HTML 沒有原文；FortiGate 的 ENC 密碼與私鑰不比對
+
+修正
+
+- 終端機逐條輸入指令的 AOS-CX Log（`SW# show version`）判成 `Unknown`、沒有任何報表；改為看 `show version` 判斷，show tech 格式的結果不變
+
 ## V35
 
 教學影片

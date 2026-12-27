@@ -18,6 +18,7 @@ import Cisco_Log_Analysis as cla  # noqa: E402
 import compare_scenario  # noqa: E402
 
 LOGS = os.path.join(HERE, "fixtures", "topology_vpc")
+CONFIGS = [os.path.join(HERE, "fixtures", "config_diff", d) for d in ("old", "new")]
 
 
 def _has_display():
@@ -81,7 +82,7 @@ class GuiTest(unittest.TestCase):
         self.app._on_run_btn_click()
         self.wait(lambda: self.app._btn_enabled, "按鈕恢復可按")
 
-    # ── 四種功能 ─────────────────────────────────────────────────────────────
+    # ── 五種功能 ─────────────────────────────────────────────────────────────
     def test_analyze_saves_both_reports(self):
         self.app.selected_path.set(LOGS)
         self.press_run()
@@ -108,8 +109,28 @@ class GuiTest(unittest.TestCase):
         self.assertEqual(self.said, [("showinfo", "比對報表已儲存")])
         self.assertEqual(len(self.files()), 3, self.files())
 
+    def test_config_diff(self):
+        self.app.set_mode("configdiff")
+        self.app.old_folder.set(CONFIGS[0])
+        self.app.new_folder.set(CONFIGS[1])
+        self.press_run()
+        self.assertEqual(self.said, [("showinfo", "設定比對已儲存，並已用瀏覽器開啟")])
+        self.assertEqual(self.files(), [cla.default_config_diff_name()])
+        self.assertIn("4 台有改、1 台沒有改、1 台無法比對", self.log_text())
+        self.assertEqual(self.browser.call_count, 1)
+
+    def test_config_diff_wrong_folders(self):
+        self.app.set_mode("configdiff")
+        for old, new in (("", ""), (CONFIGS[0], ""), (CONFIGS[0], CONFIGS[0]), (self.dir.name, self.path("not-there")),
+                         (CONFIGS[0], self.path("not-there"))):
+            self.app.old_folder.set(old)
+            self.app.new_folder.set(new)
+            self.press_run()
+            self.assertEqual(self.said.pop()[0], "showwarning", (old, new))
+            self.assertEqual(self.said, [])
+
     def test_theme_and_mode_switch(self):
-        for mode in ("compare", "health", "topology", "analyze"):
+        for mode in ("compare", "configdiff", "health", "topology", "analyze"):
             self.app.set_mode(mode)
             self.app._toggle_theme()
             self.root.update()

@@ -29,7 +29,7 @@ SLOW_SECONDS = 5.0          # 合成 Log 都在 1 MB 以下，單檔超過這個
 
 # 會被 analyze_file 等函式接住例外的步驟：包一層把 Traceback 記下來，才不會漏掉「沒當機但資料不見了」
 WATCHED = ("detect_type", "topo_info", "collect_neighbors", "collect_ha", "collect_lags", "collect_log_info",
-           "collect_interfaces")
+           "collect_interfaces", "collect_config")
 
 ODD_NUMBERS = ("0", "-1", "99999999999999999999", "1e9", "00", "4294967295", "", "N/A", "0.0", "--")
 ODD_TEXT = ("\x00", "\x07", "\x1b[2J", "\x0b", "\ufffd", "\u3000", "😀", "=1+1", "<script>", "'", '"', "\\", "%", "(", "[", "*",
@@ -169,7 +169,7 @@ def run_round(seed, groups):
     problems = []
     with tempfile.TemporaryDirectory() as work, Watch() as watch:
         try:
-            seasons = []
+            seasons, parsed = [], []
             group = rng.choice(groups)
             picked = rng.sample(group, rng.randint(1, min(4, len(group))))
             for tag in "12":                                 # 上季 / 本季：同一批設備，各自弄壞
@@ -182,9 +182,13 @@ def run_round(seed, groups):
                         f.write(_encode(text, rng))
                 maint, health, results = _season(folder, work, tag)
                 seasons.append((maint, health))
+                parsed.append(results)
                 for r in results:
                     if r.seconds > SLOW_SECONDS:
                         problems.append((f"太慢：{r.source} 解析 {r.seconds:.1f} 秒", r.dev_type))
+            diff = cla.build_config_diff(*parsed)
+            cla.config_diff_log_lines(diff)
+            cla.config_diff_html(diff)
             for old, new in zip(*seasons):
                 out = cla.compare_any(old, new)
                 out.write(os.path.join(work, "c.xlsx"))

@@ -8,7 +8,7 @@
   1. 語法與沒用到的 import（pyflakes）
   2. 沒用的程式碼：只有定義、沒有任何地方使用的函式 / 常數 / JS 名稱 / CSS / 圖示變數
   3. 單元測試：每次用不同的順序、時區、雜湊種子、日期重複跑，找出「有時候會失敗」的測試
-     GUI：用真的視窗跑完四種功能與出錯情況
+     GUI：用真的視窗跑完五種功能與出錯情況
   4. 壞 Log 測試：tests/fuzz_logs.py（當機、吞掉的例外、超長單行卡住）
   5. 拓樸圖：tests/browser_check.py（用瀏覽器實際操作）
   6. 網頁版：組出網站並跑煙霧測試
@@ -32,7 +32,7 @@ MAIN = os.path.join(ROOT, "Cisco_Log_Analysis.py")
 # 由外部呼叫或框架規定的名稱，在主程式裡看起來「沒人用」是正常的
 KNOWN = {"health_items",             # web/worker.js 使用
          "HEALTH_SHEETS",            # 報表分頁順序，測試用來核對
-         "TOPOLOGY_HTML"}
+         "TOPOLOGY_HTML", "CONFIGDIFF_HTML"}
 DATES = ("2028-02-29 12:00:00", "2027-01-01 00:00:30", "2030-12-31 23:59:00", "2026-03-01 08:00:00")
 ZONES = ("UTC", "Asia/Taipei", "America/Los_Angeles", "Pacific/Kiritimati")
 
@@ -65,8 +65,7 @@ def check_syntax(_quick):
 # ── 2. 沒用的程式碼 ──────────────────────────────────────────────────────────
 def dead_python(src):
     """主程式中只出現過一次（= 只有定義）的函式、類別、模組常數、dataclass 欄位。"""
-    page = re.search(r'TOPOLOGY_HTML = r""".*?"""', src, re.S)
-    code = src.replace(page.group(), "TOPOLOGY_HTML = 0") if page else src
+    code = re.sub(r'(TOPOLOGY_HTML|CONFIGDIFF_HTML) = r""".*?"""', r"\1 = 0", src, flags=re.S)
     names = []
     tree = ast.parse(code)
     for node in ast.walk(tree):
@@ -97,9 +96,10 @@ def dead_web(html):
 
 def check_dead(_quick):
     src = read(MAIN)
-    page = src[src.index('TOPOLOGY_HTML = r"""'):]
     found = [f"主程式：{n}" for n in dead_python(src)]
-    found += [f"拓樸頁：{x}" for x in dead_web(page[:page.index("</html>")])]
+    for name, label in (("TOPOLOGY_HTML", "拓樸頁"), ("CONFIGDIFF_HTML", "設定比對頁")):
+        page = src[src.index(f'{name} = r"""'):]
+        found += [f"{label}：{x}" for x in dead_web(page[:page.index("</html>")])]
     found += [f"網頁版：{x}" for x in dead_web(read(os.path.join(ROOT, "web", "index.html")))]
     return not found, "\n".join(found) or "沒有找到"
 
