@@ -36,6 +36,13 @@ class TestNoise(unittest.TestCase):
             devices, _aps, results = cla.analyze_folder(d, log=lines.append)
             return devices, "\n".join(lines), results[0]
 
+    def rows(self, text):
+        """分析後的設備列；去掉每次都不同的群組鍵，才能比較兩份 Log 的結果。"""
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "a.log"), "wb") as f:                # 位元組寫入，保留測試用的換行
+                f.write(text.encode("utf-8"))
+            return [{k: v for k, v in r.items() if k != "_group"} for r in cla.analyze_folder(d, log=lambda _x: None)[0]]
+
     def test_control_characters_do_not_break_excel(self):
         # 終端機的嗶聲（\x07）等控制字元：Excel 不接受，以前整份報表都存不出來
         noise = "".join(map(chr, [*range(0, 9), *range(11, 13), *range(14, 32), 127]))
@@ -50,6 +57,32 @@ class TestNoise(unittest.TestCase):
     def test_terminal_sequences_are_removed(self):
         for noise in ("\x1b[1;32m", "\x1b[?25l", "\x1b]0;SW1 - PuTTY\x07", "\x1b]0;title\x1b\\", "\x1b(B", "\x1b=", "\x1b[2J"):
             self.assertEqual(cla.clean_log(f"SW1{noise}#show version"), "SW1#show version", repr(noise))
+
+    def test_typing_errors_fixed_with_backspace(self):
+        # 打錯字按退格鍵，終端機記成「退格 + 空白 + 退格」；以前整個指令讀不到，型號、序號、版本都沒有
+        self.assertEqual(cla.clean_log("SW1#shoe\x08 \x08w vre\x08 \x08\x08 \x08ersion\nA\n\x08 \x08B"), "SW1#show version\nA\nB")
+        text = cla.read_log(STACK)
+        typo = re.sub(r"(?m)^(CORE-STK#\s*)show ", "\\1shw\x08 \x08ow ", text)
+        self.assertNotEqual(typo, text)
+        self.assertEqual(self.rows(typo), self.rows(text))
+
+    def test_doubled_carriage_return(self):
+        # 換行存成 CR CR LF（換行被轉換兩次）：以前每行中間多一行空白，介面設定讀不到，OOB IP 變成 N/A
+        self.assertEqual(cla.decode_log(b"a\r\r\nb\r\r\r\n\r\nc\r\rd"), "a\nb\n\nc\n\nd")
+        text = cla.read_log(STACK)
+        self.assertEqual(self.rows(text.replace("\n", "\r\r\n")), self.rows(text))
+
+    def test_impossible_year_keeps_the_syslog(self):
+        # 時鐘沒設定或損毀的年份：以前一行就讓整個 System Log 欄位沒有值
+        for bad in ("0001-01-01T00:00:00+08:00", "9999-12-31T00:00:00+08:00"):
+            text = cla.merge_syslog([[(bad, "%A-3-B: one"), ("Dec 20 10:34:18", "%A-3-B: two")]], 200)
+            self.assertEqual(text, f"Dec 20 10:34:18 %A-3-B: two\n{bad} %A-3-B: one")
+
+    def test_oversized_syslog_line_is_cut(self):
+        # 最新一筆超過儲存格上限：以前整個 System Log 變成空白，看起來像沒有告警
+        text = cla.merge_syslog([[("Dec 20 10:34:18", "%A-3-B: " + "x" * 40000)]], 200)
+        self.assertTrue(text.startswith("Dec 20 10:34:18 %A-3-B: xxx"))
+        self.assertLessEqual(len(text), cla.SYSLOG_MAX_CHARS)
 
     def test_one_bad_field_keeps_the_device(self):
         text = cla.read_log(STACK)

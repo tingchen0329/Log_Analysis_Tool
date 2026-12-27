@@ -54,9 +54,9 @@
 # 改完執行 python tools/maintain.py（語法、沒用的程式碼、單元測試、壞 Log 測試一次檢查完）。
 #
 # 版本：見 APP_VERSION；各版本改了什麼見 CHANGELOG.md
-# V39 重點（拓樸圖可以編輯）：
-#   - 拓樸圖按「編輯」可以拉線、加設備、加註解，存回 HTML 後能繼續改；重新解析後可以套用舊圖的編輯
-#   - 設定比對右側的目前位置改成一條藍線，不擋住有改的標記
+# V40 重點（每週維護：讀檔與 System Log 的修正）：
+#   - 打指令時用退格鍵修正過的 Log、換行重複（CR CR LF）的 Log，型號 / 序號 / OOB IP 等欄位不再讀不到
+#   - 一行年份不合理或過長的 Syslog，不再讓整個 System Log 欄位空白
 # =============================================================================
 
 
@@ -98,7 +98,7 @@ except ImportError:                                   # pragma: no cover
 # 1. 全域常數
 # ==============================================================================
 
-APP_VERSION = "V39"
+APP_VERSION = "V40"
 MARK = "○"                       # Stack / HA 非首列「與首列共用」標記
 
 # ── Syslog：擷取等級 0~4（保留時間戳記），並排除雜訊 ─────────────────────────
@@ -250,6 +250,8 @@ PAGER_TEXT = r"-{1,2} ?(?:More|MORE) ?-{1,2}(?: or \(q\)uit|, next page: Space, 
 PAGER_BS_RE = re.compile(rf"[ \t]*{PAGER_TEXT}[ \t]*\x08+[ \t]*\x08*")
 # SecureCRT / Tera Term 等：以 CR 擦掉提示，換行統一後變成「提示行 + 一行空白」
 PAGER_LINE_RE = re.compile(rf"^[ \t]*{PAGER_TEXT}[ \t]*\n(?:[ \t]+\n)?", re.M)
+ERASE = "\x08 \x08"               # 打字時按退格鍵，設備回應「退格 + 空白 + 退格」擦掉前一個字
+EXTRA_CR_RE = re.compile(r"(?<!\r)\r+\n")                  # CR LF、CR CR LF（從第一個 \r 比對，整段 \r 才不會變慢）
 CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")       # 控制字元（Tab、換行除外）
 # 終端機控制碼：色彩 / 游標（ESC [ …）、視窗標題（ESC ] … 嗶聲）、切換字集等
 ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b\n]*(?:\x07|\x1b\\)?|[()][0-9A-Za-z]|[=>78DEHMNOZc])")
@@ -261,7 +263,7 @@ def decode_log(data: bytes) -> str:
       - UTF-16（有 BOM，或前段每隔一個位元組是 0x00）：Windows PowerShell 5 的「>」/ Out-File 預設編碼
       - UTF-8（自動去除 BOM）；不是合法 UTF-8 時改用 Big5（cp950，繁中 Windows 記事本舊預設）
       - 都不是時以 UTF-8 解碼並略過無法解碼的位元組
-    換行統一為 \\n（含單獨的 \\r）。
+    換行統一為 \\n（含單獨的 \\r）；\\r\\r\\n 是換行被轉換兩次，只算一個換行。
     """
     head = data[:4000]
     if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
@@ -277,12 +279,22 @@ def decode_log(data: bytes) -> str:
                 continue
         else:
             text = data.decode("utf-8", errors="ignore")
-    return text.replace("\r\n", "\n").replace("\r", "\n")
+    return EXTRA_CR_RE.sub("\n", text).replace("\r", "\n")
+
+
+def apply_erase(line: str) -> str:
+    """還原打字時用退格鍵修正的內容：「shw」+ ERASE +「ow version」→「show version」。"""
+    first, *rest = line.split(ERASE)
+    chars = list(first)
+    for part in rest:
+        del chars[-1:]
+        chars.extend(part)
+    return "".join(chars)
 
 
 def clean_log(text: str) -> str:
     """
-    去除分頁提示（--More--）與終端機控制碼，讓逐行的 Regex 不受影響。
+    去除分頁提示（--More--）與終端機控制碼、還原退格鍵修正的打字錯誤，讓逐行的 Regex 不受影響。
     剩下的控制字元（退格、終端機的嗶聲 \\x07、\\x00…）也要清掉：Excel 不接受，留著會讓整份報表存不出來。
     """
     if "\x1b" in text:
@@ -290,6 +302,8 @@ def clean_log(text: str) -> str:
     if "More" in text or "MORE" in text:
         text = PAGER_BS_RE.sub("", text)
         text = PAGER_LINE_RE.sub("", text)
+    if ERASE in text:
+        text = "\n".join(apply_erase(ln) if ERASE in ln else ln for ln in text.split("\n"))
     return CONTROL_RE.sub("", text)
 
 
@@ -317,6 +331,9 @@ def syslog_time(prefix: str) -> Tuple[Optional[int], Tuple[int, ...], timedelta]
 
 
 def _date_or_none(year: int, parts: Tuple[int, ...]) -> Optional[datetime]:
+    """組成日期時間；日期不存在，或年份不合理（時鐘沒設定的 0001、損毀的 9999，換算時區會超出範圍）回傳 None。"""
+    if not 1970 <= year <= 2100:
+        return None
     try:
         return datetime(year, *parts)
     except ValueError:                               # 2 月 29 日遇到平年、或時間戳記損毀
@@ -386,6 +403,7 @@ def merge_syslog(groups: Iterable[List[Tuple[str, str]]], keep: int,
 
     lines, size = [], 0
     for line in reversed(list(latest.values())[-keep:]):     # 由新到舊累加，直到字數上限
+        line = line[:SYSLOG_MAX_CHARS - 1]                   # 單獨一筆就超過上限時截斷，不可整欄空白
         size += len(line) + 1
         if size > SYSLOG_MAX_CHARS:
             break
