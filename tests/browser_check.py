@@ -1,5 +1,5 @@
 """
-拓樸圖的瀏覽器檢查：用 Chromium 實際打開拓樸圖操作，資料是合成的約 80 台設備。
+拓樸圖與設定比對頁面的瀏覽器檢查：用 Chromium 實際打開操作。拓樸圖的資料是合成的約 80 台設備。
 
     pip install playwright && playwright install chromium
     python tests/browser_check.py [--shots 資料夾]      加 --shots 會存五個版面的截圖
@@ -10,12 +10,14 @@
   - 點設備 → 畫面置中、縮放不變、資訊卡沒有超出邊界
   - 拖曳 → 復原 / 重做 / 重新排列；換版面、篩選、只看這台、改層級都可以復原
   - 方向鍵、搜尋、清單、匯出 SVG，過程中沒有任何 JavaScript 錯誤
+設定比對：收合清單、換設備、兩種顯示方式、跳到上一處 / 下一處改變、左右對齊
 """
 import argparse
 import os
 import subprocess
 import sys
 import tempfile
+import time
 
 from playwright.sync_api import sync_playwright
 
@@ -218,6 +220,56 @@ def check(p, shots):
     p.ok("沒有 JavaScript 錯誤", not p.errors, p.errors[:3])
 
 
+def check_config_diff(ctx, path):
+    """設定比對頁面；回傳 (檢查項數, 失敗的項目)。"""
+    sides = [os.path.join(HERE, "fixtures", "config_diff", d) for d in ("old", "new")]
+    diff = cla.analyze_config_diff(*sides, log=lambda _m: None)
+    cla.write_config_diff_html(path, diff)
+    page, errors, results = ctx.new_page(), [], []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    ok = lambda name, good: results.append((name, bool(good)))
+    # 用 http 位址載入：Chromium 在 file:// 偶爾不會把 localStorage 交給新開的頁面（約 1/80），測試會時好時壞
+    url = "http://config.test/"
+    ctx.route(url, lambda route: route.fulfill(path=path, content_type="text/html; charset=utf-8"))
+    page.goto(url)
+    ok("預設只看改變、清單展開", page.is_visible("#side") and page.locator("section").count() == len(diff["devices"][0]["sections"]))
+    page.click("#fold")
+    ok("收合清單", page.is_hidden("#side"))
+    page.click("#mode-full")
+    for i, d in enumerate(diff["devices"]):
+        page.select_option("#pick", str(i))
+        rows = page.locator(".row").count()
+        ok(f"{d['host']}：選單換設備", page.inner_text("h1") == d["host"])
+        ok(f"{d['host']}：完整設定列數", rows == len(d["full"]))
+        if d["state"] != "有改":
+            continue
+        ok(f"{d['host']}：左右對齊", page.evaluate("""() => {
+          const x = (e) => Math.round(e.getBoundingClientRect().left), mid = x(document.querySelectorAll(".cols span")[1]);
+          return [...document.querySelectorAll(".row")].every((r) => Math.abs(x(r.children[1]) - mid) <= 1);
+        }"""))
+        spots = page.locator("#map button").count()
+        page.click("h1")
+        for n in range(spots):
+            page.keyboard.press("n")
+            ok(f"{d['host']}：第 {n + 1} 處改變在畫面內", page.evaluate("""() => {
+              const r = document.querySelector(".row.at").getBoundingClientRect(), v = document.getElementById("view").getBoundingClientRect();
+              return !document.querySelector(".row.at").classList.contains("r-same") && r.top >= v.top && r.bottom <= v.bottom + 1;
+            }"""))
+        page.keyboard.press("p")
+        ok(f"{d['host']}：上一處", f"目前第 {max(spots - 1, 1)} 處" in page.inner_text("#count"))
+    # localStorage 是非同步寫入：原頁面馬上重新整理的話，還沒寫入的內容會被丟掉。所以讓原頁面開著，另開一頁看有沒有記住
+    again, remembered, deadline = ctx.new_page(), False, time.monotonic() + 10
+    while not remembered and time.monotonic() < deadline:
+        again.goto(url)
+        remembered = again.is_hidden("#side") and again.get_attribute("#mode-full", "aria-pressed") == "true"
+    ok("記住收合與顯示方式", remembered)
+    ok(f"沒有 JavaScript 錯誤 {errors}", not errors)
+    failed = [name for name, good in results if not good]
+    for name in failed:
+        print(f"[FAIL] 設定比對：{name}")
+    return len(results), failed
+
+
 def main():
     ap = argparse.ArgumentParser(description="拓樸圖的瀏覽器檢查")
     ap.add_argument("--shots", help="存五個版面的截圖到這個資料夾")
@@ -234,9 +286,10 @@ def main():
         ctx = browser.new_context(viewport={"width": 1900, "height": 960}, reduced_motion="reduce", accept_downloads=True)
         p = Page(ctx.new_page(), path)
         check(p, args.shots)
+        count, failed = check_config_diff(ctx, os.path.join(d, "config.html"))
         browser.close()
-    print(f"拓樸圖：{p.count} 項檢查、{len(p.failed)} 項失敗")
-    return 1 if p.failed else 0
+    print(f"拓樸圖：{p.count} 項檢查、{len(p.failed)} 項失敗；設定比對：{count} 項檢查、{len(failed)} 項失敗")
+    return 1 if p.failed or failed else 0
 
 
 if __name__ == "__main__":

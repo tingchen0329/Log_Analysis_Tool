@@ -21,10 +21,14 @@ import Cisco_Log_Analysis as cla  # noqa: E402
 OLD, NEW = (os.path.join(HERE, "fixtures", "config_diff", d) for d in ("old", "new"))
 
 
-def diff(old, new, fortigate=False):
-    """兩段設定文字 → 有改的區塊。"""
+def both(old, new, fortigate=False):
+    """兩段設定文字 → (有改的區塊, 完整設定)。"""
     red = cla.Redactor()
     return cla.diff_config(*(cla.redact_config(t.strip("\n").split("\n"), red, fortigate) for t in (old, new)), fortigate)
+
+
+def diff(old, new, fortigate=False):
+    return both(old, new, fortigate)[0]
 
 
 def changes(sections):
@@ -154,6 +158,39 @@ class DiffRuleTest(unittest.TestCase):
         self.assertEqual([s["title"] for s in diff(a, a.replace("hello", "hi"))], ["banner motd ^C"])
 
 
+class FullConfigTest(unittest.TestCase):
+    """完整設定：兩邊的每一行都在、順序不變，而且和「只看改變」的結論一致。"""
+
+    @staticmethod
+    def side(rows, i):
+        return [t for t in (r if isinstance(r, str) else r[i] for r in rows) if t]
+
+    def test_every_line_is_kept_in_order(self):
+        for d in cla.analyze_config_diff(OLD, NEW, log=lambda x: None)["devices"]:
+            changed = any(not isinstance(r, str) for r in d["full"])
+            self.assertEqual(changed, d["state"] == "有改", d["host"])
+        a = "hostname A\nvlan 10\ninterface Gi1\n description X\n shutdown\ninterface Gi2\n mtu 1500"
+        b = "hostname B\nvlan 10\nvlan 20\n name N\ninterface Gi1\n description Y\ninterface Gi2\n mtu 1500"
+        rows = both(a, b)[1]
+        self.assertEqual([t.strip() for t in self.side(rows, 1)], [t.strip() for t in a.split("\n")])
+        self.assertEqual([t.strip() for t in self.side(rows, 2)], [t.strip() for t in b.split("\n")])
+        self.assertEqual([r[0] for r in rows if not isinstance(r, str)], ["~", "+", "+", "~", "-"])
+
+    def test_fortigate_keeps_next_and_end(self):
+        text = "config system interface\n    edit \"port1\"\n        set mtu 1500\n    next\nend"
+        self.assertEqual([r.strip() for r in both(text, text, True)[1]], [t.strip() for t in text.split("\n")])
+
+    def test_wrapped_vlan_list_is_one_row(self):
+        rows = both("vlan 1,10-20,\nvlan 30,40", "vlan 1,10-20,25,\nvlan 30,40")[1]
+        self.assertEqual(rows, [["~", "vlan 1,10-20,30,40", "vlan 1,10-20,25,30,40", "新增 VLAN 25"]])
+
+    def test_one_line_acl_order(self):
+        a, b = "access-list 10 permit 192.0.2.1", "access-list 10 deny any"
+        sections, rows = both(f"{a}\n{b}\nhostname A", f"{b}\n{a}\nhostname A")
+        self.assertEqual(len(sections), 1)
+        self.assertEqual([r[0] for r in rows if not isinstance(r, str)], [">"])
+
+
 class CollectTest(unittest.TestCase):
     def collect(self, text):
         with tempfile.TemporaryDirectory() as tmp:
@@ -213,7 +250,7 @@ class SecretTest(unittest.TestCase):
              "security wpa psk set-key ascii 0 {x}", "wpa-psk ascii 0 {x}", "user admin group administrators password ciphertext {x}",
              "username cisco password encrypted {x} privilege 15", "copy ftp://bob:{x}@192.0.2.1/a flash:", "description old password is\ndescription {x}",
              "config mgmtuser add bob {x} read-write", "config snmp community create {x}", "config radius auth add 1 192.0.2.1 1812 ascii {x}"]
-    FGT = ["set password ENC {x}", "set passwd {x}", "set psksecret {x}", 'set secret "{x} abc"', "set auth-pwd {x}", "set key {x}",
+    FGT = ["set password ENC {x}", "set passwd {x}", "set psksecret {x}", 'set secret "{x} abc"', "set auth-pwd {x}", "set key {x}", 'set seed "{x}"', 'set reg-id "{x}"',
            'set private-key "-----BEGIN ENCRYPTED PRIVATE KEY-----\n{x}\nabc=\n-----END ENCRYPTED PRIVATE KEY-----"',  # privacy-check: ignore
            'set private-key "-----BEGIN ENCRYPTED PRIVATE KEY-----\n{x}\nabc=']      # 最後一種：Log 在私鑰中間斷掉；privacy-check: ignore
 

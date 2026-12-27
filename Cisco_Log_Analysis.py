@@ -54,9 +54,9 @@
 # 改完執行 python tools/maintain.py（語法、沒用的程式碼、單元測試、壞 Log 測試一次檢查完）。
 #
 # 版本：見 APP_VERSION；各版本改了什麼見 CHANGELOG.md
-# V36 重點（設定比對）：
-#   - 新增「設定比對」：選改前 / 改後兩個 Log 資料夾，列出每台設備的 running-config 改了什麼（GUI / CLI / 網頁版）
-#   - 修正：終端機逐條輸入指令的 AOS-CX Log 判成 Unknown、沒有報表
+# V37 重點（設定比對的顯示方式）：
+#   - 新增「完整設定」：整份 running-config 左右對齊、一起捲動，可跳到上一處 / 下一處改變；原本的畫面是「只看改變」
+#   - 左邊的設備清單可以收合，上方選單隨時可以換設備
 # =============================================================================
 
 
@@ -98,7 +98,7 @@ except ImportError:                                   # pragma: no cover
 # 1. 全域常數
 # ==============================================================================
 
-APP_VERSION = "V36"
+APP_VERSION = "V37"
 MARK = "○"                       # Stack / HA 非首列「與首列共用」標記
 
 # ── Syslog：擷取等級 0~4（保留時間戳記），並排除雜訊 ─────────────────────────
@@ -9118,7 +9118,7 @@ MASK_RES = [re.compile(p, re.I) for p in (
     rf"^\s*config snmp v3user create\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+{_SEC}",
     rf"^\s*config (?:radius|tacacs) \w+ add\s+\d+\s+\S+\s+\d+\s+(?:ascii|hex)\s+{_SEC}",
 )]
-FGT_MASK_RE = re.compile(r"^\s*set\s+(?:\S*(?:passw(?:or)?d|passphrase|psksecret|secret|token|-pwd|-key)\S*|key|community)\s+"
+FGT_MASK_RE = re.compile(r"^\s*set\s+(?:\S*(?:passw(?:or)?d|passphrase|psksecret|secret|token|-pwd|-key)\S*|key|community|seed|reg-id)\s+"
                          r"(?P<s>\"(?:[^\"\\]|\\.)*\"|\S.*)$", re.I)
 FGT_ENC_RE = re.compile(r"\bENC\s+\S+|\"?-----BEGIN [A-Z ]*PRIVATE KEY-----[^\"]*\"?")
 FGT_ENC_TEXT = "<密碼，每次匯出都不同，不比對>"
@@ -9318,6 +9318,12 @@ def _merge_trunk(node: CfgNode):
     node.kids = kids
 
 
+def acl_line_name(text: str) -> str:
+    """單行寫法的 ACL / prefix-list（access-list 10 permit …）屬於哪一條；不是就回傳空字串。"""
+    m = re.match(r"((?:ip(?:v6)? )?(?:access-list|prefix-list) \S+)\s+\S", text)
+    return m[1] if m and m[1].split()[-1] not in ("standard", "extended", "resequence") else ""
+
+
 def split_sections(top: List[CfgNode], fortigate: bool = False) -> Tuple[Dict[str, CfgNode], set]:
     """
     頂層節點 → ({區塊名稱: 節點}, 全部 VLAN 編號)。
@@ -9348,9 +9354,8 @@ def split_sections(top: List[CfgNode], fortigate: bool = False) -> Tuple[Dict[st
             for k in node.kids:
                 put(f"global › {k.text}", k.kids)
             continue
-        m = re.match(r"((?:ip(?:v6)? )?(?:access-list|prefix-list) \S+)\s+(\S.*)$", text)
-        if m and not node.kids and m[1].split()[-1] not in ("standard", "extended", "resequence"):
-            put(m[1], [CfgNode(text)])
+        if not node.kids and acl_line_name(text):
+            put(acl_line_name(text), [CfgNode(text)])
         elif node.kids or re.match(r"(?:interface|config) \S", text):
             _merge_trunk(node)
             put(text, node.kids)
@@ -9414,7 +9419,7 @@ def pair_lines(old: List[str], new: List[str]) -> List[Tuple[int, int]]:
             tb = b.split()
             if ta[0] != tb[0]:
                 continue
-            vb = VLAN_IN_LINE_RE.match(b) if va and need != 99 else None
+            vb = VLAN_IN_LINE_RE.match(b) if va and (need != 99 or min(len(va[2]), len(b) - 5) > 4) else None   # 單一 VLAN 編號不同就是不同的 VLAN
             if a == b or (vb and va[1] == vb[1] and va[3] == vb[3]):
                 score = 1000
             else:
@@ -9455,11 +9460,21 @@ def _size(node: CfgNode) -> int:
     return sum(1 + _size(k) for k in node.kids)
 
 
-def _emit(rows: List[List], sign: str, node: CfgNode, depth: int):
-    text = "  " * depth + node.text
-    rows.append([sign, "", text, ""] if sign == "+" else [sign, text, "", ""])
+def _closing(node: CfgNode) -> str:
+    """FortiGate 區塊的結尾（只有「完整設定」要顯示）。"""
+    return "end" if node.text.startswith("config ") else "next" if node.text.startswith("edit ") else ""
+
+
+def _emit(rows: List[List], sign: str, node: CfgNode, depth: int, close: bool = False):
+    def put(text: str):
+        text = "  " * depth + text
+        rows.append([sign, "" if sign == "+" else text, "" if sign == "-" else text, ""])
+
+    put(node.text)
     for k in node.kids:
-        _emit(rows, sign, k, depth + 1)
+        _emit(rows, sign, k, depth + 1, close)
+    if close and _closing(node):
+        put(_closing(node))
 
 
 def _moved(old: List, new: List) -> set:
@@ -9484,29 +9499,34 @@ def _moved(old: List, new: List) -> set:
     return set(new) - keep
 
 
-def diff_nodes(old: List[CfgNode], new: List[CfgNode], rows: List[List], depth: int = 0, ordered: bool = False):
+def diff_nodes(old: List[CfgNode], new: List[CfgNode], rows: List[List], depth: int = 0, ordered: bool = False,
+               full: bool = False, close: bool = False):
     """
     比對同一層的行，結果依「改後」的順序加進 rows：[符號, 改前, 改後, 說明]
       = 相同、~ 修改、- 移除、+ 新增、> 順序改變、… 相同的下層區塊（只寫行數）
+    full：相同的下層區塊也逐行列出（完整設定用）；close：補上 FortiGate 的 next / end
     """
     A, B = _keyed(old), _keyed(new)
     gone = [k for k in A if k not in B]
     came = [k for k in B if k not in A]
     leaf_a, leaf_b = [k for k in gone if not A[k].kids], [k for k in came if not B[k].kids]
     pairs = {leaf_b[j]: leaf_a[i] for i, j in pair_lines([k[0] for k in leaf_a], [k[0] for k in leaf_b])}
-    paired = set(pairs.values())
+    paired = {a: b for b, a in pairs.items()}
     both_a, both_b = [k for k in A if k in B], [k for k in B if k in A]
     moved = _moved(both_a, both_b) if ordered and both_a != both_b else set()
-    after: Dict[Optional[Tuple], List] = {}                      # 移除的行：接在改前的上一個「兩邊都有」的行後面
+    if full and depth == 0:                                      # 單行寫法的 ACL / prefix-list：同一條的各行要看順序
+        for name in {acl_line_name(k[0]) for k in both_a} - {""}:
+            moved |= _moved([k for k in both_a if acl_line_name(k[0]) == name], [k for k in both_b if acl_line_name(k[0]) == name])
+    after: Dict[Optional[Tuple], List] = {}                      # 移除的行：接在改前的上一行（兩邊都有，或改了值的行）後面
     last = None
     for k in A:
-        if k in B:
-            last = k
-        elif k not in paired:
+        if k in B or k in paired:
+            last = paired.get(k, k)
+        else:
             after.setdefault(last, []).append(k)
     pad = "  " * depth
     for k in after.get(None, []):
-        _emit(rows, "-", A[k], depth)
+        _emit(rows, "-", A[k], depth, close)
     for k in B:
         node = B[k]
         if k in A:
@@ -9515,20 +9535,22 @@ def diff_nodes(old: List[CfgNode], new: List[CfgNode], rows: List[List], depth: 
                 rows.append([">", text, text, "順序改變"])
             sub: List[List] = []
             if node.kids or A[k].kids:
-                diff_nodes(A[k].kids, node.kids, sub, depth + 1, ordered or bool(ORDERED_RE.search(node.text)))
-            if any(r[0] not in "=…" for r in sub):
+                diff_nodes(A[k].kids, node.kids, sub, depth + 1, ordered or bool(ORDERED_RE.search(node.text)), full, close)
+            if full or any(r[0] not in "=…" for r in sub):
                 if k not in moved:
                     rows.append(["=", text, text, ""])
                 rows += sub
+                if close and _closing(node):
+                    rows.append(["=", pad + _closing(node), pad + _closing(node), ""])
             elif k not in moved:
                 rows.append(["…", text, text, f"{_size(node)} 行沒有改"] if node.kids else ["=", text, text, ""])
         elif k in pairs:
             a = pairs[k][0]
             rows.append(["~", pad + a, pad + node.text, _change_note(a, node.text)])
         else:
-            _emit(rows, "+", node, depth)
+            _emit(rows, "+", node, depth, close)
         for g in after.get(k, []):
-            _emit(rows, "-", A[g], depth)
+            _emit(rows, "-", A[g], depth, close)
 
 
 def attention_of(title: str, rows: List[List]) -> List[str]:
@@ -9537,9 +9559,29 @@ def attention_of(title: str, rows: List[List]) -> List[str]:
     return [name for name, rx in ATTENTION if any(rx.search(t) for t in texts)]
 
 
-def diff_config(old: List[str], new: List[str], fortigate: bool = False) -> List[Dict]:
-    """兩份（已換掉密碼的）設定 → 有改的區塊 [{title, state, attention, rows}]，依改後設定的順序。"""
-    (A, va), (B, vb) = (split_sections(parse_config(x, fortigate), fortigate) for x in (old, new))
+def merge_vlan_lists(top: List[CfgNode]) -> List[CfgNode]:
+    """完整設定用：折成好幾行的 VLAN 清單合併成一行（放在第一行的位置），兩邊才對得齊。"""
+    lists = [n for n in top if not n.kids and VLAN_LINE_RE.match(n.text)]
+    if len(lists) < 2:
+        return top
+    one = CfgNode("vlan " + vlan_text(set().union(*(expand_vlans(n.text[5:]) for n in lists))))
+    return [one if n is lists[0] else n for n in top if n is lists[0] or n not in lists[1:]]
+
+
+def full_config_rows(old: List[CfgNode], new: List[CfgNode], fortigate: bool = False) -> List:
+    """整份設定逐行對齊 → 相同的行只存文字，有改的行存 [符號, 改前, 改後, 說明]。以改後的順序為準。"""
+    rows: List[List] = []
+    diff_nodes(merge_vlan_lists(old), merge_vlan_lists(new), rows, full=True, close=fortigate)
+    return [r[2] if r[0] == "=" else r for r in rows]
+
+
+def diff_config(old: List[str], new: List[str], fortigate: bool = False) -> Tuple[List[Dict], List]:
+    """
+    兩份（已換掉密碼的）設定 → (有改的區塊, 完整設定)
+      有改的區塊：[{title, state, attention, rows}]，依改後設定的順序；完整設定：見 full_config_rows
+    """
+    tops = [parse_config(x, fortigate) for x in (old, new)]
+    (A, va), (B, vb) = (split_sections(t, fortigate) for t in tops)
     out = []
 
     def add(title: str, state: str, rows: List[List]):
@@ -9564,7 +9606,7 @@ def diff_config(old: List[str], new: List[str], fortigate: bool = False) -> List
             rows = [r for r in rows if r[0] not in "=…"]
         if any(r[0] not in "=…" for r in rows):
             add(title, "~", rows)
-    return out
+    return out, full_config_rows(*tops, fortigate)
 
 
 # ── 配對與整體結果 ────────────────────────────────────────────────────────────
@@ -9631,7 +9673,7 @@ def _diff_pair(a: Optional[ConfigDevice], b: Optional[ConfigDevice], red: Redact
     """一對設備 → 結果（寫進 HTML 的內容，密碼已換成代號）。"""
     d = b or a
     out = {"host": d.host, "type": d.dev_type, "model": d.model, "serial": "、".join(d.serials), "state": "無法比對", "reason": "",
-           "files": [x.file if x else "" for x in (a, b)], "notes": [], "sections": []}
+           "files": [x.file if x else "" for x in (a, b)], "source": [], "notes": [], "sections": [], "full": []}
     for x, side in ((a, "改前"), (b, "改後")):
         if x is None:
             out["reason"] = f"「{side}」資料夾沒有這台的 Log"
@@ -9656,7 +9698,8 @@ def _diff_pair(a: Optional[ConfigDevice], b: Optional[ConfigDevice], red: Redact
         texts = [[re.sub(r"\d{1,2} (?=<密碼)", "", re.sub(r"<密碼\d+>", "<密碼>", REMOVED_RE.sub("<密碼>", ln))) for ln in red.sweep(t)]
                  for t in texts]
         out["notes"].append("其中一份設定已把密碼移除（例：show tech），密碼有沒有改無法比對")
-    out["sections"] = diff_config(*texts, fgt)
+    out["sections"], out["full"] = diff_config(*texts, fgt)
+    out["source"] = [f"{x.config.source}，{len(x.config.lines)} 行" for x in (a, b)]
     out["state"] = "有改" if out["sections"] else "沒有改"
     return out
 
@@ -9665,12 +9708,15 @@ def build_config_diff(old: List["FileResult"], new: List["FileResult"]) -> Dict:
     """兩個資料夾的解析結果 → 設定比對結果（可直接轉 JSON）。有改的排前面，其次無法比對。"""
     red = Redactor()
     devices = [_diff_pair(a, b, red) for a, b in pair_configs(config_devices(old), config_devices(new))]
-    sections = [s for d in devices for s in d["sections"]]           # 已知的密碼若出現在其他欄位，一起換掉
-    texts = iter(red.sweep([t for s in sections for t in [s["title"]] + [x for r in s["rows"] for x in r[1:3]]]))
+    sections = [s for d in devices for s in d["sections"]]           # 已知的密碼若出現在其他地方，一起換掉
+    blocks = [s["rows"] for s in sections] + [d["full"] for d in devices]
+    texts = iter(red.sweep([s["title"] for s in sections]
+                           + [t for rows in blocks for r in rows for t in ([r] if isinstance(r, str) else r[1:3])]))
     for s in sections:
         s["title"] = next(texts)
-        for r in s["rows"]:
-            r[1:3] = next(texts), next(texts)
+    for rows in blocks:
+        for i, r in enumerate(rows):
+            rows[i] = next(texts) if isinstance(r, str) else [r[0], next(texts), next(texts), r[3]]
     for d in devices:
         signs = Counter(r[0] for s in d["sections"] for r in s["rows"])
         d["counts"] = {"新增": signs["+"], "移除": signs["-"], "修改": signs["~"] + signs[">"]}
@@ -9716,7 +9762,7 @@ def default_config_diff_name() -> str:
 
 
 def config_diff_html(diff: Dict) -> str:
-    """設定比對結果 → 單一 HTML（不連外；密碼已換成代號，只含有改的區塊）。"""
+    """設定比對結果 → 單一 HTML（不連外；密碼已換成代號）。"""
     return fill_page(CONFIGDIFF_HTML, f"設定比對 {datetime.now():%Y-%m-%d}", diff)
 
 
@@ -9751,7 +9797,12 @@ CONFIGDIFF_HTML = r"""<!DOCTYPE html>
   #stats { color: var(--muted); font-size: 13px; flex: 1 1 200px; }
   header label { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; cursor: pointer; }
   header button { border: 1px solid var(--line); border-radius: 8px; background: none; padding: 4px 11px; font-size: 13px; }
-  header button:hover { border-color: var(--accent); color: var(--accent); }
+  header button:hover, #tools button:hover { border-color: var(--accent); color: var(--accent); }
+  #pick { font: inherit; font-size: 13px; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; max-width: 320px; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  header .seg button { border: 0; border-radius: 0; }
+  header .seg button[aria-pressed="true"] { background: var(--accent); color: var(--panel); }
+  [hidden] { display: none !important; }
   main { flex: 1; min-height: 0; display: flex; }
   nav { flex: none; width: 262px; background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; }
   nav input { margin: 10px 10px 8px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg);
@@ -9764,6 +9815,28 @@ CONFIGDIFF_HTML = r"""<!DOCTYPE html>
   .dev span { font-size: 12px; color: var(--muted); }
   .dev[aria-current="true"] span { color: inherit; }
   #view { flex: 1; min-width: 0; overflow: auto; padding: 14px 18px 40px; }
+  #view:focus { outline: none; }
+  /* 完整設定：兩邊放在同一個捲動區，每一列左右對齊；每 200 列一塊，畫面外的先不排版，上萬行也順 */
+  #view.full { padding: 0 0 40px; }
+  #view.full .top { padding: 14px 18px 2px; }
+  #tools { position: sticky; top: 0; z-index: 2; background: var(--panel); border: solid var(--line); border-width: 1px 0; }
+  #tools > div:first-child { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 6px 18px; font-size: 13px; }
+  #tools button { border: 1px solid var(--line); border-radius: 8px; background: none; padding: 3px 11px; }
+  #tools button:disabled { opacity: .45; pointer-events: none; }
+  .cols, .row { display: grid; grid-template-columns: 1fr 1fr; }
+  .cols { font-weight: 600; font-size: 12px; color: var(--muted); background: var(--band); }
+  .cols span { padding: 3px 18px; } .cols span + span, .row > div + div { border-left: 1px solid var(--line); }
+  .chunk { content-visibility: auto; contain-intrinsic-size: auto 3900px; font: 12.5px/1.55 Consolas, "Cascadia Mono", Menlo, "Noto Sans Mono CJK TC", monospace; }
+  .row > div { padding: 0 18px; white-space: pre-wrap; overflow-wrap: anywhere; min-height: 1.55em; }
+  .row.r-add > div:last-child { background: var(--add); color: var(--add-ink); } .row.r-del > div:first-child { background: var(--del); color: var(--del-ink); }
+  .row.r-add > div:first-child, .row.r-del > div:last-child { background: repeating-linear-gradient(135deg, transparent 0 5px, var(--band) 5px 10px); }
+  .row.r-mod > div { background: var(--mod); color: var(--mod-ink); }
+  .row.r-mod > div:first-child mark { background: var(--del-mark); color: inherit; } .row.r-mod > div:last-child mark { background: var(--add-mark); color: inherit; }
+  .row.at > div { box-shadow: inset 0 2px var(--accent), inset 0 -2px var(--accent); }
+  /* 右側的位置條：整份設定裡哪幾處有改，點了直接跳過去 */
+  #map { flex: none; width: 16px; position: relative; background: var(--band); border-left: 1px solid var(--line); }
+  #map button { position: absolute; left: 2px; right: 2px; height: 5px; min-height: 5px; padding: 0; border: 0; border-radius: 2px; background: var(--mod-ink); }
+  #map button.r-add { background: var(--add-ink); } #map button.r-del { background: var(--del-ink); }
   h1 { font-size: 19px; margin: 0; overflow-wrap: anywhere; }
   .meta { color: var(--muted); font-size: 13px; margin: 2px 0 10px; overflow-wrap: anywhere; }
   .note { background: var(--warn-bg); color: var(--warn); border-radius: 8px; padding: 6px 11px; margin: 0 0 8px; font-size: 13px; }
@@ -9787,16 +9860,19 @@ CONFIGDIFF_HTML = r"""<!DOCTYPE html>
   .fold td { padding: 0; } .fold button { width: 100%; border: 0; background: var(--band); color: var(--accent); font-size: 12px; padding: 1px; }
   @media (max-width: 760px) { main { flex-direction: column; } nav { width: auto; max-height: 34vh; border-right: 0; border-bottom: 1px solid var(--line); }
                               #view { padding: 12px 10px 30px; } td, th { padding-left: 6px; padding-right: 6px; } }
-  @media print { html, body { height: auto; } nav, header label, header button { display: none; } main, #view { display: block; overflow: visible; } }
+  @media print { html, body { height: auto; } nav, #map, #tools button, header label, header button, header select { display: none; } main, #view { display: block; overflow: visible; } }
 </style>
 </head>
 <body>
-<header><b>__TITLE__</b><span id="stats"></span>
-  <label><input type="checkbox" id="only"> 只看需注意的改變</label>
+<header><button type="button" id="fold" aria-controls="side" aria-expanded="true">收合清單</button><b>__TITLE__</b>
+  <select id="pick" aria-label="選擇設備"></select><span id="stats"></span>
+  <span class="seg" role="group" aria-label="顯示方式"><button type="button" id="mode-part">只看改變</button><button type="button" id="mode-full">完整設定</button></span>
+  <label id="only-box"><input type="checkbox" id="only"> 只看需注意的改變</label>
   <button type="button" id="theme">深色 / 淺色</button></header>
 <main>
-  <nav><input type="search" id="q" placeholder="搜尋設備或設定內容" aria-label="搜尋設備或設定內容"><div id="list"></div></nav>
-  <div id="view"></div>
+  <nav id="side"><input type="search" id="q" placeholder="搜尋設備或設定內容" aria-label="搜尋設備或設定內容"><div id="list"></div></nav>
+  <div id="view" tabindex="0"></div>
+  <div id="map" hidden></div>
 </main>
 <script type="application/json" id="data">__DATA__</script>
 <script>
@@ -9810,27 +9886,30 @@ CONFIGDIFF_HTML = r"""<!DOCTYPE html>
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
   const same = (r) => r[0] === "=" || r[0] === "…";
   const indent = (r) => { const t = r[2] || r[1]; return t.length - t.trimStart().length; };
-  let current = 0;
+  let current = 0, full = false, spots = [], spot = -1;     // spots：完整設定裡每一處改變的第一列
+
+  // 記住收合與顯示方式（有些環境不能存，不影響使用）
+  const store = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* 不能存就算了 */ } } };
 
   const root = document.documentElement;
   if (matchMedia("(prefers-color-scheme: dark)").matches) root.dataset.theme = "dark";
   $("theme").addEventListener("click", () => { root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark"; });
 
   // 修改的行：標出不同的字（從前後相同的地方往中間夾）
-  function marked(text, other) {
-    const a = text.split(/(\s+)/), b = other.split(/(\s+)/);
+  function marked(text, other, tag) {
+    const a = text.split(/(\s+|,)/), b = other.split(/(\s+|,)/);
     let s = 0, e = 0;
     while (s < a.length && s < b.length && a[s] === b[s]) s++;
     while (e < a.length - s && e < b.length - s && a[a.length - 1 - e] === b[b.length - 1 - e]) e++;
-    const td = el("td");
+    const td = el(tag);
     td.append(a.slice(0, s).join(""), el("mark", "", a.slice(s, a.length - e).join("")), a.slice(a.length - e).join(""));
     return td;
   }
-  function line(r) {
+  function line(r, tag = "tr", cell = "td") {
     const [sign, a, b, note] = r;
-    const tr = el("tr", ROW[sign]);
-    if (sign === "~") tr.append(marked(a, b), marked(b, a));
-    else tr.append(el("td", "", a), el("td", "", b));
+    const tr = el(tag, tag === "tr" ? ROW[sign] : `row ${ROW[sign]}`);
+    if (sign === "~") tr.append(marked(a, b, cell), marked(b, a, cell));
+    else tr.append(el(cell, "", a), el(cell, "", b));
     if (note) tr.lastChild.append(el("small", "", note));
     return tr;
   }
@@ -9854,7 +9933,7 @@ CONFIGDIFF_HTML = r"""<!DOCTYPE html>
       if (j - i > 1) {
         const hidden = rows.slice(i, j), tr = el("tr", "fold"), td = el("td"), b = el("button", "", `顯示中間 ${hidden.length} 行沒有改的設定`);
         td.colSpan = 2; b.type = "button"; td.append(b); tr.append(td); body.append(tr);
-        b.addEventListener("click", () => tr.replaceWith(...hidden.map(line)));
+        b.addEventListener("click", () => tr.replaceWith(...hidden.map((r) => line(r))));
         i = j - 1;
       } else body.append(line(rows[i]));
     }
@@ -9876,22 +9955,76 @@ CONFIGDIFF_HTML = r"""<!DOCTYPE html>
     const q = words();
     return d.sections.filter((s) => (!$("only").checked || s.attention.length) && (!q || hitDevice(d, q) || hitSection(s, q)));
   }
+  // 完整設定：整份 running-config 左右對齊。相同的行資料裡只存文字，有改的行存 [符號, 改前, 改後, 說明]
+  function fullView(d) {
+    const chunks = [], marks = [];
+    let box, last = "=";
+    spots = []; spot = -1;
+    d.full.forEach((r, i) => {
+      if (i % 200 === 0) chunks.push(box = el("div", "chunk"));
+      const row = line(typeof r === "string" ? ["=", r, r, ""] : r, "div", "div");
+      const sign = typeof r === "string" ? "=" : r[0];
+      if (sign !== "=" && last === "=") { spots.push(row); marks.push([i, ROW[sign]]); }      // 連在一起的改變算一處
+      last = sign;
+      box.append(row);
+    });
+    const tools = el("div"), bar = el("div"), cols = el("div", "cols"), count = el("span"), prev = el("button", "", "上一處"), next = el("button", "", "下一處");
+    tools.id = "tools"; count.id = "count"; prev.type = next.type = "button";
+    prev.disabled = next.disabled = !spots.length;
+    prev.addEventListener("click", () => jump(-1)); next.addEventListener("click", () => jump(1));
+    bar.append(prev, next, count);
+    cols.append(el("span", "", `改前（${d.source[0]}）`), el("span", "", `改後（${d.source[1]}）`));
+    tools.append(bar, cols);
+    $("map").replaceChildren(...marks.map(([i, cls], n) => {
+      const b = el("button", cls);
+      b.type = "button"; b.style.top = `${i / d.full.length * 99}%`; b.title = `第 ${n + 1} 處改變`;
+      b.setAttribute("aria-label", b.title);
+      b.addEventListener("click", () => moveTo(n));
+      return b;
+    }));
+    return [tools, ...chunks];
+  }
+  function countText() {
+    $("count").textContent = spots.length ? `${spots.length} 處有改` + (spot >= 0 ? `，目前第 ${spot + 1} 處` : "") + "（按 N / P 跳到下一處 / 上一處）" : "設定沒有改";
+  }
+  function moveTo(n) {
+    if (spots[spot]) spots[spot].classList.remove("at");
+    spot = n;
+    spots[n].classList.add("at");
+    spots[n].scrollIntoView({ block: "center" });
+    spots[n].scrollIntoView({ block: "center" });           // 畫面外的列高度是估計值，排版後再對一次才準
+    countText();
+  }
+  const jump = (step) => { if (spots.length) moveTo(spot < 0 ? (step > 0 ? 0 : spots.length - 1) : (spot + step + spots.length) % spots.length); };
+
   function show() {
     const d = DATA.devices[current], view = $("view");
+    const whole = full && d && d.state !== "無法比對";
+    view.classList.toggle("full", Boolean(whole));
+    $("map").hidden = !whole;
+    $("only-box").hidden = full;
     if (!d) { view.replaceChildren(el("p", "empty", "兩個資料夾都沒有可以比對的設備")); return; }
-    const list = shown(d), c = d.counts;
-    view.replaceChildren(el("h1", "", d.host),
+    const c = d.counts, top = el("div", "top");
+    top.append(el("h1", "", d.host),
       el("p", "meta", [d.type, d.model, d.serial, `改前：${d.files[0] || "—"}`, `改後：${d.files[1] || "—"}`].filter(Boolean).join("｜")),
       ...d.notes.map((n) => el("p", "note", n)));
+    view.replaceChildren(top);
     if (d.state === "無法比對") view.append(el("p", "empty", `無法比對：${d.reason}`));
-    else if (d.state === "沒有改") view.append(el("p", "empty", "設定沒有改"));
+    else if (whole) {
+      view.append(...fullView(d));
+      countText();
+    } else if (d.state === "沒有改") view.append(el("p", "empty", "設定沒有改"));
     else {
-      view.append(el("p", "meta", `${d.sections.length} 個區塊有改：新增 ${c["新增"]} 行、移除 ${c["移除"]} 行、修改 ${c["修改"]} 行` +
-        (list.length < d.sections.length ? `（目前顯示 ${list.length} 個區塊）` : "")), ...list.map(card));
+      const list = shown(d);
+      top.append(el("p", "meta", `${d.sections.length} 個區塊有改：新增 ${c["新增"]} 行、移除 ${c["移除"]} 行、修改 ${c["修改"]} 行` +
+        (list.length < d.sections.length ? `（目前顯示 ${list.length} 個區塊）` : "")));
+      view.append(...list.map(card));
       if (!list.length) view.append(el("p", "empty", "沒有符合目前篩選條件的區塊"));
     }
     view.scrollTop = 0;
   }
+  const info = (d) => d.state === "有改" ? `${d.sections.length} 個區塊有改` + (d.attention ? `，${d.attention} 個需注意` : "") : d.state;
+  function choose(i) { current = i; render(); }
   function render() {
     const q = words();
     $("list").replaceChildren(...DATA.devices.map((d, i) => {
@@ -9899,18 +10032,39 @@ CONFIGDIFF_HTML = r"""<!DOCTYPE html>
       const b = el("button", "dev");
       b.type = "button";
       b.setAttribute("aria-current", String(i === current));
-      const info = d.state === "有改" ? `${d.sections.length} 個區塊有改` + (d.attention ? `，${d.attention} 個需注意` : "") : d.state;
-      b.append(el("strong", "", d.host), el("span", "", info));
-      b.addEventListener("click", () => { current = i; render(); });
+      b.append(el("strong", "", d.host), el("span", "", info(d)));
+      b.addEventListener("click", () => choose(i));
       return b;
     }));
+    $("pick").value = String(current);
+    $("mode-part").setAttribute("aria-pressed", String(!full));
+    $("mode-full").setAttribute("aria-pressed", String(full));
     show();
   }
+  function setSide(open) {
+    $("side").hidden = !open;
+    $("fold").textContent = open ? "收合清單" : "展開清單";
+    $("fold").setAttribute("aria-expanded", String(open));
+  }
+  function setMode(whole) { full = whole; render(); }
+  $("pick").append(...DATA.devices.map((d, i) => { const o = el("option", "", `${d.host}（${info(d)}）`); o.value = String(i); return o; }));
+  $("pick").hidden = !DATA.devices.length;
+  $("pick").addEventListener("change", (e) => choose(Number(e.target.value)));
+  $("fold").addEventListener("click", () => { setSide($("side").hidden); store.set("cfgdiff-side", $("side").hidden ? "0" : "1"); });
+  // 只在使用者按下時才存：開啟頁面時不寫入，才不會蓋掉上次的選擇
+  $("mode-part").addEventListener("click", () => { setMode(false); store.set("cfgdiff-full", "0"); });
+  $("mode-full").addEventListener("click", () => { setMode(true); store.set("cfgdiff-full", "1"); });
+  document.addEventListener("keydown", (e) => {
+    if (!full || e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|SELECT)$/.test(e.target.tagName)) return;
+    const key = e.key.toLowerCase();
+    if (key === "n" || key === "p") { e.preventDefault(); jump(key === "n" ? 1 : -1); }
+  });
   const s = DATA.stats;
   $("stats").textContent = `${s["有改"]} 台有改、${s["沒有改"]} 台沒有改、${s["無法比對"]} 台無法比對`;
   $("q").addEventListener("input", render);
   $("only").addEventListener("change", render);
-  render();
+  setSide(store.get("cfgdiff-side") !== "0" && innerWidth > 760);
+  setMode(store.get("cfgdiff-full") === "1");
 })();
 </script>
 </body>

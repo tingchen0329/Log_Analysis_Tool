@@ -4,7 +4,7 @@
 
 ![Python](https://img.shields.io/badge/Python-3.8%2B-blue?logo=python)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Web-lightgrey)
-![Version](https://img.shields.io/badge/Version-V36-green)
+![Version](https://img.shields.io/badge/Version-V37-green)
 
 ---
 
@@ -135,7 +135,7 @@ python Cisco_Log_Analysis.py <Log資料夾> --all -o 報表.xlsx
 
 👉 **https://tingchen0329.github.io/Log_Analysis_Tool/**
 
-1. 開啟網頁，等右上角顯示「就緒（V36）」。
+1. 開啟網頁，等右上角顯示「就緒（V37）」。
 2. 把 Log 資料夾或檔案拖曳到網頁（或按「選擇資料夾」「選擇檔案」，會一併讀取子資料夾）。
    展開「檔案清單」可取消不要分析的檔案（預設全選；「Select All」全選 ↔ 全不選；按住 Shift 可連續勾選）。
 3. 按「開始分析」→「下載 Excel 報表」（預設同時產出介面健康檢查報表，兩份都可下載）。
@@ -441,14 +441,23 @@ FortiGate 目前不解析鄰居，連線由對端交換器的 LLDP 帶出（Fort
 | FortiGate | 備份設定檔 `.conf`，或 `show full-configuration` |
 | AireOS | `show run-config commands` |
 
+**兩種顯示方式**（右上角切換，會記住上次的選擇）
+
+| 顯示方式 | 內容 |
+|---|---|
+| 只看改變（預設） | 只列有改的區塊，並標出需注意的改變；可用「只看需注意的改變」篩選 |
+| 完整設定 | 整份 running-config 左右對齊、一起捲動，Log 裡的其他指令不顯示。有改的行標色，按「上一處 / 下一處」（或鍵盤 P / N）跳到改變的地方，也可以點右側的位置條 |
+
+左邊的設備清單可以按「收合清單」收起來；上方選單隨時可以換設備。
+
 **比對方式**
 
 - **配對**：先看序號，再看 Hostname。Stack / HA 只要有一台序號相同就算同一台，所以改 Hostname、更換成員都配得到；序號全部不同時會提醒「可能已換機」。
 - **以區塊為單位**：interface、vlan、router 等同名區塊互相比，區塊換位置不算改變；ACL、prefix-list、防火牆規則會另外檢查順序。
 - **VLAN 清單先展開再比**：NX-OS 的 VLAN 清單太長會折成好幾行，多一個 VLAN 後面全部移位；這裡只會列出「新增 VLAN x」。`switchport trunk allowed vlan add` 也會先合併。
-- **不列入比對**：產生時間、註解，以及 FortiGate 的 ENC 密碼與私鑰（[沒改設定時每次匯出也會不同](https://community.fortinet.com/t5/FortiGate/Technical-Tip-Constant-changing-of-password-and-encrypted/ta-p/258874)）。
+- **不列入比對**：產生時間、註解（完整設定也不顯示），以及 FortiGate 的 ENC 密碼與私鑰（[沒改設定時每次匯出也會不同](https://community.fortinet.com/t5/FortiGate/Technical-Tip-Constant-changing-of-password-and-encrypted/ta-p/258874)）。
 - **需注意**：標出會影響連線、管理或安全的改變，例如埠啟用 / 關閉、埠的 VLAN、STP、IP 位址、路由、ACL、帳號、SNMP。
-- **密碼**：密碼、SNMP community、金鑰都換成代號（`<密碼1>`），看得出有沒有改，但結果裡沒有原文。HTML 仍有 IP、VLAN 與設備名稱，請當成客戶資料保管。
+- **密碼**：密碼、SNMP community、金鑰都換成代號（`<密碼1>`），看得出有沒有改，但結果裡沒有原文。HTML 裡有整份設定（IP、VLAN、設備名稱、規則），請當成客戶資料保管。
 - **提醒**：設定可能沒收完整、同一份 Log 有兩次 `show running-config`（採用最後一份）、同一台有兩份 Log 時，會在畫面上註明。
 
 ## Log 收集指令
@@ -665,7 +674,7 @@ tests/compare_versions.py      新舊版本回歸比對（用真實 Log 在本�
 tests/test_robustness.py       穩定性單元測試：雜訊、壞掉的數字、單一欄位失敗、主控台編碼
 tests/test_gui.py              GUI 測試：用真的視窗跑完五種功能與出錯情況（沒有畫面時略過）
 tests/fuzz_logs.py             壞 Log 測試：把合成 Log 隨機弄壞，找出會當機 / 卡住的地方
-tests/browser_check.py         拓樸圖的瀏覽器檢查（需要 playwright）
+tests/browser_check.py         拓樸圖與設定比對頁面的瀏覽器檢查（需要 playwright）
 tools/maintain.py              每週維護檢查：一個指令跑完全部檢查
 web/index.html                 網頁版介面
 web/worker.js                  網頁版 Module Web Worker（Pyodide 執行 Python）

@@ -10,7 +10,7 @@
   3. 單元測試：每次用不同的順序、時區、雜湊種子、日期重複跑，找出「有時候會失敗」的測試
      GUI：用真的視窗跑完五種功能與出錯情況
   4. 壞 Log 測試：tests/fuzz_logs.py（當機、吞掉的例外、超長單行卡住）
-  5. 拓樸圖：tests/browser_check.py（用瀏覽器實際操作）
+  5. 拓樸圖與設定比對頁面：tests/browser_check.py（用瀏覽器實際操作）
   6. 網頁版：組出網站並跑煙霧測試
 
 少了選用工具（pyflakes、playwright、node、faketime、xvfb-run）時略過該項並標示，不算失敗。
