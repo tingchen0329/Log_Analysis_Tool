@@ -497,7 +497,7 @@
     </div>
     <div class="chips" id="chips-topology"></div>
     <iframe class="topo-frame" id="topo-frame" title="網路拓樸圖"></iframe>
-    <p class="hint-left">下載的 HTML 不需網路、不需安裝，雙擊就能用瀏覽器開啟，可直接寄給同事或附在維護報告。</p>
+    <p class="hint-left">下載的 HTML 不需網路、不需安裝，雙擊就能用瀏覽器開啟，可直接寄給同事或附在維護報告。Log 看不到的設備與連線，按圖上方的「編輯」自己補上。</p>
   </section>
   </div>
 
@@ -1294,10 +1294,23 @@
     $("result-topology").classList.add("show");
     $("result-topology").scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
-  $("open-topology").addEventListener("click", () => { if (topoUrl) window.open(topoUrl, "_blank", "noopener"); });
+  // 在頁內編輯過拓樸圖：下載與另開視窗都要拿到編輯後的內容
+  const topoEdit = () => $("topo-frame").contentWindow.topoEdit;
+  function freshTopology() {
+    const html = topoEdit() && topoEdit().html();
+    if (!html) return;
+    URL.revokeObjectURL(topoUrl);
+    topoUrl = $("download-topology").href = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+  }
+  $("download-topology").addEventListener("click", () => { freshTopology(); if (topoEdit()) topoEdit().saved(); });
+  $("open-topology").addEventListener("click", () => { freshTopology(); if (topoUrl) window.open(topoUrl, "_blank", "noopener"); });
   $("run-topology").addEventListener("click", async () => {
     const chosen = chosenEntries();
     if (!ready || running || !chosen.length) return;
+    if (topoEdit() && topoEdit().unsaved()) {
+      if (!confirm("拓樸圖有還沒儲存的編輯，重新解析會清掉。要繼續嗎？")) return;
+      topoEdit().saved();                          // 已經確認過，換掉內嵌頁時不要再問一次
+    }
     running = true;
     job = "topology";
     updateRunButton();

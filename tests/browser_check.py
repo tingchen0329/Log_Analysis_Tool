@@ -10,6 +10,7 @@
   - 點設備 → 畫面置中、縮放不變、資訊卡沒有超出邊界
   - 拖曳 → 復原 / 重做 / 重新排列；換版面、篩選、只看這台、改層級都可以復原
   - 方向鍵、搜尋、清單、匯出 SVG，過程中沒有任何 JavaScript 錯誤
+拓樸圖編輯：拉線、加設備、加註解、刪除、復原 / 重做；儲存後換視窗大小重開、套用到新的圖，內容都要相同
 設定比對：收合清單、換設備、兩種顯示方式、跳到上一處 / 下一處改變、左右對齊、位置條、匯出
 """
 import argparse
@@ -222,6 +223,148 @@ def check(p, shots):
     p.ok("沒有 JavaScript 錯誤", not p.errors, p.errors[:3])
 
 
+CARD = """(name) => { const g = [...document.querySelectorAll("#svg .s-node")].find((e) => e.querySelector("title").textContent.startsWith(name + "\\n"));
+  const r = g.querySelector(".s-card").getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }"""
+SCENE = """() => [...document.querySelectorAll("#svg .s-node, #svg .s-noteg, #svg .s-w")].map((e) => e.textContent + (e.getAttribute("transform") || e.getAttribute("d"))).sort().join("|")"""
+
+
+def check_edit(ctx, folder):
+    """拓樸圖編輯：拉線、加設備、加註解、刪除、復原；存成 HTML 後換視窗大小重開、套用到新的圖，內容都要一樣。"""
+    path = os.path.join(folder, "edit.html")
+    topo = cla.analyze_topology(os.path.join(HERE, "fixtures", "topology"), log=lambda _m: None)
+    cla.write_topology_html(path, topo)
+    page = ctx.new_page()
+    page.add_init_script("delete window.showSaveFilePicker")      # 選檔視窗不能自動操作：測下載的那條路
+    page.on("dialog", lambda d: d.accept())
+    p = Page(page, path)
+    mouse, before = page.mouse, page.evaluate(SCENE)
+
+    def tap(name):
+        mouse.click(*page.evaluate(CARD, name))
+
+    page.click("#edit-btn")
+    page.click("#fit")
+    stay = page.evaluate(CARD, "TOPO-CORE")
+    page.click("[data-tool=device]")
+    box = page.locator("#svg").bounding_box()
+    spot = (box["x"] + 60, box["y"] + 200)
+    mouse.click(*spot)
+    page.keyboard.type("ISP<b>&</script>")                       # 名稱含 HTML 字元，存檔後不能弄壞頁面
+    page.keyboard.press("Tab")
+    page.keyboard.press("Escape")
+    page.keyboard.press("Escape")
+    name = "ISP<b>&</script>"
+    page.click("[data-tool=link]")
+    tap(name)
+    tap("TOPO-CORE")
+    p.ok("編輯：拉線後開啟表單", page.inner_text("#panel h3") == "手動連線")
+    page.select_option("#panel select", "lag")
+    page.fill('#panel [aria-label="Po 編號"] >> nth=0', "Po9")
+    page.fill('#panel [aria-label="Port"] >> nth=0', "Gi0/1, Gi0/2")
+    page.fill('#panel [aria-label="標在線上"]', "DEMO-LINE")
+    page.keyboard.press("Escape")
+    page.keyboard.press("Escape")
+    p.ok("編輯：線上有 Po、條數與說明", "Po9 ×2 · DEMO-LINE" in page.text_content("#svg"))
+    now = [page.evaluate(CARD, "TOPO-CORE"), page.evaluate(CARD, name)]
+    p.ok("編輯：拉線時其他設備與手動擺的位置不動", all(abs(a - b) < 1.5 for q, w in zip(now, (stay, spot)) for a, b in zip(q, w)), [now, stay, spot])
+    # Log 裡沒有連線的設備：接上線後排進存取層；同一個 Po 接兩台 = vPC
+    page.click("[data-tool=link]")
+    for x in ("TOPO-C1300", "TOPO-DIST-A", "TOPO-C1300", "TOPO-DIST-B"):
+        tap(x)
+        if x.startswith("TOPO-DIST"):
+            page.select_option("#panel select", "lag")
+            page.fill('#panel [aria-label="Po 編號"] >> nth=0', "Po1")
+            page.keyboard.press("Tab")
+    page.keyboard.press("Escape")
+    page.keyboard.press("Escape")
+    p.ok("編輯：同一個 Po 接兩台畫成 vPC", page.locator("#svg .s-w.manual.vpc").count() == 2, page.locator("#svg .s-w.manual").count())
+    p.ok("編輯：接上線後不再列在沒有連線的設備", "沒有連線的設備" not in page.text_content("#svg"))
+    # 註解：跟著設備的在每個版面都有；放在空白處的只在目前版面
+    page.click("[data-tool=note]")
+    tap("TOPO-FW")
+    page.keyboard.type("第一行\n第二行")
+    page.keyboard.press("Escape")
+    page.keyboard.press("Escape")
+    page.click("[data-tool=note]")
+    mouse.click(box["x"] + 60, box["y"] + 420)
+    page.keyboard.type("空白處的註解")
+    page.keyboard.press("Escape")
+    page.keyboard.press("Escape")
+    for key in LAYOUTS:
+        p.layout(key)
+        p.ok(f"編輯 {key}：註解數", page.locator("#svg .s-note").count() == (2 if key == "tier" else 1))
+        p.ok(f"編輯 {key}：手動連線都有畫", page.locator("#svg .s-w.manual").count() >= 3)
+        p.geometry(key, "編輯後")
+    p.layout("tier")
+    page.click("#list-btn")
+    p.ok("編輯：清單列出手動連線", "手動加上的連線：DEMO-LINE" in page.inner_text("#panel"))
+    page.keyboard.press("Escape")
+    after = page.evaluate(SCENE)
+    with page.expect_download() as d:
+        page.click("#save-btn")
+    saved = os.path.join(folder, "saved.html")
+    d.value.save_as(saved)
+    p.ok("編輯：儲存後不再提醒未儲存", not page.evaluate("topoEdit.unsaved()"))
+    # 換視窗大小重開：排版與內容都要相同，而且可以繼續編輯
+    small = ctx.new_page()
+    small.set_viewport_size({"width": 1100, "height": 620})
+    q = Page(small, saved)
+    p.ok("編輯：重開後內容相同", small.evaluate(SCENE) == after)
+    with small.expect_download() as d:
+        small.click("#svg-btn")
+    with open(d.value.path(), encoding="utf-8") as f:
+        svg = f.read()
+    p.ok("編輯：SVG 有手動加的內容", "DEMO-LINE" in svg and "第二行" in svg and "var(--" not in svg)
+    small.click("#edit-btn")
+    small.mouse.click(*small.evaluate(CARD, name))
+    small.click('#panel button:has-text("刪除設備")')
+    p.ok("編輯：刪除設備會一起刪掉它的線", name not in small.text_content("#svg") and "DEMO-LINE" not in small.text_content("#svg"))
+    # 套用到新的圖；選錯檔案要說明，不能當掉
+    fresh = ctx.new_page()
+    n = Page(fresh, path)
+    fresh.click("#edit-btn")
+    fresh.set_input_files("#import-file", path)
+    fresh.wait_for_function("document.getElementById('edit-tip').textContent.includes('沒有編輯過的內容')")
+    fresh.set_input_files("#import-file", saved)
+    fresh.wait_for_function("document.getElementById('edit-tip').textContent.includes('已套用')")
+    p.ok("編輯：套用舊圖的編輯", fresh.evaluate(SCENE) == after)
+    # Chrome / Edge 可以直接寫回檔案：第一次選檔，之後不再詢問；按取消不能當成已儲存
+    fresh.evaluate("""() => { window.asked = 0; window.showSaveFilePicker = async () => {
+      if (!window.asked++) throw new DOMException("cancel", "AbortError");
+      return { name: "map.html", createWritable: async () => ({ write: async (x) => { window.wrote = x; }, close: async () => {} }) }; }; }""")
+    fresh.click("#save-btn")
+    n.ok("編輯：取消選檔仍算未儲存", fresh.evaluate("topoEdit.unsaved()"))
+    for _ in range(2):
+        fresh.click("#save-btn")
+        fresh.wait_for_function("document.getElementById('edit-tip').textContent.includes('map.html')")
+    p.ok("編輯：直接更新原本的檔案", not n.failed and fresh.evaluate("window.asked") == 2 and "DEMO-LINE" in fresh.evaluate("window.wrote")
+         and not fresh.evaluate("topoEdit.unsaved()"))
+    # 復原到底回到原本的圖，再全部重做
+    while page.is_enabled("#undo"):
+        page.click("#undo")
+    p.ok("編輯：復原到底", page.evaluate(SCENE) == before)
+    while page.is_enabled("#redo"):
+        page.click("#redo")
+    p.ok("編輯：全部重做", page.evaluate(SCENE) == after)
+    p.ok("編輯：沒有 JavaScript 錯誤", not (p.errors + q.errors + n.errors), (p.errors + q.errors + n.errors)[:3])
+    # 沒有任何設備的圖：不能當掉，也可以自己加設備
+    empty = os.path.join(folder, "empty.html")
+    cla.write_topology_html(empty, cla.build_topology([]))
+    blank, errors = ctx.new_page(), []
+    blank.on("pageerror", lambda e: errors.append(str(e)))
+    blank.goto("file://" + empty)
+    blank.fill("#q", "x")
+    blank.click("#fit")
+    blank.fill("#q", "")
+    blank.click("#edit-btn")
+    blank.click("[data-tool=device]")
+    blank.mouse.click(700, 500)
+    p.ok("編輯：空的圖可以加設備", blank.locator("#svg .s-node").count() == 1 and not errors, errors[:2])
+    for x in (page, small, fresh, blank):
+        x.close()
+    return p
+
+
 def check_config_place(ctx, ok, errors):
     """位置條：藍色方塊跟著捲動、拖曳可以移動、下一處從目前位置往後找。用 3,000 行的設定，超過一個畫面才測得到。"""
     lines = [x for n in range(1, 1001) for x in (f"interface Vlan{n}", f"  description SITE-{n}", "  no shutdown")]
@@ -374,10 +517,11 @@ def main():
         ctx = browser.new_context(viewport={"width": 1900, "height": 960}, reduced_motion="reduce", accept_downloads=True)
         p = Page(ctx.new_page(), path)
         check(p, args.shots)
+        e = check_edit(ctx, d)
         count, failed = check_config_diff(ctx, os.path.join(d, "config.html"))
         browser.close()
-    print(f"拓樸圖：{p.count} 項檢查、{len(p.failed)} 項失敗；設定比對：{count} 項檢查、{len(failed)} 項失敗")
-    return 1 if p.failed or failed else 0
+    print(f"拓樸圖：{p.count} 項檢查、{len(p.failed)} 項失敗；拓樸圖編輯：{e.count} 項檢查、{len(e.failed)} 項失敗；設定比對：{count} 項檢查、{len(failed)} 項失敗")
+    return 1 if p.failed or e.failed or failed else 0
 
 
 if __name__ == "__main__":

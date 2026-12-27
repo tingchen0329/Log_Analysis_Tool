@@ -54,9 +54,9 @@
 # 改完執行 python tools/maintain.py（語法、沒用的程式碼、單元測試、壞 Log 測試一次檢查完）。
 #
 # 版本：見 APP_VERSION；各版本改了什麼見 CHANGELOG.md
-# V38 重點（設定比對的操作與匯出）：
-#   - 完整設定右側的位置條以藍色方塊標出目前看到哪裡；設備清單改用搜尋欄旁的 << / >> 收合
-#   - 結果頁可以選設備匯出成 Excel、PDF 或 HTML
+# V39 重點（拓樸圖可以編輯）：
+#   - 拓樸圖按「編輯」可以拉線、加設備、加註解，存回 HTML 後能繼續改；重新解析後可以套用舊圖的編輯
+#   - 設定比對右側的目前位置改成一條藍線，不擋住有改的標記
 # =============================================================================
 
 
@@ -98,7 +98,7 @@ except ImportError:                                   # pragma: no cover
 # 1. 全域常數
 # ==============================================================================
 
-APP_VERSION = "V38"
+APP_VERSION = "V39"
 MARK = "○"                       # Stack / HA 非首列「與首列共用」標記
 
 # ── Syslog：擷取等級 0~4（保留時間戳記），並排除雜訊 ─────────────────────────
@@ -6228,12 +6228,12 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
           --accent:#2563c9; --hl:#e8890c; --shadow:0 6px 24px rgba(16,24,40,.12);
           --firewall:#d9480f; --router:#7048e8; --wan:#96700b; --core:#4338ca; --dist:#1f6fd0; --access:#46708a;
           --wlc:#0b7a6b; --ap:#2b8a3e; --phone:#c2670a; --host:#6c757d; --other:#8b7355; --mac:#8c95a5;
-          --single:#8793a8; --lag:#1f6fd0; --vpc:#9333c9; --warn:#e03e1a; color-scheme: light; }
+          --single:#8793a8; --lag:#1f6fd0; --vpc:#9333c9; --warn:#e03e1a; --device:#5f6b7a; --note:#fff3c4; --note-line:#b98900; color-scheme: light; }
   [data-theme="dark"] { --bg:#10141b; --panel:#1a202a; --ink:#e6e9ef; --muted:#9aa5b8; --line:#364052; --band:#161c26;
           --accent:#74abff; --hl:#ffd43b; --shadow:0 6px 24px rgba(0,0,0,.45);
           --firewall:#ff8a5b; --router:#b197fc; --wan:#e0b84c; --core:#a5a2ff; --dist:#6ea8fe; --access:#8fb8cf;
           --wlc:#4fd1bd; --ap:#69db7c; --phone:#ffb366; --host:#adb5bd; --other:#cdb591; --mac:#8590a3;
-          --single:#66748a; --lag:#5b9bff; --vpc:#cf8dfb; --warn:#ff7a55; color-scheme: dark; }
+          --single:#66748a; --lag:#5b9bff; --vpc:#cf8dfb; --warn:#ff7a55; --device:#b4bfcc; --note:#3d3413; --note-line:#e3bd4d; color-scheme: dark; }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink);
                font: 14px/1.5 "Segoe UI", "Microsoft JhengHei", "PingFang TC", "Noto Sans TC", "Noto Sans CJK TC", system-ui, sans-serif; }
@@ -6248,8 +6248,14 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
   .tools button:last-child { border-right: 0; }
   .tools button:hover:not(:disabled) { color: var(--accent); background: var(--band); }
   .tools button:disabled { opacity: .4; cursor: default; }
-  input[type=search] { width: 220px; padding: 5px 10px; border-radius: 8px; border: 1px solid var(--line);
+  input[type=search] { width: 190px; padding: 5px 10px; border-radius: 8px; border: 1px solid var(--line);
                        background: var(--bg); color: var(--ink); font: inherit; font-size: 13px; }
+  [hidden] { display: none !important; }
+  #edit-bar { flex: none; display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; padding: 6px 12px; background: var(--accent); color: var(--panel); font-size: 13px; font-weight: 600; }
+  #edit-bar button { font: inherit; border: 1.5px solid currentColor; border-radius: 8px; background: none; color: inherit; padding: 3px 11px; cursor: pointer; }
+  #edit-bar button:hover, #edit-bar button[aria-pressed="true"] { background: var(--panel); color: var(--accent); }
+  #edit-tip { flex: 1 1 260px; }
+  .tools button.on { background: var(--accent); color: var(--panel); }
   main { flex: 1; min-height: 0; display: flex; }
   #side { flex: none; width: 226px; overflow: auto; background: var(--panel); border-right: 1px solid var(--line); }
   #side.hide { display: none; }
@@ -6292,7 +6298,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
   #float { position: absolute; left: 10px; top: 10px; z-index: 3; display: flex; gap: 6px; }
   #stage { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
   #svg { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; user-select: none; }
-  #svg.panning { cursor: grabbing; }
+  #svg.panning { cursor: grabbing; } #svg.placing, #svg.placing .s-node, #svg.placing .s-hit { cursor: crosshair; }
   .s-band { fill: var(--band); }
   .s-lane { fill: var(--c); fill-opacity: .16; } .s-lanebar { fill: var(--c); }
   .s-zone { fill: var(--c); fill-opacity: .05; stroke: var(--c); stroke-opacity: .55; stroke-width: 1.4; }
@@ -6315,6 +6321,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
   .s-w.mgmt { stroke: var(--wlc); stroke-width: 1.3; stroke-dasharray: 2 4; }
   .s-w.warn { stroke: var(--warn); }
   .s-w.oneside { stroke-dasharray: 7 5; }
+  .s-w.manual, .s-node.manual .s-card { stroke-dasharray: 14 4 3 4; }
   .s-hit { fill: none; stroke: transparent; stroke-width: 13; cursor: pointer; }
   .s-w.ka { stroke: var(--vpc); stroke-width: 1.6; stroke-dasharray: 5 4; }
   .s-ring { fill: none; stroke: var(--lag); stroke-width: 2.4; }
@@ -6333,7 +6340,11 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
   .s-badge { fill: var(--c); } .s-badgetext { font-size: 10px; font-weight: 700; fill: var(--panel); }
   .s-pill { font-size: 11.5px; font-weight: 600; fill: var(--c); }
   .s-node.sel .s-card { stroke: var(--hl); stroke-width: 3; }
-  .s-node.match .s-card { stroke: var(--hl); stroke-width: 3; }
+  .s-node.match .s-card, .s-node.pick .s-card { stroke: var(--hl); stroke-width: 3; }
+  .s-note { fill: var(--note); stroke: var(--note-line); stroke-width: 1.2; }
+  .s-notetext { font-size: 13px; fill: var(--ink); }
+  .s-noteline { fill: none; stroke: var(--note-line); stroke-width: 1.4; stroke-dasharray: 3 3; }
+  .editing .s-noteg { cursor: move; }
   .s-dim { opacity: .2; } .s-t.s-dim { opacity: 0; }
   .hot .s-w, .s-ring.hot { stroke: var(--hl); } .s-t.hot { fill: var(--ink); font-weight: 600; }
   .s-hlring { fill: none; stroke: var(--hl); stroke-width: 2.8; pointer-events: none; }
@@ -6357,12 +6368,17 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
   #panel .note { color: var(--warn); font-size: 12px; } #panel .info { color: var(--muted); font-size: 12px; }
   #panel .text { font-size: 13px; margin: 4px 0 8px; }
   #panel .actions { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; align-items: center; }
+  #panel .form { display: grid; grid-template-columns: auto 1fr; gap: 6px 9px; align-items: center; margin: 6px 0 10px; font-size: 12.5px; }
+  #panel .form b { grid-column: 1 / -1; margin-top: 4px; overflow-wrap: anywhere; }
+  #panel .form input, #panel .form select, #panel .form textarea { width: 100%; min-width: 0; font: inherit; font-size: 13px; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 4px 8px; }
+  #panel .form textarea { grid-column: 1 / -1; min-height: 92px; resize: vertical; }
+  button.btn.del { color: var(--warn); }
   #panel a.go { color: var(--accent); cursor: pointer; text-decoration: underline; }
   #legend { flex: none; display: flex; flex-wrap: wrap; gap: 2px 16px; padding: 5px 14px; font-size: 12px; color: var(--muted);
             background: var(--panel); border-top: 1px solid var(--line); align-items: center; }
   #legend span { display: inline-flex; align-items: center; gap: 6px; }
   #legend svg { display: block; flex: none; }
-  .empty { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; color: var(--muted); text-align: center; padding: 20px; }
+  .empty { position: absolute; inset: 0; pointer-events: none; display: none; align-items: center; justify-content: center; color: var(--muted); text-align: center; padding: 20px; }
   @media (max-width: 760px) { #panel { top: auto; bottom: 8px; max-height: 60%; } input[type=search] { width: 150px; } #legend { display: none; } main { position: relative; } #side { position: absolute; inset: 0 auto 0 0; z-index: 5; box-shadow: var(--shadow); } }
 </style>
 </head>
@@ -6372,8 +6388,14 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
   <input type="search" id="q" placeholder="搜尋名稱 / IP / 序號 / MAC" aria-label="搜尋設備">
   <div class="tools" role="group" aria-label="復原"><button type="button" id="undo" title="復原上一個動作，畫面縮放不變（Ctrl+Z）" disabled>↶ 復原</button><button type="button" id="redo" title="重做（Ctrl+Y）" disabled>↷ 重做</button></div>
   <div class="tools" role="group" aria-label="檢視"><button type="button" id="fit" title="縮放到看得到整張圖">全部顯示</button><button type="button" id="relayout" title="清掉手動拖曳的位置與層級調整，畫面縮放不變">重新排列</button></div>
-  <div class="tools" role="group" aria-label="輸出"><button type="button" id="list-btn">清單</button><button type="button" id="svg-btn">匯出 SVG</button></div>
+  <div class="tools" role="group" aria-label="輸出"><button type="button" id="edit-btn" aria-pressed="false" title="補上 Log 看不到的設備、連線與註解">編輯</button><button type="button" id="list-btn">清單</button><button type="button" id="svg-btn">匯出 SVG</button></div>
 </header>
+<div id="edit-bar" hidden>
+  <button type="button" data-tool="link">拉線</button><button type="button" data-tool="device">加設備</button><button type="button" data-tool="note">加註解</button>
+  <span id="edit-tip" aria-live="polite"></span>
+  <button type="button" id="import-btn" title="把以前存的拓樸圖 HTML 裡的位置、連線與註解，套到這次的圖上">套用舊圖的編輯</button><button type="button" id="save-btn">儲存 HTML</button>
+  <input type="file" id="import-file" accept=".html,.htm" hidden>
+</div>
 <main>
   <nav id="side" aria-label="版面與顯示設定"></nav>
   <div id="stage">
@@ -6388,10 +6410,11 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
 <script>
 (() => {
   "use strict";
-  const D = JSON.parse(document.getElementById("topo-data").textContent);
+  const RAW = document.getElementById("topo-data").textContent, D = JSON.parse(RAW);
+  const BLANK = document.documentElement.cloneNode(true);      // 還沒畫上內容的頁面：儲存 HTML 時換掉資料再存
   const NS = "http://www.w3.org/2000/svg";
   const CAT = { firewall: "防火牆", router: "路由器", wan: "邊界 / WAN 交換器", core: "核心 / Spine", dist: "匯聚 / Leaf", access: "存取交換器",
-                wlc: "無線控制器", ap: "AP", phone: "IP 電話", host: "伺服器 / 終端", other: "其他", mac: "只有 MAC（無法識別）" };
+                wlc: "無線控制器", ap: "AP", phone: "IP 電話", device: "其他設備", host: "伺服器 / 終端", other: "其他", mac: "只有 MAC（無法識別）" };
   const PILL = { ap: "AP", phone: "電話", host: "終端", other: "其他", mac: "MAC" };
   const ENDS = ["ap", "phone", "host", "other", "mac"];
   const TIERS = ["edge", "core", "dist", "access"];
@@ -6408,6 +6431,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     firewall: "M3 5h14v10H3zM3 8.3h14M3 11.7h14M7 5v3.3M12 5v3.3M9.5 8.3v3.4M5 11.7V15M14.5 11.7V15",
     router: "M10 3.5a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13M10 6v8M6 10h8M8.4 7.6 10 6l1.6 1.6M8.4 12.4 10 14l1.6-1.6",
     switch: "M2.5 6h15v8h-15zM5.5 9h7l-1.6-1.6M14.5 11h-7l1.6 1.6",
+    device: "M4 3.5h12v5H4zM4 11.5h12v5H4zM6.5 6h1M6.5 14h1",
     wlc: "M3 11h14v5H3zM10 11V6M7 4.2a4.3 4.3 0 0 1 6 0M5.3 2.6a6.8 6.8 0 0 1 9.4 0M6 13.5h1M9 13.5h1",
   };
   const $ = (id) => document.getElementById(id);
@@ -6446,10 +6470,14 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", syncTheme);
 
   // ── 資料與狀態 ──
-  const nodes = D.nodes, byId = new Map(nodes.map((n) => [n.id, n])), links = D.links, mgmtN = sum(links.filter((l) => l.mgmt), (l) => l.ports.length);
-  nodes.forEach((n) => { n.tier0 = n.tier; });
+  // nodes / links = Log 解析出來的 + 手動加上的（排在後面，由 sync() 放進來）
+  const nodes = D.nodes.slice(), byId = new Map(nodes.map((n) => [n.id, n])), links = D.links.slice(), mgmtN = sum(links.filter((l) => l.mgmt), (l) => l.ports.length);
+  nodes.forEach((n) => { n.tier0 = n.raw = n.tier; });
   const cat = (n) => (n.role !== "switch" ? n.role : n.tier === "edge" ? "wan" : n.tier || "access");
-  const S = { layout: "tier", off: new Set(ENDS), src: new Set(), cross: null, mgmt: false, focus: "", moves: {} };
+  const S = { layout: "tier", off: new Set(ENDS), src: new Set(), cross: null, mgmt: false, focus: "", moves: {}, size: null };       // size：排版用的畫面大小，開始編輯後固定，換電腦開啟時手動擺的位置才不會跑掉
+  const E = { nodes: [], links: [], notes: [] };    // 手動加上的內容；清單只整份換掉、不直接改，復原時才能放回舊的
+  const lk = () => S.layout + (S.focus ? "@" + S.focus : "");              // 「只看這台」另外排版，拖曳的位置分開記
+  const pinKey = (id) => lk() + "|" + id;
   const KEY = "nat-topology-view";                 // 只記版面與類別開關，不存任何設備資料
   try {
     const old = JSON.parse(localStorage.getItem(KEY) || "{}");
@@ -6460,8 +6488,15 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
 
   // ── 復原 / 重做：每個動作前先記下狀態；只拖曳設備時復原不動縮放，換版面 / 篩選則回到當時的畫面 ──
   const past = [], future = [];
-  const snap = () => ({ layout: S.layout, off: [...S.off], src: [...S.src], cross: S.cross, mgmt: S.mgmt, focus: S.focus, moves: { ...S.moves },
-                        tiers: nodes.filter((n) => n.tier !== n.tier0).map((n) => [n.id, n.tier]), view: { ...view } });
+  const tiers = () => nodes.filter((n) => n.tier !== n.tier0).map((n) => [n.id, n.tier]);
+  const state = () => ({ layout: S.layout, off: [...S.off], src: [...S.src], cross: S.cross, mgmt: S.mgmt, focus: S.focus, moves: { ...S.moves }, size: S.size, tiers: tiers(), add: { ...E } });
+  const snap = () => ({ ...state(), view: { ...view } });
+  function load(x) {
+    Object.assign(S, { layout: x.layout, off: new Set(x.off), src: new Set(x.src), cross: x.cross, mgmt: x.mgmt, focus: x.focus, moves: { ...x.moves }, size: x.size });
+    Object.assign(E, x.add); sync();
+    const t = new Map(x.tiers);
+    nodes.forEach((n) => { n.tier = t.has(n.id) ? t.get(n.id) : n.tier0; });
+  }
   const base = (x) => JSON.stringify([x.layout, x.off.filter((c) => !ENDS.includes(c)).sort(), x.src, x.focus, x.tiers]);
   function mark() { stopGlide(true); past.push(snap()); if (past.length > 200) past.shift(); future.length = 0; moved = ""; }
   function restore(from, to) {
@@ -6469,16 +6504,14 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     stopGlide(true);
     const cur = snap(), x = from.pop();
     to.push(cur); moved = "";
-    Object.assign(S, { layout: x.layout, off: new Set(x.off), src: new Set(x.src), cross: x.cross, mgmt: x.mgmt, focus: x.focus, moves: { ...x.moves } });
-    const t = new Map(x.tiers);
-    nodes.forEach((n) => { n.tier = t.has(n.id) ? t.get(n.id) : n.tier0; });
+    load(x);
     save(); draw(false);
     if (base(cur) !== base(x)) { Object.assign(view, x.view); applyView(); }      // 版面 / 篩選不同：回到當時的畫面；只是拖曳：縮放不動
     select(selected && selected.node && cardOf(selected.node.id) ? selected : null);
   }
   const histUI = () => { $("undo").disabled = !past.length; $("redo").disabled = !future.length; };
-  // 先記下狀態再改；refit = 重新縮放到整張圖，keep = 保留手動拖曳的位置
-  function change(fn, { refit = true, keep = false } = {}) { mark(); fn(); if (!keep) S.moves = {}; save(); if (refit) select(null); draw(refit); }
+  // 先記下狀態再改；refit = 重新縮放到整張圖。拖曳過的位置一律保留，只有「重新排列」會清掉
+  function change(fn, { refit = true } = {}) { mark(); fn(); save(); if (refit) select(null); redraw(refit); }
   let selected = null, query = "", scene = null;
   const view = { x: 0, y: 0, k: 1 };
   const other = (l, id) => (l.a === id ? l.b : l.a);
@@ -6486,7 +6519,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
   const notesOf = (l) => l.ports.flatMap((p) => p.notes);
   const pairOf = (id) => D.pairs.find((p) => p.a === id || p.b === id);
   const isEdge = (id) => byId.get(id).tier === "edge";
-  const isPeer = (l) => D.pairs.some((p) => (p.a === l.a && p.b === l.b) || (p.a === l.b && p.b === l.a));
+  const isPeer = (l) => !l.manual && D.pairs.some((p) => (p.a === l.a && p.b === l.b) || (p.a === l.b && p.b === l.a));
 
   function linkKind(ls) {                          // 一組連線的類型：vpc / lag / single
     const bs = ls.flatMap((l) => l.bundles);
@@ -6495,7 +6528,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
   }
   const lineCls = (ls, extra = "") => {
     const ps = ls.flatMap((l) => l.ports);
-    return ["s-w", linkKind(ls), extra, ps.some((p) => p.notes.length) ? "warn" : "", ps.every((p) => !p.both && !p.nodata) ? "oneside" : ""].filter(Boolean).join(" ");
+    return ["s-w", linkKind(ls), extra, ps.some((p) => p.notes.length) ? "warn" : "", ps.every((p) => !p.both && !p.nodata) ? "oneside" : "", ls.length && ls.every((l) => l.manual) ? "manual" : ""].filter(Boolean).join(" ");
   };
   function linkText(l) {                           // 線上的文字：Po10 ⇄ Po1 LACP ×2
     const parts = l.bundles.filter(isLag).map((b) => {
@@ -6504,7 +6537,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     });
     const single = l.bundles.filter((b) => !isLag(b)).length;
     if (single > 1) parts.push(`${single} 條`);
-    return parts.join("、");
+    return [parts.join("、"), l.text].filter(Boolean).join(" · ");
   }
   function uplink(n, ls) {                         // 存取交換器卡片上的上行摘要
     const ports = sum(ls, (l) => l.ports.length), kind = linkKind(ls);
@@ -6527,15 +6560,18 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     const f = S.focus, near = f ? new Set([f, ...links.filter((l) => l.a === f || l.b === f).map((l) => other(l, f)), ...D.pairs.filter((p) => p.a === f || p.b === f).map((p) => (p.a === f ? p.b : p.a))]) : null;
     const vis = nodes.filter((n) => n.id === f || ((!near || near.has(n.id)) && !S.off.has(cat(n)) && !S.src.has(n.kind)));
     const on = new Set(vis.map((n) => n.id));
-    const L = links.filter((l) => on.has(l.a) && on.has(l.b) && !l.mgmt);     // 管理線不參與排版
+    // 手動加上的設備、Log 裡沒有連線的設備，拖到想要的位置之後就不再參與排版：替它拉線時，其他設備不會跟著移動
+    const floats = vis.filter((n) => (n.kind === "manual" || !n.raw) && S.moves[pinKey(n.id)]), isFloat = new Set(floats.map((n) => n.id));
+    const every = links.filter((l) => on.has(l.a) && on.has(l.b) && !l.mgmt);     // 管理線不參與排版
+    const L = every.filter((l) => !isFloat.has(l.a) && !isFloat.has(l.b)), floatLines = every.filter((l) => !L.includes(l));
     const mgmt = S.mgmt || f ? links.filter((l) => on.has(l.a) && on.has(l.b) && l.mgmt) : [];
     const adj = new Map(vis.map((n) => [n.id, []]));
     for (const l of L) { adj.get(l.a).push([l, byId.get(l.b)]); adj.get(l.b).push([l, byId.get(l.a)]); }
-    const pairs = D.pairs.filter((p) => on.has(p.a) && on.has(p.b) && byId.get(p.a).tier === byId.get(p.b).tier);
-    const linked = new Set(vis.filter((n) => adj.get(n.id).length).map((n) => n.id));
+    const pairs = D.pairs.filter((p) => on.has(p.a) && on.has(p.b) && !isFloat.has(p.a) && !isFloat.has(p.b) && byId.get(p.a).tier === byId.get(p.b).tier);
+    const linked = new Set(every.flatMap((l) => [l.a, l.b]));
     for (const p of pairs) if (linked.has(p.a) || linked.has(p.b)) { linked.add(p.a); linked.add(p.b); }      // 另一台沒有線也排在一起
-    const lone = vis.filter((n) => !linked.has(n.id)).sort((a, b) => natural(a.label, b.label));
-    const live = vis.filter((n) => linked.has(n.id));
+    const lone = vis.filter((n) => !linked.has(n.id) && !isFloat.has(n.id)).sort((a, b) => natural(a.label, b.label));
+    const live = vis.filter((n) => linked.has(n.id) && !isFloat.has(n.id));
     const isAcc = (id) => !["edge", "core", "dist"].includes(byId.get(id).tier);
     const units = new Map(), unitOf = new Map(), mate = new Map();
     for (const p of pairs) {
@@ -6546,12 +6582,13 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     }
     for (const n of live) if (!unitOf.has(n.id)) { const u = { id: n.id, nodes: [n], tier: n.tier || "access" }; units.set(u.id, u); unitOf.set(n.id, u); }
 
+    const wired = (id) => adj.get(id).filter(([l]) => !l.manual);      // 手動加的連線一律單獨畫（才標得上說明），不併進存取區塊
     // 存取交換器：上層 = 最近的一層（匯聚 → 核心 → 邊界）；只接在另一台存取交換器後面 → 串接
     const used = new Set(), par = new Map(), subs = new Map();
     const acc = live.filter((n) => isAcc(n.id));
     const rank = { edge: 0, core: 1, dist: 2 };
     for (const n of acc) {
-      const up = adj.get(n.id).filter(([, o]) => o.tier in rank);
+      const up = wired(n.id).filter(([, o]) => o.tier in rank);
       if (!up.length) continue;
       const best = Math.max(...up.map(([, o]) => rank[o.tier]));
       const near2 = up.filter(([, o]) => rank[o.tier] === best), ups = near2.some(([, o]) => o.role !== "wlc") ? near2.filter(([, o]) => o.role !== "wlc") : near2;
@@ -6563,7 +6600,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     const walk = () => {
       while (queue.length) {
         const id = queue.shift();
-        for (const [l, o] of adj.get(id)) if (isAcc(o.id) && !seen.has(o.id)) {
+        for (const [l, o] of wired(id)) if (isAcc(o.id) && !seen.has(o.id)) {
           seen.add(o.id); used.add(l.id); (subs.get(id) || subs.set(id, []).get(id)).push(o); queue.push(o.id);
         }
       }
@@ -6574,7 +6611,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     const tops = acc.filter((x) => par.has(x.id)).sort((a, b) => natural(a.label, b.label));
     for (const n of tops) {
       const ps = par.get(n.id).slice().sort((a, b) => natural(byId.get(a).label, byId.get(b).label));
-      const ls = adj.get(n.id).filter(([, o]) => ps.includes(o.id)).map(([l]) => l);
+      const ls = wired(n.id).filter(([, o]) => ps.includes(o.id)).map(([l]) => l);
       const up = uplink(n, ls), kind = up.kind === "single" && ps.length > 1 ? (ls.some((l) => l.lag_known) ? "dual" : "dual0") : up.kind;
       upOf.set(n.id, { ps, ls, up, kind }); keyOf.set(n.id, ps.join("|") + "#" + kind);
     }
@@ -6585,7 +6622,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
       const push = (x, depth, xls, cell) => {
         const it = { n: x, depth, links: xls, up: depth ? uplink(x, xls) : up };
         b.items.push(it); cell.items.push(it);
-        for (const c of (subs.get(x.id) || []).sort((q, r) => natural(q.label, r.label))) push(c, depth + 1, adj.get(c.id).filter(([, o]) => o.id === x.id).map(([l]) => l), cell);
+        for (const c of (subs.get(x.id) || []).sort((q, r) => natural(q.label, r.label))) push(c, depth + 1, wired(c.id).filter(([, o]) => o.id === x.id).map(([l]) => l), cell);
       };
       const cell = (p && b.cells.find((c) => c.pair === p)) || b.cells[b.cells.push({ pair: p, items: [] }) - 1];
       push(n, 0, ls, cell);
@@ -6621,15 +6658,16 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     const main = restL.filter((l) => (!isAcc(l.a) && !isAcc(l.b)) || (isAcc(l.a) && isAcc(l.b) && isPeer(l)));
     main.forEach((l) => { if (!isPeer(l)) { drawn.add(l.a); drawn.add(l.b); } });
     const cross = restL.filter((l) => !main.includes(l));
-    const need = cross.filter((l) => !drawn.has(l.a) || !drawn.has(l.b));
-    return { vis, live, lone, L, adj, units, unitOf, blocks: blist, clusters: clist, tierUnits, main, cross, mgmt, cross_on: !!f || (S.cross ?? nodes.length <= 20), lines: main.concat(f || (S.cross ?? nodes.length <= 20) ? cross : need) };
+    const need = cross.filter((l) => l.manual || !drawn.has(l.a) || !drawn.has(l.b));
+    return { live, lone, floats, floatLines, adj, units, unitOf, blocks: blist, clusters: clist, tierUnits, main, cross, mgmt, cross_on: !!f || (S.cross ?? nodes.length <= 20), lines: main.concat(f || (S.cross ?? nodes.length <= 20) ? cross : need) };
   }
 
   const KINDTEXT = { vpc: "vPC 雙上行", lag: "Port-channel 上行", dual: "雙上行，沒有 Port-channel", dual0: "雙上行", single: "單一上行" };
   const KINDVAR = { vpc: "vpc", lag: "lag", dual: "single", dual0: "single", single: "single" };
+  const noUp = (b) => (b.items.some((i) => links.some((l) => l.manual && (l.a === i.n.id || l.b === i.n.id))) ? "手動連線" : "沒有上層設備");
   function blockTitle(b, long) {
     const p = b.parents.length === 1 ? byId.get(b.parents[0]) : null;
-    let t = !b.parents.length ? "沒有上層設備" : b.kind === "vpc" && p ? "vPC 上行（只看到 1 台上層）" : KINDTEXT[b.kind];
+    let t = !b.parents.length ? noUp(b) : b.kind === "vpc" && p ? "vPC 上行（只看到 1 台上層）" : KINDTEXT[b.kind];
     if (b.pairs) t = `vPC 交換器 ${b.cells.length} 對 · ${t}`;
     if (long && b.kind === "dual0") t += "（Log 沒有 Port-channel 資料）";
     if (long && p && pairOf(p.id)) t += `，只接 ${p.label}`;
@@ -6679,7 +6717,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     return rows.filter(Boolean);                   // [最靠內部, …, 最外面]
   }
   // 邊界的功能區塊：防火牆 / 無線控制器 / WAN / 其他據點
-  const groupOf = (u) => { const n = u.nodes[0]; return n.role === "firewall" ? "fw" : n.role === "wlc" ? "wlc" : u.nodes.every((x) => x.kind === "external") ? "remote" : "wan"; };
+  const groupOf = (u) => { const n = u.nodes[0]; return n.role === "firewall" ? "fw" : n.role === "wlc" ? "wlc" : u.nodes.every((x) => x.kind === "external" || (x.kind === "manual" && x.role === "router")) ? "remote" : "wan"; };
   function zonesOf(us) {
     const g = {};
     us.forEach((u) => { (g[groupOf(u)] = g[groupOf(u)] || []).push(u); });
@@ -6886,7 +6924,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     const ws = [], first = b.items.filter((i) => i.depth === 0);
     if (!g || !b.parents.length || !first.length) return chain(cards, b, ws);
     const all = first.flatMap((i) => i.links), ps = b.parents.map((p) => cards.get(p)).filter(Boolean), kc = KINDVAR[b.kind];
-    const moved = (c) => S.moves[S.layout + "|" + c.id];
+    const moved = (c) => S.moves[pinKey(c.id)];
     if (first.every((i) => moved(cards.get(i.n.id)))) return chain(cards, b, first.flatMap((i) => solo(cards, b, i)));      // 整組都拖走了：不留匯合點
     const off = (i, k) => (i - (ps.length - 1) / 2) * k;
     if (horizontal) {
@@ -6920,18 +6958,19 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     }
     return ws;
   }
+  const loneText = (n) => `沒有連線的設備 · ${n} 台（Log 沒有鄰居資料、只有管理線，或相連的設備被隱藏；按「編輯」可自己拉線）`;
   function loneRow(m, cards, zones, x0, y, width) {
     if (!m.lone.length) return;
     const per = Math.max(1, Math.floor((width - 12) / (CW + 16))), rows = Math.ceil(m.lone.length / per);
-    const text = `沒有連線的設備 · ${m.lone.length} 台（Log 沒有鄰居資料、只有管理線，或相連的設備被隱藏）`;
+    const text = loneText(m.lone.length);
     m.lone.forEach((n, i) => mk(cards, n, x0 + 14 + (i % per) * (CW + 16), y + HEAD + Math.floor(i / per) * (CH + 26), CW, cardH(n, CH), "acc"));
-    zones.push({ x: x0, y, w: Math.max(Math.min(per, m.lone.length) * (CW + 16) + 12, tabW(text) + 20), h: HEAD + rows * (CH + 26), c: "muted", text });
+    zones.push({ x: x0, y, w: Math.max(Math.min(per, m.lone.length) * (CW + 16) + 12, tabW(text) + 20), h: HEAD + rows * (CH + 26), c: "muted", text, lone: true });
   }
 
   // ── 版面 1：三層式架構（邊界 / 核心 / 匯聚 / 存取，各一條橫帶）；版面 2 邏輯簡圖：同一套排版，上層每台都畫，只把存取交換器依上行方式合成一張卡 ──
   function layTier(m, compact) {
     const cards = new Map(), frames = [], bands = [], zones = [], geo = new Map();
-    const r = svg.getBoundingClientRect(), rowH = CH + 9 + pillH();
+    const r = basis, rowH = CH + 9 + pillH();
     const cellH = (c) => sum(c.items, (it) => cardH(it.n, CH) + 9) + (c.pair ? PADT + 21 + 14 : 0);
     const BW = 236, BH = 94, plan = (b, rows) => { // 一個存取區塊分幾欄、多大
       if (compact) return { b, w: Math.max(BW, ringed(b) ? textW(bunchText(b, true), 14, 700) * 2 + 60 : 0), h: BH + 20 };
@@ -7066,7 +7105,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     const boxes = m.clusters.flatMap((c) => (c.units.length ? [c] : c.blocks.map((b) => ({ units: [], blocks: [b] })))).map((c) => {
       const n = sum(c.blocks, (b) => b.items.length), us = c.units.map((u) => unitSize(u)), uw = us.length ? sum(us, (s) => s.w + 26) - 26 : 0, uh = us.length ? Math.max(...us.map((s) => s.h)) : 0;
       const ps = c.blocks[0] ? c.blocks[0].parents : [];
-      const title = (c.units.length ? c.units.flatMap((u) => u.nodes.map((x) => x.label)).join(" / ") : ps.length ? "直接接 " + ps.map((p) => byId.get(p).label).join("、") : "沒有上層設備") + (n ? ` · 下接 ${n} 台` : "");
+      const title = (c.units.length ? c.units.flatMap((u) => u.nodes.map((x) => x.label)).join(" / ") : ps.length ? "直接接 " + ps.map((p) => byId.get(p).label).join("、") : c.blocks[0] ? noUp(c.blocks[0]) : "沒有上層設備") + (n ? ` · 下接 ${n} 台` : "");
       const cols = Math.max(Math.ceil(uw / (TW + 10)), n > 24 ? 4 : n > 6 ? 3 : 2), inner = Math.max(cols * (TW + 10) - 10, uw, c.blocks.some((b) => b.pairs) ? PW : 0, Math.min(tabW(title), 900) - 12);
       // 第一組正對匯聚；其他組的線走框內左側的走道
       const lanes = c.units.length ? sum(c.blocks.slice(1), (b) => b.parents.length) : 0, gut2 = lanes ? 44 + lanes * 11 : 0, link = c.units.length ? (c.blocks.length ? 66 + lanes * 8 : 4) : 34;
@@ -7082,7 +7121,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     const yMid = (top.length ? hTop + Math.max(70, lanes) : Math.max(0, lanes * (cores.length ? 1 : 0))) + half, yBot = yMid + half + Math.max(120, lanes + 40), yc = top.length ? yMid : yMid + half - ch / 2;
     const nonDist = [], boxOf = new Map();
     // 被拖出群組的設備：不再算在群組裡，另外畫線接回它的上層
-    const gone = (id) => { const c = cards.get(id), b = S.moves["block|" + id] && m.blocks.find((q) => q.items.some((i) => i.n.id === id)); return !!(b && c && !inZone(boxOf.get(b.id), c)); };
+    const gone = (id) => { const c = cards.get(id), b = S.moves[pinKey(id)] && m.blocks.find((q) => q.items.some((i) => i.n.id === id)); return !!(b && c && !inZone(boxOf.get(b.id), c)); };
     const stay = (b) => ({ ...b, items: b.items.filter((i) => !gone(i.n.id)) });
     const keep = (v) => { if (!v.b) return v; const b = stay(v.b), ls = mineOf(b, v.e.id); return ls.length ? { ...v, b, ls } : null; };
     const loose = () => m.blocks.flatMap((b) => b.items.flatMap((i) => {
@@ -7129,19 +7168,19 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     const lane = () => {
       const list = sides.map(keep).filter(Boolean).sort((p, q) => p.e.y - q.e.y || cx(p.o) - cx(q.o)), per = new Map(), tgt = new Map();
       for (const v of list) for (const [t, k] of [[per, v.e], [tgt, v.o]]) (t.get(k) || t.set(k, []).get(k)).push(v);
-      const vg = vpcGroups(list.filter((v) => !v.b).map((v) => v.ls[0]), cards).filter((g) => isEdge(g.me) && !g.ls.some((l) => S.moves["block|" + l.a] || S.moves["block|" + l.b])), inVg = new Set(vg.flatMap((g) => g.ls));
+      const vg = vpcGroups(list.filter((v) => !v.b).map((v) => v.ls[0]), cards).filter((g) => isEdge(g.me) && !g.ls.some((l) => S.moves[pinKey(l.a)] || S.moves[pinKey(l.b)])), inVg = new Set(vg.flatMap((g) => g.ls));
       const marks = vg.map((g) => { const e = cards.get(g.me), a = per.get(e), ys = a.map((v, i) => [v, e.y + e.h * (i + 1) / (a.length + 1)]).filter(([v]) => g.ls.includes(v.ls[0])).map((q) => q[1]); return markWire({ x: e.x - 12, y: (Math.min(...ys) + Math.max(...ys)) / 2, rx: 5, ry: (Math.max(...ys) - Math.min(...ys)) / 2 + 8, vert: false }, "vpc", g.ls, g.text); });
       return marks.concat(list.map((v, i) => {
         const { ls, e, o } = v, one = ls.length === 1, a = per.get(e), b = tgt.get(o), y1 = e.y + e.h * (a.indexOf(v) + 1) / (a.length + 1), f = (b.indexOf(v) + 1) / (b.length + 1), x2 = v.tx ?? o.x + o.w * (0.3 + 0.6 * f), gx = ex - 26 - (list.length - 1 - i) * 12;
         const done = (pts) => (one && !v.b ? wireOf(poly(pts), ls[0], { ts: [0.5, 0.42, 0.58, 0.34, 0.66, 0.74, 0.26, 0.82], ...(inVg.has(ls[0]) ? { ring: "", text: "" } : {}) }) : Object.assign(poly(pts), { cls: v.b ? "s-w " + KINDVAR[v.b.kind] : lineCls(ls).replace(" warn", ""), links: ls }));
-        if (S.moves["block|" + e.id] || S.moves["block|" + o.id]) return one && !v.b ? connect(cards, ls)[0] || {} : done([[cx(e), cy(e)], [x2, o.y - 30], [x2, o.y]]);
+        if (S.moves[pinKey(e.id)] || S.moves[pinKey(o.id)]) return one && !v.b ? connect(cards, ls)[0] || {} : done([[cx(e), cy(e)], [x2, o.y - 30], [x2, o.y]]);
         if (o.id && o.id === coreR) { const y2 = o.y + o.h * f; return done([[e.x, y1], [gx, y1], [gx, y2], [o.x + o.w, y2]]); }
         const isCore = o.n && o.n.tier === "core", down = !isCore && cy(o) > yMid, k = list.length - 1 - i, ly = isCore ? above - 12 - k * 10 : down ? yMid + half + 20 + i * 18 : yMid - half - 14 - k * 18;
         return done([[e.x, y1], [gx, y1], [gx, ly], [x2, ly], [x2, down || isCore ? o.y : o.y + o.h]]);
       }));
     };
     const fromCore = () => {
-      const list = m.lines.filter((l) => !both(l) && !sides.some((v) => v.ls[0] === l)), stub = new Map(), key = (l) => S.moves["block|" + l.a] || S.moves["block|" + l.b];
+      const list = m.lines.filter((l) => !both(l) && !sides.some((v) => v.ls[0] === l)), stub = new Map(), key = (l) => S.moves[pinKey(l.a)] || S.moves[pinKey(l.b)];
       const ws = list.map((l) => { const a = cards.get(l.a), b = cards.get(l.b); if (!a || !b) return null; const c = a.n.tier === "core" && b.n.tier === "dist" ? [a, b] : b.n.tier === "core" && a.n.tier === "dist" ? [b, a] : null; return c && !key(l) ? { l, c: c[0], o: c[1] } : null; });
       ws.filter(Boolean).forEach((w) => { w.down = w.o.y > w.c.y; for (const [id, q] of [[w.c.id + w.down, w.o], [w.o.id, w.c]]) (stub.get(id) || stub.set(id, []).get(id)).push([w, cx(q)]); });
       for (const v of stub.values()) v.sort((p, q) => p[1] - q[1]);
@@ -7263,7 +7302,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
       }
       for (const l of m.lines) {
         const p = cards.get(l.a), q = cards.get(l.b);
-        if (p && q && !inVg.has(l)) out.push(...(isPeer(l) ? peerWires(l, cx(p), cy(p), cx(q), cy(q)) : [wireOf(line(cx(p), cy(p), cx(q), cy(q)), l, { text: isEdge(l.a) || isEdge(l.b) ? linkText(l) : "", ts: [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74] })]));
+        if (p && q && !inVg.has(l)) out.push(...(isPeer(l) ? peerWires(l, cx(p), cy(p), cx(q), cy(q)) : [wireOf(line(cx(p), cy(p), cx(q), cy(q)), l, { text: l.manual || isEdge(l.a) || isEdge(l.b) ? linkText(l) : "", ts: [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74] })]));
       }
       for (const b of m.blocks) for (const it of b.items) {
         const c = cards.get(it.n.id), ls = it.links.filter((l) => cards.get(other(l, it.n.id)));
@@ -7279,23 +7318,48 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
   const LAY = { tier: layTier, logic: layLogic, block: layBlock, tree: layTree, radial: layRadial };
 
   // ── 繪製 ──
-  let gWire, gHl, gHlText, gText, gNode, cardEls = new Map(), wireEls = [];
+  let gWire, gHl, gHlText, gText, gNode, gNote, cardEls = new Map(), wireEls = [];
   const inZone = (z, c) => cx(c) > z.x && cx(c) < z.x + z.w && cy(c) > z.y && cy(c) < z.y + z.h;
   const emptyZone = (z) => z.ids.length > 0 && !z.ids.some((id) => inZone(z, scene.cards.get(id)));      // 裡面的設備都被拖走了：不留空框
+  // 改完重新排版：其他設備如果整體移動了，手動擺的位置與畫面跟著移一樣多，看起來才不會跑掉
+  function redraw(refit) {
+    const key = lk() + "|", spots = () => new Map(scene ? [...scene.cards.values()].filter((c) => !S.moves[pinKey(c.id)]).map((c) => [c.id, [c.x, c.y]]) : []), old = redraw.key === key ? spots() : new Map();
+    draw(false);
+    const d = [...spots()].filter(([id]) => old.has(id)).map(([id, p]) => p.map((v, i) => v - old.get(id)[i])), mid = (i) => d.map((v) => v[i]).sort((a, b) => a - b)[d.length >> 1] || 0, dx = mid(0), dy = mid(1);
+    const pins = Object.keys(S.moves).filter((k) => k.startsWith(key)), free = E.notes.some((n) => !n.at && n.layout === lk());
+    if ((dx || dy) && (pins.length || free)) {
+      for (const k of pins) S.moves[k] = [S.moves[k][0] + dx, S.moves[k][1] + dy];
+      E.notes = E.notes.map((n) => (!n.at && n.layout === lk() ? { ...n, x: n.x + dx, y: n.y + dy } : n));
+      view.x -= dx * view.k; view.y -= dy * view.k; applyView();
+      draw(false);
+    }
+    if (refit) requestAnimationFrame(fit);
+  }
+  let basis = null;                                // 這次排版用的畫面大小
   function draw(refit) {
-    const m = model();
+    $("empty").style.display = nodes.length ? "none" : "flex";
+    if (!nodes.length) { vp.replaceChildren(); scene = null; histUI(); return; }
+    const r = svg.getBoundingClientRect(), m = model();
+    basis = S.size || { width: r.width, height: r.height };
+    redraw.key = lk() + "|";
     scene = LAY[S.layout](m);
     scene.m = m;
     for (const z of scene.zones) z.ids = [...scene.cards.values()].filter((c) => inZone(z, c)).map((c) => c.id);
-    for (const c of scene.cards.values()) { const p = S.moves[S.layout + "|" + c.id]; if (p) [c.x, c.y] = p; }     // 手動拖曳過的位置
-    const base = scene.wires;
-    scene.wires = () => base().concat(m.mgmt.map((l) => {
+    for (const c of scene.cards.values()) { const p = S.moves[pinKey(c.id)]; if (p) [c.x, c.y] = p; }     // 手動拖曳過的位置
+    for (const n of m.floats) mk(scene.cards, n, ...S.moves[pinKey(n.id)], DW, cardH(n, 46), "std");
+    // 接到手動擺放設備的線：兩端都有自己的卡片時和其他連線同一套畫法；邏輯簡圖的合併卡片直接拉一條
+    const alone = (l) => scene.cards.has(l.a) && scene.cards.has(l.b);
+    const base = scene.wires, loose = () => connect(scene.cards, m.floatLines.filter(alone), S.layout === "tree").concat(m.floatLines.filter((l) => !alone(l)).map((l) => {
+      const a = cardOf(l.a), b = cardOf(l.b);
+      return a && b && a !== b ? wireOf(line(...rim(a, b), ...rim(b, a)), l) : {};
+    }));
+    scene.wires = () => base().concat(loose(), m.mgmt.map((l) => {
       const a = cardOf(l.a), b = cardOf(l.b);
       return a && b && a !== b ? Object.assign(line(cx(a), cy(a), cx(b), cy(b)), { cls: "s-w mgmt", links: [l] }) : {};
     }));
     render();
     if (refit) requestAnimationFrame(fit);
-    sideUI(m); histUI(); chip();
+    sideUI(m); statsUI(); histUI(); chip();
   }
   function frameBox(f) {                           // 配對框跟著設備走；兩台被拉開太遠就不畫框（peer-link 還在）
     const cs = f.of.map((id) => scene.cards.get(id)).filter(Boolean), [l, t, r, b] = f.pad;
@@ -7306,7 +7370,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
   }
   function render() {
     vp.replaceChildren(); cardEls = new Map();
-    const gBack = el("g", {}, vp); gWire = el("g", {}, vp); const gTop = el("g", {}, vp); gHl = el("g", {}, vp); gNode = el("g", {}, vp); gText = el("g", {}, vp); gHlText = el("g", {}, vp);
+    const gBack = el("g", {}, vp); gWire = el("g", {}, vp); const gTop = el("g", {}, vp); gHl = el("g", {}, vp); gNode = el("g", {}, vp); gText = el("g", {}, vp); gHlText = el("g", {}, vp); gNote = el("g", {}, vp);
     scene.fixed = [];                              // 文字要避開的區塊標題
     for (const b of scene.bands) {
       const g = el("g", { style: `--c:var(--${b.c})` }, gBack);
@@ -7325,8 +7389,8 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     for (const z of scene.zones) {                 // 功能區塊：淡底框 + 有底色的標題
       const w = tabW(z.text), g = el("g", { style: `--c:var(--${z.c})` }, gBack), t = el("g", { style: `--c:var(--${z.c})` }, gTop);
       el("rect", { class: "s-zone", x: z.x, y: z.y, width: z.w, height: z.h, rx: 10 }, g);
-      el("rect", { class: "s-tab", x: z.x, y: z.y, width: w, height: 22, rx: 7 }, t); el("text", { class: "s-tabtext", x: z.x + 10, y: z.y + 16 }, t, z.text);
-      scene.zoneEls.push({ z, w, els: [g, t] });
+      el("rect", { class: "s-tab", x: z.x, y: z.y, width: w, height: 22, rx: 7 }, t); const label = el("text", { class: "s-tabtext", x: z.x + 10, y: z.y + 16 }, t, z.text);
+      scene.zoneEls.push({ z, w, label, els: [g, t] });
     }
     scene.frameEls = scene.frames.map((f) => ({ f, box: el("rect", { class: "s-frame " + f.cls, rx: 12 }, gBack), t: el("text", { class: `s-frametext inband ${f.cls}` }, gTop, f.text), w: textW(f.text, 13, 600) }));
     for (const t of scene.texts || []) { el("text", { class: t.cls, x: t.x, y: t.y }, gTop, t.text); scene.fixed.push([t.x, t.y - 13, t.x + textW(t.text, 13, 600), t.y + 4]); }
@@ -7393,7 +7457,11 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
   function wires() {
     gWire.replaceChildren(); gText.replaceChildren(); wireEls = [];
     const fixed = scene.fixed.slice();
-    for (const { z, w, els } of scene.zoneEls) { const gone = emptyZone(z); els.forEach((e) => { e.style.display = gone ? "none" : ""; }); if (!gone) fixed.push([z.x, z.y, z.x + w, z.y + 22]); }
+    for (const { z, w, label, els } of scene.zoneEls) {
+      const gone = emptyZone(z);
+      if (z.lone) label.textContent = loneText(z.ids.filter((id) => inZone(z, scene.cards.get(id))).length);
+      els.forEach((e) => { e.style.display = gone ? "none" : ""; }); if (!gone) fixed.push([z.x, z.y, z.x + w, z.y + 22]);
+    }
     for (const o of scene.frameEls) {
       const b = frameBox(o.f);
       o.box.style.display = o.t.style.display = b.far ? "none" : "";
@@ -7401,6 +7469,8 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
       o.t.setAttribute("x", b.x + 12); o.t.setAttribute("y", b.y + 16);
       if (!b.far) fixed.push([b.x + 12, b.y + 3, b.x + 12 + o.w, b.y + 20]);
     }
+    drawNotes();
+    for (const n of E.notes) { const b = noteBox(n); if (b) fixed.push([b.x, b.y, b.x + b.w, b.y + b.h]); }
     scene.titles = fixed;
     const all = scene.wires(), labels = all.filter((w) => w.text), spots = hops(all, cardBoxes());
     all.forEach((w) => { if (w.ring) w.clear = spots; });
@@ -7416,7 +7486,10 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
         el("path", { class: w.cls, d: w.hop || w.d }, g);
         const hit = el("path", { class: "s-hit", d: w.d }, g);
         el("title", {}, hit, w.links.length > 6 ? `${w.links.length} 組連線（點存取交換器看細節）` : w.links.flatMap((l) => l.ports.map((p) => portLine(l, p))).join("\n"));
-        hit.addEventListener("click", (e) => { e.stopPropagation(); select({ links: w.links }); });
+        hit.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (tool === "note" || tool === "device") placeAt(e); else select(editing && w.links.length === 1 && w.links[0].manual ? { edit: w.links[0].id } : { links: w.links });
+        });
         wireEls.push({ g, ids, links: w.links, d: w.d });
       }
       if (w.mark) wireEls.push({ ids, links: w.links, g: ring(gWire, w.mark.cls, w.mark.x, w.mark.y, w.mark.rx, w.mark.ry) });
@@ -7471,7 +7544,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
       el("text", { class: "s-name", x: tx, y: 24, style: "font-size:15px" }, g, its.length === 1 ? clip(its[0].n.label, c.w - tx - 8, 15, 600) : c.b.pairs ? `vPC 交換器 ×${its.length}（${c.b.cells.length} 對）` : `存取交換器 ×${its.length}`);
       el("text", { class: "s-sub", x: tx, y: 41 }, g, clip([...mods].sort((a, b) => b[1] - a[1]).map(([k, v]) => (its.length === 1 ? k : `${k} ×${v}`)).join("、"), c.w - tx - 8, 11.5));
       el("text", { class: "s-sub", x: tx, y: 57 }, g, phys > its.length ? `含 Stack 成員共 ${phys} 台` : "");
-      el("text", { class: "s-sub " + c.b.kind, x: tx, y: phys > its.length ? 73 : 57 }, g, !c.b.parents.length ? "沒有上層設備" : c.b.kind === "vpc" && c.b.parents.length === 1 ? "vPC 上行（只看到 1 台上層）" : KINDTEXT[c.b.kind]);
+      el("text", { class: "s-sub " + c.b.kind, x: tx, y: phys > its.length ? 73 : 57 }, g, !c.b.parents.length ? noUp(c.b) : c.b.kind === "vpc" && c.b.parents.length === 1 ? "vPC 上行（只看到 1 台上層）" : KINDTEXT[c.b.kind]);
       pills(g, its.map((i) => i.n.id), tx, 88);
     }
     el("title", {}, g, n ? `${n.label}\n${n.sub}${up ? "\n" + up.text : ""}` : "點一下看清單");
@@ -7482,7 +7555,8 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
   // ── 縮放 / 平移 / 拖曳 ──
   const applyView = () => vp.setAttribute("transform", `translate(${view.x} ${view.y}) scale(${view.k})`);
   function bounds() {
-    const r = [];
+    if (!scene) return null;
+    const r = E.notes.map(noteBox).filter(Boolean).map((b) => [b.x, b.y, b.x + b.w, b.y + b.h]);
     for (const c of scene.cards.values()) r.push([c.x, c.y - 6, c.x + c.w, c.y + c.h]);
     for (const b of [...scene.bands, ...scene.zones.filter((z) => !emptyZone(z)), ...(scene.pads || []), ...scene.frames.map(frameBox).filter((q) => !q.far)]) r.push([b.x, b.y, b.x + b.w, b.y + b.h]);
     return r.length ? [Math.min(...r.map((x) => x[0])), Math.min(...r.map((x) => x[1])), Math.max(...r.map((x) => x[2])), Math.max(...r.map((x) => x[3]))] : null;
@@ -7536,7 +7610,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     if (Math.abs(dx) + Math.abs(dy) > 3) pan.moved = true;
     view.x = pan.x + dx; view.y = pan.y + dy; applyView();
   });
-  svg.addEventListener("pointerup", () => { if (pan && !pan.moved) select(null); pan = null; svg.classList.remove("panning"); });
+  svg.addEventListener("pointerup", (e) => { if (pan && !pan.moved) { if (tool === "note" || tool === "device") placeAt(e); else if (!tool) select(null); } pan = null; svg.classList.remove("panning"); });
   function drag(g, c) {
     let d = null;
     const name = () => (c.n ? c.n.label : "這組交換器");
@@ -7548,24 +7622,31 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
       if (!d) return;
       const dx = (e.clientX - d.sx) / view.k, dy = (e.clientY - d.sy) / view.k;
       if (!d.moved && Math.abs(dx) + Math.abs(dy) > 4 / view.k) { d.moved = true; mark(); }
-      if (d.moved) { c.x = d.x + dx; c.y = d.y + dy; S.moves[S.layout + "|" + c.id] = [c.x, c.y]; wires(); highlight(); }
+      if (d.moved) { c.x = d.x + dx; c.y = d.y + dy; S.moves[pinKey(c.id)] = [c.x, c.y]; wires(); highlight(); }
     });
-    g.addEventListener("pointerup", () => { if (d && d.moved) { moved = name(); histUI(); chip(); } else if (d) { select(c.n ? { node: c.n } : { card: c }); centerOn(c.n ? c.n.id : c.id); } d = null; });
+    g.addEventListener("pointerup", () => { if (d && d.moved) { moved = name(); histUI(); chip(); } else if (d && !(tool && tapCard(c))) { select(c.n ? { node: c.n } : { card: c }); if (!editing) centerOn(c.n ? c.n.id : c.id); } d = null; });
   }
 
   // ── 選取 / 搜尋：選到的設備畫出它實際的每一條線與兩端 port ──
-  const hay = new Map(nodes.map((n) => [n.id, [n.label, n.sub, ...(n.info || []).map((r) => r[1])].join(" ").toLowerCase()]));
-  for (const g of D.ends) for (const p of g.parents) if (hay.has(p)) hay.set(p, hay.get(p) + " " + g.members.map((m) => `${m.name} ${m.ip} ${m.mac}`).join(" ").toLowerCase());
+  const hay = new Map();                           // 每台設備可以搜尋的文字
+  function indexText() {
+    hay.clear();
+    for (const n of nodes) hay.set(n.id, [n.label, n.sub, ...(n.info || []).map((r) => r[1])].join(" ").toLowerCase());
+    for (const g of D.ends) for (const p of g.parents) if (hay.has(p)) hay.set(p, hay.get(p) + " " + g.members.map((m) => `${m.name} ${m.ip} ${m.mac}`).join(" ").toLowerCase());
+  }
   const cardIds = (c) => (c.n ? [c.n.id] : c.b.items.map((i) => i.n.id));
+  // 從 p 的中心往 o 的中心走，碰到 p 邊緣的那一點
+  const rim = (p, o) => { const dx = cx(o) - cx(p), dy = cy(o) - cy(p), t = Math.min(p.w / 2 / Math.max(1e-6, Math.abs(dx)), p.h / 2 / Math.max(1e-6, Math.abs(dy))); return [cx(p) + dx * t, cy(p) + dy * t]; };
   function highlight() {
+    if (!scene) return;
     gHl.replaceChildren(); gHlText.replaceChildren();
     const q = query.trim().toLowerCase(), card = selected && (selected.node ? cardOf(selected.node.id) : selected.card ? scene.cards.get(selected.card.id) : null);
     const mineIds = new Set(selected && selected.node ? [selected.node.id] : card ? cardIds(card) : []), sel = mineIds.size > 0;
-    const mine = sel ? links.filter((l) => mineIds.has(l.a) !== mineIds.has(l.b)) : [], hot = new Set((selected && selected.links) || []);
+    const mine = sel ? links.filter((l) => mineIds.has(l.a) !== mineIds.has(l.b)) : [], hot = new Set(!selected ? [] : selected.edit ? links.filter((l) => l.id === selected.edit) : selected.links || []);
     const near = new Set([...mineIds, ...mine.flatMap((l) => [l.a, l.b])]);
     for (const [id, g] of cardEls) {
       const ids = cardIds(scene.cards.get(id)), match = q && ids.some((i) => hay.get(i).includes(q));
-      g.classList.toggle("sel", ids.some((i) => mineIds.has(i))); g.classList.toggle("match", !!match);
+      g.classList.toggle("sel", ids.some((i) => mineIds.has(i))); g.classList.toggle("match", !!match); g.classList.toggle("pick", ids.includes(from));
       g.classList.toggle("s-dim", !!((q && !match) || (sel && !ids.some((i) => near.has(i)))));
     }
     const paint = (on) => { for (const w of wireEls) { const y = !!w.links && w.links.length > 0 && on(w.links); w.g.classList.toggle("hot", y); w.g.classList.toggle("s-dim", !y && !!(sel || q)); } };
@@ -7582,7 +7663,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
         const g = groups.get(key) || groups.set(key, { lag, po, me, n: 0, vpc: "", proto: b.proto, srcs: new Map() }).get(key);
         const e = g.srcs.get(o.id) || g.srcs.set(o.id, { o, n: 0, ports: [] }).get(o.id);
         g.n += b.n; e.n += b.n; e.ls = (e.ls || new Set()).add(l); g.vpc = g.vpc || b.vpc;
-        e.ports.push(...l.ports.filter((p) => (lag ? (b.a && p.pa === b.a) || (b.b && p.pb === b.b) : !p.pa && !p.pb)).map((p) => (f ? `${p.a} ↔ ${p.b}` : `${p.b} ↔ ${p.a}`)));
+        e.ports.push(...l.ports.filter((p) => (lag ? (b.a && p.pa === b.a) || (b.b && p.pb === b.b) : !p.pa && !p.pb)).filter((p) => p.a !== "—" || p.b !== "—").map((p) => (f ? `${p.a} ↔ ${p.b}` : `${p.b} ↔ ${p.a}`)));
       }
     }
     if (!groups.size && card.b) { const up = new Set(card.b.items.flatMap((i) => i.links)); paint((ls) => ls.some((l) => up.has(l))); }      // 串接在同一張合併卡片裡：改亮整張卡的上行
@@ -7595,8 +7676,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
       const text = (e) => [...new Set(e.ports)].slice(0, 4).join("、") + (e.ports.length > 4 ? "…" : "");
       if (!g.lag) {
         for (const e of es) {
-          const ends = (p, o) => { const dx = cx(o) - cx(p), dy = cy(o) - cy(p), t = Math.min(p.w / 2 / Math.max(1e-6, Math.abs(dx)), p.h / 2 / Math.max(1e-6, Math.abs(dy))); return [cx(p) + dx * t, cy(p) + dy * t]; };
-          const geo = line(...ends(card, e.o), ...ends(e.o, card));
+          const geo = line(...rim(card, e.o), ...rim(e.o, card));
           yellow.push({ d: geo.d, links: [...e.ls] });
           labels.push({ text: text(e), at: geo.at, ts: [0.55, 0.68, 0.42, 0.8, 0.3], px: 13, weight: 600 });
         }
@@ -7652,22 +7732,25 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
   };
   function select(s) {
     selected = s;
+    if (s && s.node && !byId.has(s.node.id)) selected = s = null;
     panel.replaceChildren(); panel.className = s ? "show" : ""; panel.scrollTop = 0;
     highlight();
     if (!s) return;
     const x = h("button", "×", "close"); x.type = "button"; x.title = "關閉"; x.onclick = () => select(null); panel.appendChild(x);
-    if (s.node) {
-      const n = s.node, mine = links.filter((l) => l.a === n.id || l.b === n.id);
+    if (s.edit) form(s.edit);
+    else if (s.node) {
+      const n = byId.get(s.node.id), mine = links.filter((l) => l.a === n.id || l.b === n.id);
       panel.appendChild(h("h3", n.label));
-      panel.appendChild(h("div", `${CAT[cat(n)]} · ${n.kind === "managed" ? "有 Log" : "未收 Log（由鄰居的 CDP / LLDP 得知）"}`, "kind"));
-      panel.appendChild(table(n.info));
+      panel.appendChild(h("div", `${CAT[cat(n)]} · ${n.kind === "managed" ? "有 Log" : n.kind === "manual" ? "手動加上的設備" : "未收 Log（由鄰居的 CDP / LLDP 得知）"}`, "kind"));
+      if (editing) editNode(n);
+      if (!editing || n.kind !== "manual") panel.appendChild(table(n.info));
       const pr = pairOf(n.id), act0 = h("div", null, "actions");
       if (pr) { const o = byId.get(pr.a === n.id ? pr.b : pr.a), d = h("div", `${pairText(pr)}：對端 `, "info"); d.append(go(o), pr.kind === "HA" ? `（依據：${pr.why}${pr.sure ? "" : "；加收 get system ha status 可確認"}）` : ""); panel.appendChild(d); }
       if (S.focus !== n.id && mine.length) { const b = btn("只看這台和相連設備", () => { change(() => { S.focus = n.id; }); select({ node: n }); }); b.id = "focus-btn"; act0.append(b); panel.appendChild(act0); }
-      if (n.role === "switch") {
+      if (n.role === "switch" && n.kind !== "manual") {
         const act = h("div", null, "actions"), seg = h("div", null, "seg");
         act.append(h("span", "層級", "lbl"));
-        for (const t of TIERS) { const b = h("button", TIER[t].split(" / ")[0]); b.type = "button"; b.setAttribute("aria-pressed", n.tier === t); b.onclick = () => { if (n.tier !== t) { change(() => { n.tier = t; }); select({ node: n }); } }; seg.append(b); }
+        for (const t of TIERS) { const b = h("button", TIER[t].split(" / ")[0]); b.type = "button"; b.setAttribute("aria-pressed", n.tier === t); b.onclick = () => { if (n.tier !== t) { change(() => { n.tier = t; delete S.moves[pinKey(n.id)]; }); select({ node: n }); } }; seg.append(b); }
         act.append(seg, h("span", n.tier !== n.tier0 ? "手動調整" : n.tier_why || "", "info")); panel.appendChild(act);
       }
       if (mine.length) {
@@ -7712,6 +7795,239 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     }
   }
 
+  // ── 編輯：補上 Log 看不到的設備（關閉 CDP / LLDP、沒收 Log）、連線與註解 ──
+  // 手動加的連線轉成和 Log 解析結果一樣的格式，排版、環、高亮、清單、匯出都共用同一套；圖上用點劃線區分
+  const ADD = { router: ["路由器 / 電信 / Internet", "edge"], firewall: [CAT.firewall, "edge"], wan: [CAT.wan, "edge"], core: [CAT.core, "core"], dist: [CAT.dist, "dist"],
+                access: [CAT.access, "access"], wlc: [CAT.wlc, "edge"], device: ["其他設備（伺服器、NVR…）", "access"] };
+  function asNode(r) {
+    const role = r.cat === "wan" || TIERS.includes(r.cat) ? "switch" : r.cat;
+    return { id: r.id, label: r.label || "（未命名）", sub: r.sub, kind: "manual", role, raw: ADD[r.cat][1], units: 1, ha: false, info: [["型號 / 說明", r.sub], ["管理 IP", r.ip]].filter((x) => x[1]) };
+  }
+  function asLink(r, vpc) {
+    const list = (t) => t.split(/[,，、;；]/).map((x) => x.trim()).filter(Boolean), A = list(r.pa), B = list(r.pb), n = Math.max(1, r.n, A.length, B.length);
+    const pa = r.lag ? r.poA || (r.poB ? "" : "Port-channel") : "", pb = r.lag ? r.poB : "", info = [`手動加上的連線${r.text ? "：" + r.text : ""}`];
+    const bundle = (k) => ({ a: pa, b: pb, n: k, proto: "", vpc: "", mlag: vpc, peer_link: false });
+    return { id: r.id, a: r.a, b: r.b, manual: true, text: r.text, mgmt: false, lag_known: true, bundles: r.lag ? [bundle(n)] : Array.from({ length: n }, () => bundle(1)),
+             ports: Array.from({ length: n }, (_, i) => ({ a: A[i] || "—", b: B[i] || "—", pa, pb, proto: "手動", both: true, nodata: true, ka: false, notes: [], info })) };
+  }
+  function sync() {                                // E → nodes / links
+    const po = new Map(), key = (id, name) => id + "|" + name.toLowerCase();       // 同一台的同一個 Po 接到兩台不同設備 = vPC
+    for (const r of E.links) if (r.lag) for (const [me, name, to] of [[r.a, r.poA, r.b], [r.b, r.poB, r.a]]) if (name) po.set(key(me, name), (po.get(key(me, name)) || new Set()).add(to));
+    const many = (id, name) => !!name && po.get(key(id, name)).size > 1;
+    nodes.splice(D.nodes.length, Infinity, ...E.nodes.map(asNode));
+    links.splice(D.links.length, Infinity, ...E.links.map((r) => asLink(r, r.lag && (many(r.a, r.poA) || many(r.b, r.poB)))));
+    byId.clear(); nodes.forEach((n) => byId.set(n.id, n));
+    // Log 裡沒有任何連線的設備沒有層級：接上手動連線後，防火牆 / 路由器放邊界，交換器放存取
+    const joined = new Set(E.links.flatMap((r) => [r.a, r.b]));
+    for (const n of nodes) { const t = n.raw || (joined.has(n.id) ? (n.role === "switch" ? "access" : "edge") : ""); if (n.tier === n.tier0) n.tier = t; n.tier0 = t; }
+    indexText();
+  }
+  let editing = false, tool = "", from = "", rubber = null, file = null;       // tool：link / device / note；from：拉線時先點的那一台；file：儲存過的檔案，之後直接更新
+  const content = () => JSON.stringify([E, S.moves, tiers()]);
+  const unsaved = () => editing && content() !== saved;
+  const tip = (t) => { $("edit-tip").textContent = t; };
+  const TIPS = { "": "拖曳設備可調整位置；點手動加上的連線、設備或註解可以修改、刪除", link: "點第一台設備（Esc 取消）", device: "在圖上點一下要放的位置（Esc 取消）",
+                 note: "點設備：註解跟著那台設備走；點空白處：註解只出現在目前的版面（Esc 取消）" };
+  function setTool(t, id = "") {
+    tool = t; from = id;
+    if (rubber) { rubber.remove(); rubber = null; }
+    for (const b of document.querySelectorAll("[data-tool]")) b.setAttribute("aria-pressed", b.dataset.tool === t);
+    svg.classList.toggle("placing", !!t);
+    tip(id ? `再點要和 ${byId.get(id).label} 相連的設備（Esc 取消）` : TIPS[t]);
+    highlight();
+  }
+  function setEditing(on) {
+    editing = on;
+    if (on) S.size = S.size || basis;
+    $("edit-bar").hidden = !on; $("edit-btn").textContent = on ? "結束編輯" : "編輯"; $("edit-btn").classList.toggle("on", on); $("edit-btn").setAttribute("aria-pressed", on);
+    document.body.classList.toggle("editing", on);
+    setTool(""); select(null);
+  }
+  function edit(fn) { mark(); fn(); sync(); redraw(false); }
+  const newId = () => "u" + (1 + Math.max(0, ...[...E.nodes, ...E.links, ...E.notes].map((x) => Number(x.id.slice(1)))));
+  const put = (list, id, v) => { E[list] = E[list].map((x) => (x.id === id ? { ...x, ...v } : x)); };
+  const toMap = (e) => { const r = svg.getBoundingClientRect(); return [(e.clientX - r.left - view.x) / view.k, (e.clientY - r.top - view.y) / view.k]; };
+  function placeAt(e) {                            // 在空白處（或線上）點一下：放設備或註解
+    const [x, y] = toMap(e), id = newId();
+    if (tool === "note") { addNote({ id, text: "註解", at: "", layout: lk(), x, y }); return; }
+    edit(() => { E.nodes = [...E.nodes, { id, cat: "router", label: "新設備", sub: "", ip: "" }]; S.off.delete("router"); S.moves[pinKey(id)] = [x - CW / 2, y - CH / 2]; });
+    setTool(""); select({ node: byId.get(id) }); focusForm();
+  }
+  function tapCard(c) {                            // 選了工具後點設備；回傳 true = 已處理，不用開資訊卡
+    const id = c.n ? c.n.id : c.b.items[0].n.id;
+    if (tool === "note") addNote({ id: newId(), text: "註解", at: id, layout: "", ...beside(cardOf(id)) });
+    else if (tool === "link") {
+      if (!c.n && c.b.items.length > 1) tip("這張卡片是好幾台合成的，請先換到其他版面再拉線");
+      else if (!from) setTool("link", id);
+      else if (from !== id) {
+        const r = { id: newId(), a: from, b: id, pa: "", pb: "", poA: "", poB: "", lag: false, n: 1, text: "" };
+        edit(() => { E.links = [...E.links, r]; });
+        setTool("link"); select({ edit: r.id });
+        tip("已加上連線，右邊可以填 port 與說明；要再拉一條就點下一台（Esc 結束）");
+      }
+    } else return false;
+    return true;
+  }
+  function addNote(n) { edit(() => { E.notes = [...E.notes, n]; }); setTool(""); select({ edit: n.id }); focusForm(); }
+  // 註解的大小與位置；目前版面不顯示時回傳 null
+  function wrapText(text) {
+    return text.split("\n").flatMap((row) => {
+      const out = [];
+      let s = "";
+      for (const ch of row) {
+        if (s && textW(s + ch, 13) > 230) { const k = /[!-~]/.test(ch) ? s.lastIndexOf(" ") + 1 : 0; out.push(k ? s.slice(0, k) : s); s = k ? s.slice(k) : ""; }      // 英文在空白處換行
+        s += ch;
+      }
+      return out.concat(s);
+    });
+  }
+  function noteBox(n) {
+    const c = n.at ? cardOf(n.at) : null;
+    if (n.at ? !c : n.layout !== lk()) return null;
+    const lines = wrapText(n.text);
+    return { c, lines, x: n.x + (c ? c.x : 0), y: n.y + (c ? c.y : 0), w: Math.max(24, ...lines.map((t) => textW(t, 13))) + 20, h: lines.length * 19 + 11 };
+  }
+  function beside(c) {                             // 新註解放在設備旁邊：依序試右、左、上、下，選第一個不會壓到其他設備的位置
+    const w = 130, hh = 50, at = [[c.w + 24, 0], [-w - 24, 0], [0, -hh - 24], [0, c.h + 24]], boxes = cardBoxes((o) => o !== c);
+    const p = at.find(([x, y]) => !boxes.some((q) => c.x + x < q[2] && c.x + x + w > q[0] && c.y + y < q[3] && c.y + y + hh > q[1])) || at[0];
+    return { x: p[0], y: p[1] };
+  }
+  function drawNotes() {
+    gNote.replaceChildren();
+    for (const { id } of E.notes) {
+      const box = () => noteBox(E.notes.find((n) => n.id === id)), b = box();
+      if (!b) continue;
+      const tie = b.c ? el("path", { class: "s-noteline" }, gNote) : null, g = el("g", { class: "s-noteg" }, gNote);
+      el("rect", { class: "s-note", width: b.w, height: b.h, rx: 6 }, g);
+      b.lines.forEach((t, i) => el("text", { class: "s-notetext", x: 10, y: 19 + i * 19 }, g, t));
+      const place = () => {
+        const q = box();
+        g.setAttribute("transform", `translate(${q.x} ${q.y})`);
+        if (tie) tie.setAttribute("d", line(...rim(q, q.c), ...rim(q.c, q)).d);
+      };
+      place();
+      let d = null;
+      g.addEventListener("pointerdown", (e) => {
+        if (!editing) return;                      // 沒有在編輯：當成空白處，可以拖曳畫面
+        e.stopPropagation(); stopGlide();
+        const n = E.notes.find((x) => x.id === id);
+        d = { sx: e.clientX, sy: e.clientY, x: n.x, y: n.y, moved: false }; g.setPointerCapture(e.pointerId);
+      });
+      g.addEventListener("pointermove", (e) => {
+        if (!d) return;
+        const dx = (e.clientX - d.sx) / view.k, dy = (e.clientY - d.sy) / view.k;
+        if (!d.moved && Math.abs(dx) + Math.abs(dy) > 4 / view.k) { d.moved = true; mark(); }
+        if (d.moved) { put("notes", id, { x: d.x + dx, y: d.y + dy }); place(); }
+      });
+      g.addEventListener("pointerup", () => { const x = d; d = null; if (x && x.moved) { wires(); highlight(); histUI(); chip(); } else if (x) select({ edit: id }); });
+    }
+  }
+  svg.addEventListener("pointermove", (e) => {     // 拉線：先點的設備到滑鼠之間的預覽線
+    if (!from || !cardOf(from)) return;
+    const c = cardOf(from), [x, y] = toMap(e);
+    rubber = rubber || el("path", { class: "s-hl" }, vp);
+    rubber.setAttribute("d", line(cx(c), cy(c), x, y).d);
+  });
+
+  // ── 編輯用的表單（放在右側資訊卡） ──
+  const focusForm = () => { const f = panel.querySelector(".form input, .form textarea"); if (f) { f.focus(); f.select(); } };
+  function field(box, name, tag, value, fn, attrs = {}) {
+    const f = Object.assign(h(tag), attrs);
+    if (tag === "select") for (const [k, t] of attrs.list) { const o = h("option", t); o.value = k; f.append(o); }
+    f.value = value; f.setAttribute("aria-label", name);
+    f.addEventListener("change", () => fn(f.value.trim(), f));
+    if (tag !== "textarea") box.append(h("span", name));
+    box.append(f);
+    return f;
+  }
+  function delBtn(text, fn) { const b = btn(text, () => { edit(fn); select(null); }); b.classList.add("del"); return b; }
+  function form(id) {
+    const r = E.links.find((x) => x.id === id), n = E.notes.find((x) => x.id === id), box = h("div", null, "form"), act = h("div", null, "actions");
+    if (n) {
+      panel.append(h("h3", "註解"), h("div", n.at ? `跟著 ${byId.get(n.at).label}` : "只出現在目前的版面", "kind"), box, act);
+      let typed = false;                           // 邊打邊更新圖上的文字；一次輸入只記一筆復原
+      const f = field(box, "註解內容", "textarea", n.text, () => { typed = false; });
+      f.addEventListener("input", () => { if (!typed) { typed = true; mark(); histUI(); } put("notes", id, { text: f.value }); wires(); highlight(); });
+      act.append(delBtn("刪除註解", () => { E.notes = E.notes.filter((x) => x.id !== id); }));
+    } else if (r) {
+      const upd = (k, again) => (v) => { edit(() => put("links", id, { [k]: v })); if (again) select({ edit: id }); };
+      panel.append(h("h3", "手動連線"), h("div", `${byId.get(r.a).label} ↔ ${byId.get(r.b).label}`, "kind"), box, act);
+      field(box, "類型", "select", r.lag ? "lag" : "single", (v) => upd("lag", true)(v === "lag"), { list: [["single", "單線"], ["lag", "Port-channel"]] });
+      field(box, "線數", "input", r.n, (v, f) => { const k = Math.min(16, Math.max(1, Math.round(Number(v)) || 1)); f.value = k; upd("n")(k); }, { type: "number", min: 1, max: 16 });
+      for (const [e, k, po] of [[r.a, "pa", "poA"], [r.b, "pb", "poB"]]) {
+        box.append(h("b", byId.get(e).label));
+        field(box, "Port", "input", r[k], upd(k), { placeholder: "多個用逗號分開" });
+        if (r.lag) field(box, "Po 編號", "input", r[po], upd(po), { placeholder: "例：Po10" });
+      }
+      box.append(h("b", "說明"));
+      field(box, "標在線上", "input", r.text, upd("text"), { placeholder: "例：專線 100M" });
+      act.append(delBtn("刪除連線", () => { E.links = E.links.filter((x) => x.id !== id); }));
+    }
+  }
+  function editNode(n) {                           // 編輯時，設備資訊卡最上面的按鈕與欄位
+    const act = h("div", null, "actions"), r = E.nodes.find((x) => x.id === n.id);
+    if (r) {
+      const box = h("div", null, "form"), upd = (k) => (v) => edit(() => { put("nodes", n.id, { [k]: v }); if (k === "cat") S.off.delete(v); });
+      panel.append(box);
+      field(box, "名稱", "input", r.label, upd("label"));
+      field(box, "類型", "select", r.cat, upd("cat"), { list: Object.entries(ADD).map(([k, v]) => [k, v[0]]) });
+      field(box, "型號 / 說明", "input", r.sub, upd("sub"));
+      field(box, "管理 IP", "input", r.ip, upd("ip"));
+    }
+    act.append(btn("從這台拉線", () => { select(null); setTool("link", n.id); }), btn("加註解", () => { const c = cardOf(n.id); tool = "note"; tapCard(c); }));
+    if (r) act.append(delBtn("刪除設備", () => {
+      E.nodes = E.nodes.filter((x) => x.id !== n.id); E.links = E.links.filter((x) => x.a !== n.id && x.b !== n.id); E.notes = E.notes.filter((x) => x.at !== n.id);
+      for (const k of Object.keys(S.moves)) if (k.endsWith("|" + n.id)) delete S.moves[k];
+      if (S.focus === n.id) S.focus = "";
+    }));
+    panel.append(act);
+  }
+
+  // ── 儲存與套用：編輯內容放在 HTML 自己的資料裡，重新開啟後可以繼續改 ──
+  function pageHtml() {
+    const copy = BLANK.cloneNode(true), data = JSON.stringify({ ...JSON.parse(RAW), edit: { ...state(), focus: "" } });
+    copy.querySelector("#topo-data").textContent = data.replace(/</g, "\\u003c");       // 避免註解裡有 HTML 標籤時，頁面的程式提早結束
+    return "<!DOCTYPE html>\n" + copy.outerHTML;
+  }
+  const download = (text, type, name) => { const a = h("a"); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); };
+  async function saveHtml() {
+    const text = pageHtml(), now = content(), here = location.protocol === "file:" ? decodeURIComponent(location.pathname.split("/").pop()) : "", name = here || `${document.title}.html`;
+    // Chrome / Edge 可以直接寫回選定的檔案（選原本的檔名就是更新它），之後再按就不用重選；其他瀏覽器改用下載
+    if (window.showSaveFilePicker) try {
+      file = file || await window.showSaveFilePicker({ suggestedName: name, types: [{ description: "HTML", accept: { "text/html": [".html", ".htm"] } }] });
+      const w = await file.createWritable();
+      await w.write(text); await w.close();
+      saved = now; tip(`已儲存 ${file.name}`);
+      return;
+    } catch (e) { file = null; if (e.name === "AbortError") return; }
+    download(text, "text/html", name); saved = now; tip("已下載編輯後的 HTML（在瀏覽器的下載資料夾）");
+  }
+  function applyOld(text) {                        // 把舊圖的編輯套到這次的圖：設備用名稱對應（同一台在兩次解析的編號可能不同）
+    const box = new DOMParser().parseFromString(text, "text/html").getElementById("topo-data");
+    let old = null;
+    try { old = JSON.parse(box.textContent); } catch (e) { /* 不是拓樸圖：下面提示 */ }
+    if (!old || !old.edit) return tip("這個檔案沒有編輯過的內容，請選用「儲存 HTML」存下來的拓樸圖");
+    const ed = old.edit, add = ed.add, byName = new Map(D.nodes.map((n) => [n.label.toLowerCase(), n.id])), to = new Map(add.nodes.map((n) => [n.id, n.id]));
+    for (const n of [...old.nodes, ...add.nodes]) if (byName.has(n.label.toLowerCase())) to.set(n.id, byName.get(n.label.toLowerCase()));
+    const has = (ls, a, b) => ls.some((l) => (l.a === a && l.b === b) || (l.a === b && l.b === a));
+    const both = add.links.filter((l) => to.has(l.a) && to.has(l.b)), known = both.filter((l) => has(D.links, to.get(l.a), to.get(l.b)) && !has(old.links, l.a, l.b));
+    const notes = add.notes.filter((n) => !n.at || to.has(n.at)), lost = add.links.length - both.length + add.notes.length - notes.length;
+    const key = (k) => { const p = k.lastIndexOf("|"); return to.has(k.slice(p + 1)) && !k.includes("@") ? k.slice(0, p + 1) + to.get(k.slice(p + 1)) : ""; };
+    mark();
+    load({ ...ed, focus: "", tiers: ed.tiers.filter(([id]) => to.has(id)).map(([id, t]) => [to.get(id), t]), moves: Object.fromEntries(Object.entries(ed.moves).map(([k, v]) => [key(k), v]).filter(([k]) => k)),
+           add: { nodes: add.nodes.filter((n) => to.get(n.id) === n.id), links: both.filter((l) => !known.includes(l)).map((l) => ({ ...l, a: to.get(l.a), b: to.get(l.b) })), notes: notes.map((n) => ({ ...n, at: n.at && to.get(n.at) })) } });
+    save(); select(null); draw(true);
+    tip(["已套用舊圖的編輯", known.length ? `${known.length} 條連線這次 Log 已解析得到，不再用手動的` : "", lost ? `${lost} 項找不到對應的設備，沒有套用` : ""].filter(Boolean).join("；"));
+  }
+  $("edit-btn").addEventListener("click", () => setEditing(!editing));
+  for (const b of document.querySelectorAll("[data-tool]")) b.addEventListener("click", () => setTool(tool === b.dataset.tool ? "" : b.dataset.tool));
+  $("save-btn").addEventListener("click", saveHtml);
+  $("import-btn").addEventListener("click", () => $("import-file").click());
+  $("import-file").addEventListener("change", async (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) applyOld(await f.text()); });
+  window.addEventListener("beforeunload", (e) => { if (unsaved()) { e.preventDefault(); e.returnValue = ""; } });
+  // 網頁版的「下載」「另開視窗」在外層頁面：由這裡提供編輯後的內容（沒改過回傳 null）
+  window.topoEdit = { unsaved, html: () => (content() === opened ? null : pageHtml()), saved: () => { saved = content(); } };
+
   // ── 左側面板：版面 / 網路設備 / 端點 / 連線 / 提醒 ──
   const plural = (list, n = 2) => list.slice(0, n).join("、") + (list.length > n ? ` 等 ${list.length} 台` : "");
   function sideUI(m) {
@@ -7734,13 +8050,13 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     for (const [k, name, d] of LAYOUTS) {
       const b = h("button"), ic = document.createElementNS(NS, "svg"); b.type = "button"; b.dataset.layout = b.dataset.k = k; b.setAttribute("aria-pressed", S.layout === k);
       ic.setAttribute("viewBox", "0 0 34 24"); el("path", { d }, ic); b.append(ic, h("span", name));
-      b.onclick = () => { if (S.layout !== k) change(() => { S.layout = k; }, { keep: true }); }; lay.append(b);
+      b.onclick = () => { if (S.layout !== k) change(() => { S.layout = k; }); }; lay.append(b);
     }
     const devs = Object.keys(CAT).filter((c) => count[c] && !ENDS.includes(c)), ends = ENDS.filter((c) => count[c]), ext = nodes.filter((n) => n.kind === "external").length;
     const dev = (c) => tg(c, CAT[c], count[c], !S.off.has(c), c, () => change(flip(S.off, c)));
-    const end = (c) => tg(c, c === "mac" ? "只有 MAC 的鄰居" : CAT[c], count[c], !S.off.has(c), c, () => change(flip(S.off, c), { refit: false, keep: true }));
+    const end = (c) => tg(c, c === "mac" ? "只有 MAC 的鄰居" : CAT[c], count[c], !S.off.has(c), c, () => change(flip(S.off, c), { refit: false }));
     const setAll = (cs, on, o) => () => change(() => { cs.forEach((c) => (on ? S.off.delete(c) : S.off.add(c))); if (cs === devs && on) S.src.clear(); }, o);
-    const quiet = { refit: false, keep: true }, out = [sec("版面", "", [], [lay])];
+    const quiet = { refit: false }, out = [sec("版面", "", [], [lay])];
     out.push(sec("網路設備", `${nodes.length} 台`, [["全部顯示", "dev-on", setAll(devs, true)]], devs.map(dev).concat(ext ? [tg("external", "未收 Log 的設備", ext, !S.src.has("external"), "", () => change(flip(S.src, "external")))] : [])));
     if (ends.length) out.push(sec("端點", "標在交換器上", [["全開", "end-on", setAll(ends, true, quiet)], ["全關", "end-off", setAll(ends, false, quiet)]], ends.map(end)));
     const ln = [];
@@ -7750,7 +8066,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     const w = [];
     if (D.stats.warn) w.push(al(`${D.stats.warn} 條連線需注意`, () => select({ links: links.filter((l) => notesOf(l).length) }), true));
     D.notices.forEach((x) => w.push(al(x.title, () => select({ notice: x }))));
-    if (D.no_neighbor.length) w.push(al(`${plural(D.no_neighbor, 1)} 沒有鄰居資料`, () => select({ names: D.no_neighbor, title: "沒有鄰居資料的設備", hint: "Cisco 加收 show cdp neighbors detail、show lldp neighbors detail；AOS-CX 加收 show lldp neighbor-info detail；FortiGate 不用另外收，對端交換器的 show lldp neighbors detail 看得到它就能畫出連線" })));
+    if (D.no_neighbor.length) w.push(al(`${plural(D.no_neighbor, 1)} 沒有鄰居資料`, () => select({ names: D.no_neighbor, title: "沒有鄰居資料的設備", hint: "Cisco 加收 show cdp neighbors detail、show lldp neighbors detail；AOS-CX 加收 show lldp neighbor-info detail；FortiGate 不用另外收，對端交換器的 show lldp neighbors detail 看得到它就能畫出連線。設備關閉 CDP / LLDP 時，按上方「編輯」自己拉線" })));
     if (D.no_lag.length) w.push(al(`${plural(D.no_lag, 1)} 沒有 Port-channel 資料`, () => select({ names: D.no_lag, title: "沒有 Port-channel 資料的設備", hint: "加收 show etherchannel summary；NX-OS 加收 show port-channel summary、show vpc（有 show running-config 也可以）" })));
     if (w.length) out.push(sec("提醒", `${w.length} 項`, [], w));
     box.replaceChildren(...out);
@@ -7764,8 +8080,11 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     if (moved && past.length) { const b = btn(`↶ 把 ${moved} 放回原位`, () => restore(past, future)); b.id = "putback"; out.push(b); }
     $("float").replaceChildren(...out);
   }
-  const st = D.stats;
-  $("stats").textContent = [`${st.managed} 台有 Log`, st.external ? `${st.external} 台未收 Log` : "", `${st.links} 條連線`, st.lags ? `Port-channel ${st.lags} 組` : "", st.pairs ? `vPC / VSX ${st.pairs} 對` : "", st.ha ? `HA ${st.ha} 對` : ""].filter(Boolean).join(" · ");
+  function statsUI() {
+    const st = D.stats, add = [E.nodes.length ? `${E.nodes.length} 台` : "", E.links.length ? `${E.links.length} 條連線` : ""].filter(Boolean).join("、");
+    $("stats").textContent = [`${st.managed} 台有 Log`, st.external ? `${st.external} 台未收 Log` : "", `${st.links} 條連線`, st.lags ? `Port-channel ${st.lags} 組` : "", st.pairs ? `vPC / VSX ${st.pairs} 對` : "", st.ha ? `HA ${st.ha} 對` : "", add ? `手動加上 ${add}` : ""].filter(Boolean).join(" · ");
+    $("lg-manual").hidden = !add;
+  }
   $("side-btn").addEventListener("click", () => { $("side").classList.toggle("hide"); fit(); });
   if (matchMedia("(max-width: 760px)").matches) $("side").classList.add("hide");
   $("q").addEventListener("input", (e) => { query = e.target.value; if (selected) select(null); else highlight(); });
@@ -7780,11 +8099,12 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
   $("fit").addEventListener("click", fit);
   $("relayout").addEventListener("click", () => {
     const keep = selected;
-    change(() => { nodes.forEach((n) => { n.tier = n.tier0; }); for (const k of Object.keys(S.moves)) if (k.startsWith(S.layout + "|")) delete S.moves[k]; }, { refit: false, keep: true });
+    change(() => { nodes.forEach((n) => { n.tier = n.tier0; }); for (const k of Object.keys(S.moves)) if (k.startsWith(lk() + "|")) delete S.moves[k]; }, { refit: false });
     select(keep);
   });
   $("list-btn").addEventListener("click", () => select({ list: "links" }));
   $("svg-btn").addEventListener("click", () => {
+    setTool("");
     const cs = getComputedStyle(document.documentElement), b = bounds();
     if (!b) return;
     const [x, y, w, hh] = [b[0] - 24, b[1] - 24, b[2] - b[0] + 48, b[3] - b[1] + 48];
@@ -7802,8 +8122,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     css = css.replace(/(?:stroke|fill): var\(--c\);?/g, "").replace(/var\(--([\w-]+)\)/g, (_all, v) => cs.getPropertyValue("--" + v).trim()) + `\ntext{font-family:${FONT}}`;
     out.insertBefore(el("rect", { x, y, width: w, height: hh, fill: cs.getPropertyValue("--bg").trim() }), out.firstChild);
     out.insertBefore(el("style", {}, null, css), out.firstChild);
-    const a = h("a"); a.href = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(out)], { type: "image/svg+xml" }));
-    a.download = (document.title || "topology") + ".svg"; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    download(new XMLSerializer().serializeToString(out), "image/svg+xml", `${document.title || "topology"}.svg`);
   });
   const lg = (inner, text, wd, ht) => { const s = h("span"); const w = wd || 34; s.innerHTML = `<svg width="${w}" height="${ht || 14}" viewBox="0 0 ${w} ${ht || 14}">${inner}</svg>`; s.append(text); return s; };
   const bx = (x, y, c) => `<rect x="${x}" y="${y}" width="11" height="8" rx="2" style="fill:var(--panel);stroke:var(--${c});stroke-width:1.6"/>`;
@@ -7817,9 +8136,13 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     lg('<rect class="s-frame ha" x="2" y="1" width="30" height="12" rx="4"/>', "HA"),
     lg('<path class="s-w warn" d="M1 7H33"/>', "需注意"),
     lg('<path class="s-w oneside" d="M1 7H33"/>', "只有一端回報"),
+    Object.assign(lg('<path class="s-w manual" style="stroke-width:2" d="M1 7H45"/>', "手動加上（不是 Log 解析出來的）", 46), { id: "lg-manual" }),
     lg('<rect class="s-card" style="--c:var(--muted);stroke-dasharray:4 3" x="5" y="1.5" width="24" height="11" rx="3"/>', "未收 Log"),
     h("span", "點設備看細節與實際 port · 拖曳空白處或用方向鍵移動 · 滾輪縮放 · Ctrl+Z 復原"));
-  if (nodes.length) draw(true); else $("empty").style.display = "flex";
+  if (D.edit) load(D.edit); else sync();
+  const opened = content();                        // 開啟時的內容：用來判斷有沒有改過
+  let saved = opened;
+  draw(true);
   let rt = 0;
   window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => { if (nodes.length) fit(); }, 120); });
   // 方向鍵移動畫面：按一下移一小段，按住連續移動，Shift 加快；在搜尋框打字時不作用
@@ -7835,8 +8158,9 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
   window.addEventListener("blur", () => held.clear());
   document.documentElement.addEventListener("pointerenter", () => { if (window !== window.top && !document.hasFocus()) window.focus(); });      // 網頁版內嵌：滑鼠移到圖上就能用方向鍵
   window.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") return select(null);
-    if (ARROW[e.key] && !e.ctrlKey && !e.metaKey && !e.altKey && e.target.tagName !== "INPUT" && nodes.length) {
+    const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
+    if (e.key === "Escape") { if (typing) e.target.blur(); return tool ? setTool("") : select(null); }      // 先離開欄位，打到一半的內容才會存下來
+    if (ARROW[e.key] && !e.ctrlKey && !e.metaKey && !e.altKey && !typing && nodes.length) {
       e.preventDefault(); stopGlide(); fast = e.shiftKey ? 3 : 1;
       if (held.has(e.key)) return;
       held.add(e.key);
@@ -7845,7 +8169,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
       return;
     }
     const k = e.key.toLowerCase();
-    if (!(e.ctrlKey || e.metaKey) || e.target.tagName === "INPUT" || (k !== "z" && k !== "y")) return;
+    if (!(e.ctrlKey || e.metaKey) || typing || (k !== "z" && k !== "y")) return;
     e.preventDefault();
     if (k === "y" || e.shiftKey) restore(future, past); else restore(past, future);
   });
@@ -9782,10 +10106,10 @@ CONFIGDIFF_HTML = r"""<!DOCTYPE html>
 <style>
   :root { --bg:#f4f6fa; --panel:#ffffff; --ink:#1b2333; --muted:#5d687c; --line:#d2d9e4; --band:#eaeff6; --accent:#2563c9;
           --add:#e0f4e5; --add-ink:#12602f; --del:#fde7e5; --del-ink:#97241b; --mod:#fdf2cf; --mod-ink:#6d4c00;
-          --add-mark:#a5dfb6; --del-mark:#f7b8b2; --warn:#8f4a00; --warn-bg:#fdebd3; color-scheme: light; }
+          --add-mark:#a5dfb6; --del-mark:#f7b8b2; --warn:#8f4a00; --warn-bg:#fdebd3; --here:#0b5cff; color-scheme: light; }
   [data-theme="dark"] { --bg:#10141b; --panel:#1a202a; --ink:#e6e9ef; --muted:#9aa5b8; --line:#364052; --band:#161c26; --accent:#74abff;
           --add:#16321f; --add-ink:#8fe0a8; --del:#3d1e1d; --del-ink:#ffaca4; --mod:#383010; --mod-ink:#f5d876;
-          --add-mark:#23643a; --del-mark:#7a322d; --warn:#ffc078; --warn-bg:#3a2a14; color-scheme: dark; }
+          --add-mark:#23643a; --del-mark:#7a322d; --warn:#ffc078; --warn-bg:#3a2a14; --here:#2f8dff; color-scheme: dark; }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; }
   body { background: var(--bg); color: var(--ink); display: flex; flex-direction: column;
@@ -9838,13 +10162,11 @@ CONFIGDIFF_HTML = r"""<!DOCTYPE html>
   .row.r-mod > div { background: var(--mod); color: var(--mod-ink); }
   .row.r-mod > div:first-child mark { background: var(--del-mark); color: inherit; } .row.r-mod > div:last-child mark { background: var(--add-mark); color: inherit; }
   .row.at > div { box-shadow: inset 0 2px var(--accent), inset 0 -2px var(--accent); }
-  /* 右側的位置條：標出有改的地方；藍色方塊是目前畫面看到的範圍，拖曳或點一下可以移動 */
+  /* 右側的位置條：標出有改的地方；藍線是目前畫面的位置，拖曳或點一下可以移動 */
   #map { flex: none; width: 34px; position: relative; background: var(--band); border-left: 1px solid var(--line); cursor: pointer; touch-action: none; }
   #map button { position: absolute; left: 9px; right: 4px; height: 5px; min-height: 5px; padding: 0; border: 0; border-radius: 2px; background: var(--mod-ink); }
   #map button.r-add { background: var(--add-ink); } #map button.r-del { background: var(--del-ink); }
-  #here { position: absolute; left: 0; right: 0; z-index: 1; pointer-events: none; border: 3px solid var(--accent); border-radius: 4px; }
-  #here.small { background: var(--accent); color: var(--panel); font-size: 11px; font-weight: 700; line-height: 17px; text-align: center; }
-  #here::before { content: ""; position: absolute; right: 100%; top: 50%; margin: -9px 2px 0 0; border: 9px solid transparent; border-left-color: var(--accent); border-right: 0; }
+  #here { position: absolute; left: 0; right: 0; height: 4px; margin-top: -2px; z-index: 1; pointer-events: none; background: var(--here); box-shadow: 0 0 0 1px var(--panel); }
   h1 { font-size: 19px; margin: 0; overflow-wrap: anywhere; }
   .meta { color: var(--muted); font-size: 13px; margin: 2px 0 10px; overflow-wrap: anywhere; }
   .note { background: var(--warn-bg); color: var(--warn); border-radius: 8px; padding: 6px 11px; margin: 0 0 8px; font-size: 13px; }
@@ -10039,7 +10361,7 @@ CONFIGDIFF_HTML = r"""<!DOCTYPE html>
     return [tools, ...chunks];
   }
   function countText() {
-    $("count").textContent = spots.length ? `${spots.length} 處有改` + (spot >= 0 ? `，目前第 ${spot + 1} 處` : "") + "（按 N / P 跳到下一處 / 上一處）" : "設定沒有改";
+    $("count").textContent = spots.length ? `${spots.length} 處有改` + (spot >= 0 ? `，目前第 ${spot + 1} 處` : "") + "（P鍵 跳到上一處 / N鍵 跳到下一處）" : "設定沒有改";
   }
   function moveTo(n) {
     if (spots[spot]) spots[spot].classList.remove("at");
@@ -10063,14 +10385,10 @@ CONFIGDIFF_HTML = r"""<!DOCTYPE html>
   function showPlace() {
     const d = DATA.devices[current];
     if ($("map").hidden || !d.full.length) return;
-    const [from, to] = seen(), n = d.full.length, h = $("map").clientHeight, size = Math.max(23, (to - from + 1) / n * h);
-    const top = Math.min(h - size, Math.max(0, (from + to + 1) / 2 / n * h - size / 2));
-    $("here").style.top = `${top}px`;
-    $("here").style.height = `${size}px`;
-    const percent = `${Math.round((to + 1) / n * 100)}%`, small = size < 40;       // 方塊小就填滿並寫上 %；方塊大時只畫框，才看得到裡面的標記
-    $("here").classList.toggle("small", small);
-    $("here").textContent = small ? percent : "";
-    $("place").textContent = `目前位置 ${percent}（第 ${from + 1}–${to + 1} 列，共 ${n} 列）`;
+    const [from, to] = seen(), n = d.full.length;
+    $("here").hidden = to - from + 1 >= n;                  // 整份都在畫面裡：不用標位置
+    $("here").style.top = `${(from + to + 1) / 2 / n * 100}%`;
+    $("place").textContent = `目前位置 ${Math.round((to + 1) / n * 100)}%（第 ${from + 1}–${to + 1} 列，共 ${n} 列）`;
   }
   let waiting = false;
   function placeSoon() {
@@ -10093,8 +10411,9 @@ CONFIGDIFF_HTML = r"""<!DOCTYPE html>
     e.preventDefault();
     press = e.clientY;
     $("map").setPointerCapture(e.pointerId);
-    const n = [...$("map").querySelectorAll("button")].indexOf(e.target);
-    if (n >= 0) moveTo(n); else dragMap(e);
+    // 標記只有 5px 高：點在附近 6px 內都算，標記擠在一起時取最近的
+    const near = [...$("map").querySelectorAll("button")].map((b, n) => { const r = b.getBoundingClientRect(); return [Math.abs(e.clientY - (r.top + r.bottom) / 2), n]; }).sort((p, q) => p[0] - q[0])[0];
+    if (near && near[0] <= 6) moveTo(near[1]); else dragMap(e);
   });
   $("map").addEventListener("pointermove", (e) => {
     if (press === null || (press !== true && Math.abs(e.clientY - press) <= 4)) return;
