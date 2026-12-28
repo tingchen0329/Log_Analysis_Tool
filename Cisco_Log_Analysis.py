@@ -54,9 +54,9 @@
 # 改完執行 python tools/maintain.py（語法、沒用的程式碼、單元測試、壞 Log 測試一次檢查完）。
 #
 # 版本：見 APP_VERSION；各版本改了什麼見 CHANGELOG.md
-# V40 重點（每週維護：讀檔與 System Log 的修正）：
-#   - 打指令時用退格鍵修正過的 Log、換行重複（CR CR LF）的 Log，型號 / 序號 / OOB IP 等欄位不再讀不到
-#   - 一行年份不合理或過長的 Syslog，不再讓整個 System Log 欄位空白
+# V41 重點（拓樸圖 HA 與操作修正）：
+#   - 拓樸圖編輯新增「拉 HA 線」，畫成 HA 配對；設備類型、連線類型加註英文名稱
+#   - 設定比對改用左右方向鍵跳到上一處 / 下一處
 # =============================================================================
 
 
@@ -98,7 +98,7 @@ except ImportError:                                   # pragma: no cover
 # 1. 全域常數
 # ==============================================================================
 
-APP_VERSION = "V40"
+APP_VERSION = "V41"
 MARK = "○"                       # Stack / HA 非首列「與首列共用」標記
 
 # ── Syslog：擷取等級 0~4（保留時間戳記），並排除雜訊 ─────────────────────────
@@ -6275,7 +6275,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
   #edit-tip { flex: 1 1 260px; }
   .tools button.on { background: var(--accent); color: var(--panel); }
   main { flex: 1; min-height: 0; display: flex; }
-  #side { flex: none; width: 226px; overflow: auto; background: var(--panel); border-right: 1px solid var(--line); }
+  #side { flex: none; width: 252px; overflow: auto; background: var(--panel); border-right: 1px solid var(--line); }
   #side.hide { display: none; }
   .sec { padding: 9px 10px 10px; border-bottom: 1px solid var(--line); }
   .sec h2 { margin: 0 0 5px; font-size: 13px; font-weight: 700; display: flex; align-items: baseline; gap: 6px; }
@@ -6292,6 +6292,8 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
         color: var(--ink); font: inherit; font-size: 13px; text-align: left; padding: 3px 6px; cursor: pointer; }
   .tg:hover { background: var(--band); }
   .tg i { width: 11px; height: 11px; border-radius: 3px; background: var(--c, var(--muted)); }
+  .tg span { white-space: nowrap; }
+  .tg small, .lay small { color: var(--muted); font-size: 11px; margin-left: 5px; } .lay [aria-pressed="true"] small { color: inherit; }
   .tg .n { color: var(--muted); font-variant-numeric: tabular-nums; }
   .tg .sw { width: 26px; height: 14px; border-radius: 7px; background: var(--line); position: relative; }
   .tg .sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; border-radius: 50%; background: var(--panel); }
@@ -6346,6 +6348,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
   .s-ring.vpc { stroke: var(--vpc); }
   .s-t { font-size: 12.5px; fill: var(--muted); paint-order: stroke; stroke: var(--bg); stroke-width: 4px; stroke-linejoin: round; pointer-events: none; }
   .s-t.mark { font-size: 14px; font-weight: 700; } .s-t.lag { fill: var(--lag); } .s-t.vpc { fill: var(--vpc); } .s-t.warn { fill: var(--warn); }
+  .s-t.ha { fill: var(--firewall); }
   .s-t.inband { stroke: var(--band); }
   .s-node { cursor: pointer; }
   .s-card { fill: var(--panel); stroke: var(--c); stroke-width: 1.6; }
@@ -6409,7 +6412,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
   <div class="tools" role="group" aria-label="輸出"><button type="button" id="edit-btn" aria-pressed="false" title="補上 Log 看不到的設備、連線與註解">編輯</button><button type="button" id="list-btn">清單</button><button type="button" id="svg-btn">匯出 SVG</button></div>
 </header>
 <div id="edit-bar" hidden>
-  <button type="button" data-tool="link">拉線</button><button type="button" data-tool="device">加設備</button><button type="button" data-tool="note">加註解</button>
+  <button type="button" data-tool="link">拉線</button><button type="button" data-tool="ha" title="兩台設備互為 HA 備援（High Availability）">拉 HA 線</button><button type="button" data-tool="device">加設備</button><button type="button" data-tool="note">加註解</button>
   <span id="edit-tip" aria-live="polite"></span>
   <button type="button" id="import-btn" title="把以前存的拓樸圖 HTML 裡的位置、連線與註解，套到這次的圖上">套用舊圖的編輯</button><button type="button" id="save-btn">儲存 HTML</button>
   <input type="file" id="import-file" accept=".html,.htm" hidden>
@@ -6433,10 +6436,13 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
   const NS = "http://www.w3.org/2000/svg";
   const CAT = { firewall: "防火牆", router: "路由器", wan: "邊界 / WAN 交換器", core: "核心 / Spine", dist: "匯聚 / Leaf", access: "存取交換器",
                 wlc: "無線控制器", ap: "AP", phone: "IP 電話", device: "其他設備", host: "伺服器 / 終端", other: "其他", mac: "只有 MAC（無法識別）" };
+  // 左側清單在中文後面加註的常用英文名稱
+  const EN = { firewall: "Firewall", router: "Router", wan: "Edge", core: "Core", dist: "Distribution", access: "Access", wlc: "WLC", phone: "IP Phone", device: "Device", host: "Server / PC",
+               tier: "3-Tier", logic: "Logical", block: "Block", tree: "Tree", radial: "Radial" };
   const PILL = { ap: "AP", phone: "電話", host: "終端", other: "其他", mac: "MAC" };
   const ENDS = ["ap", "phone", "host", "other", "mac"];
   const TIERS = ["edge", "core", "dist", "access"];
-  const TIER = { edge: "邊界 / 服務", core: "核心 / Spine", dist: "匯聚 / Leaf", access: "存取" };
+  const TIER = { edge: "邊界 / 服務", core: "核心 / Spine", dist: "匯聚 / Leaf", access: "存取 / Access" };
   const LAYOUTS = [
     ["tier", "三層式架構", "M13 2h8v4h-8zM5 10h8v4H5zM21 10h8v4h-8zM3 18h5v4H3zM11 18h5v4h-5zM19 18h5v4h-5zM27 18h5v4h-5zM17 6 9 10M17 6l8 4M9 14l-4 4M9 14l4 4M25 14l-4 4M25 14l4 4"],
     ["logic", "邏輯簡圖", "M11 2h12v5H11zM2 16h12v5H2zM20 16h12v5H20zM17 7 8 16M17 7l9 9"],
@@ -6488,8 +6494,8 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", syncTheme);
 
   // ── 資料與狀態 ──
-  // nodes / links = Log 解析出來的 + 手動加上的（排在後面，由 sync() 放進來）
-  const nodes = D.nodes.slice(), byId = new Map(nodes.map((n) => [n.id, n])), links = D.links.slice(), mgmtN = sum(links.filter((l) => l.mgmt), (l) => l.ports.length);
+  // nodes / links / pairs = Log 解析出來的 + 手動加上的（由 sync() 放進來）
+  const nodes = D.nodes.slice(), byId = new Map(nodes.map((n) => [n.id, n])), links = D.links.slice(), pairs = D.pairs.slice(), mgmtN = sum(links.filter((l) => l.mgmt), (l) => l.ports.length);
   nodes.forEach((n) => { n.tier0 = n.raw = n.tier; });
   const cat = (n) => (n.role !== "switch" ? n.role : n.tier === "edge" ? "wan" : n.tier || "access");
   const S = { layout: "tier", off: new Set(ENDS), src: new Set(), cross: null, mgmt: false, focus: "", moves: {}, size: null };       // size：排版用的畫面大小，開始編輯後固定，換電腦開啟時手動擺的位置才不會跑掉
@@ -6535,9 +6541,10 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
   const other = (l, id) => (l.a === id ? l.b : l.a);
   const isLag = (b) => !!(b.a || b.b);
   const notesOf = (l) => l.ports.flatMap((p) => p.notes);
-  const pairOf = (id) => D.pairs.find((p) => p.a === id || p.b === id);
+  const pairOf = (id) => pairs.find((p) => p.a === id || p.b === id);
   const isEdge = (id) => byId.get(id).tier === "edge";
-  const isPeer = (l) => !l.manual && D.pairs.some((p) => (p.a === l.a && p.b === l.b) || (p.a === l.b && p.b === l.a));
+  const joins = (x, a, b) => (x.a === a && x.b === b) || (x.a === b && x.b === a);       // x（連線或配對）接的是不是這兩台
+  const isPeer = (l) => l.ha || (!l.manual && pairs.some((p) => joins(p, l.a, l.b)));
 
   function linkKind(ls) {                          // 一組連線的類型：vpc / lag / single
     const bs = ls.flatMap((l) => l.bundles);
@@ -6549,6 +6556,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     return ["s-w", linkKind(ls), extra, ps.some((p) => p.notes.length) ? "warn" : "", ps.every((p) => !p.both && !p.nodata) ? "oneside" : "", ls.length && ls.every((l) => l.manual) ? "manual" : ""].filter(Boolean).join(" ");
   };
   function linkText(l) {                           // 線上的文字：Po10 ⇄ Po1 LACP ×2
+    if (l.ha) return [`HA${l.ports.length > 1 ? ` ×${l.ports.length}` : ""}`, l.text].filter(Boolean).join(" · ");
     const parts = l.bundles.filter(isLag).map((b) => {
       const po = b.a && b.b && b.a !== b.b ? `${b.a} ⇄ ${b.b}` : b.a || b.b;
       return `${b.vpc ? `vPC ${b.vpc} · ` : ""}${po}${b.proto ? " " + b.proto : ""}${b.n > 1 ? " ×" + b.n : ""}`;
@@ -6575,7 +6583,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
 
   // ── 目前顯示的設備 → 單位（vPC / HA 一對算一個）、存取交換器的上層、區塊 ──
   function model() {
-    const f = S.focus, near = f ? new Set([f, ...links.filter((l) => l.a === f || l.b === f).map((l) => other(l, f)), ...D.pairs.filter((p) => p.a === f || p.b === f).map((p) => (p.a === f ? p.b : p.a))]) : null;
+    const f = S.focus, near = f ? new Set([f, ...links.filter((l) => l.a === f || l.b === f).map((l) => other(l, f)), ...pairs.filter((p) => p.a === f || p.b === f).map((p) => (p.a === f ? p.b : p.a))]) : null;
     const vis = nodes.filter((n) => n.id === f || ((!near || near.has(n.id)) && !S.off.has(cat(n)) && !S.src.has(n.kind)));
     const on = new Set(vis.map((n) => n.id));
     // 手動加上的設備、Log 裡沒有連線的設備，拖到想要的位置之後就不再參與排版：替它拉線時，其他設備不會跟著移動
@@ -6585,14 +6593,14 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     const mgmt = S.mgmt || f ? links.filter((l) => on.has(l.a) && on.has(l.b) && l.mgmt) : [];
     const adj = new Map(vis.map((n) => [n.id, []]));
     for (const l of L) { adj.get(l.a).push([l, byId.get(l.b)]); adj.get(l.b).push([l, byId.get(l.a)]); }
-    const pairs = D.pairs.filter((p) => on.has(p.a) && on.has(p.b) && !isFloat.has(p.a) && !isFloat.has(p.b) && byId.get(p.a).tier === byId.get(p.b).tier);
+    const duos = pairs.filter((p) => on.has(p.a) && on.has(p.b) && !isFloat.has(p.a) && !isFloat.has(p.b) && byId.get(p.a).tier === byId.get(p.b).tier);
     const linked = new Set(every.flatMap((l) => [l.a, l.b]));
-    for (const p of pairs) if (linked.has(p.a) || linked.has(p.b)) { linked.add(p.a); linked.add(p.b); }      // 另一台沒有線也排在一起
+    for (const p of duos) if (linked.has(p.a) || linked.has(p.b)) { linked.add(p.a); linked.add(p.b); }      // 另一台沒有線也排在一起
     const lone = vis.filter((n) => !linked.has(n.id) && !isFloat.has(n.id)).sort((a, b) => natural(a.label, b.label));
     const live = vis.filter((n) => linked.has(n.id) && !isFloat.has(n.id));
     const isAcc = (id) => !["edge", "core", "dist"].includes(byId.get(id).tier);
     const units = new Map(), unitOf = new Map(), mate = new Map();
-    for (const p of pairs) {
+    for (const p of duos) {
       if (!linked.has(p.a)) continue;
       if (isAcc(p.a)) { mate.set(p.a, p); mate.set(p.b, p); continue; }        // 存取層的一對：在區塊裡排在一起
       const u = { id: p.id, nodes: [byId.get(p.a), byId.get(p.b)].sort((x, y) => natural(x.label, y.label)), pair: p, tier: byId.get(p.a).tier };
@@ -6635,8 +6643,8 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     }
     const together = (id) => { const p = mate.get(id); return p && keyOf.get(p.a) && keyOf.get(p.a) === keyOf.get(p.b) ? p : null; };
     for (const n of tops) {
-      const { ps, ls, up, kind } = upOf.get(n.id), p = together(n.id), key = keyOf.get(n.id) + (p ? "#pair" : "");
-      const b = blocks.get(key) || blocks.set(key, { id: "b" + blocks.size, parents: ps, kind, pairs: !!p, items: [], cells: [] }).get(key);
+      const { ps, ls, up, kind } = upOf.get(n.id), p = together(n.id), key = keyOf.get(n.id) + (p ? "#" + p.kind.slice(0, 2) : "");
+      const b = blocks.get(key) || blocks.set(key, { id: "b" + blocks.size, parents: ps, kind, pairs: p ? (p.kind === "HA" ? "HA 設備" : "vPC 交換器") : "", items: [], cells: [] }).get(key);
       const push = (x, depth, xls, cell) => {
         const it = { n: x, depth, links: xls, up: depth ? uplink(x, xls) : up };
         b.items.push(it); cell.items.push(it);
@@ -6647,7 +6655,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
       if (p) cell.items.sort((q, r) => q.depth - r.depth);
     }
     const order = { vpc: 0, lag: 1, dual: 2, dual0: 2, single: 3 };
-    const blist = [...blocks.values()].sort((a, b) => b.pairs - a.pairs || order[a.kind] - order[b.kind] || b.items.length - a.items.length);
+    const blist = [...blocks.values()].sort((a, b) => !!b.pairs - !!a.pairs || order[a.kind] - order[b.kind] || b.items.length - a.items.length);
 
     // 匯聚群：共用下層區塊的匯聚設備排在一起
     const root = new Map([...units.keys()].map((k) => [k, k]));
@@ -6686,7 +6694,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
   function blockTitle(b, long) {
     const p = b.parents.length === 1 ? byId.get(b.parents[0]) : null;
     let t = !b.parents.length ? noUp(b) : b.kind === "vpc" && p ? "vPC 上行（只看到 1 台上層）" : KINDTEXT[b.kind];
-    if (b.pairs) t = `vPC 交換器 ${b.cells.length} 對 · ${t}`;
+    if (b.pairs) t = `${b.pairs} ${b.cells.length} 對 · ${t}`;
     if (long && b.kind === "dual0") t += "（Log 沒有 Port-channel 資料）";
     if (long && p && pairOf(p.id)) t += `，只接 ${p.label}`;
     return b.pairs ? t : `${t} · ${b.items.length} 台`;
@@ -6848,7 +6856,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
   }
   // vPC 兩台之間：peer-link 本身也是 Port-channel（粗線 + 環）；沒有綁進去的線（keepalive…）另外畫一條虛線
   function peerWires(l, x1, y1, x2, y2) {
-    if (pairOf(l.a).kind === "HA") return [wireOf(line(x1, y1, x2, y2), l)];
+    if (l.ha || pairOf(l.a).kind === "HA") return [wireOf(line(x1, y1, x2, y2), l)];
     const rest = l.bundles.filter((b) => !isLag(b)), po = l.bundles.some(isLag), len = Math.hypot(x2 - x1, y2 - y1) || 1, flat = Math.abs(x2 - x1) >= Math.abs(y2 - y1);
     const out = [Object.assign(line(x1, y1, x2, y2), { cls: "s-w peer", links: [l], ring: po ? "vpc" : "", text: "", ts: [0.5] })];
     if (!po || !rest.length) return out;
@@ -6857,7 +6865,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
   }
   const wireOf = (geo, l, extra) => {
     const peer = isPeer(l), kind = linkKind([l]);
-    return Object.assign({ cls: peer ? "s-w " + (pairOf(l.a).kind === "HA" ? "ha" : "peer") : lineCls([l]), links: [l], text: peer ? "" : linkText(l), ring: !peer && l.bundles.some(isLag) ? kind : "", tcls: kind }, geo, extra);
+    return Object.assign({ cls: l.ha ? "s-w ha manual" : peer ? "s-w " + (pairOf(l.a).kind === "HA" ? "ha" : "peer") : lineCls([l]), links: [l], text: peer && !l.ha ? "" : linkText(l), ring: !peer && l.bundles.some(isLag) ? kind : "", tcls: l.ha ? "ha" : kind }, geo, extra);
   };
   // 一般連線：依相對位置選上下 / 左右邊，同一邊的線依對端位置分散，避免全擠在一點
   function connect(cards, list, horizontal) {
@@ -7263,7 +7271,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     const cl = cores.map((u) => ({ u, w: V(u).h })), skip = m.lines.map((l) => [cards.get(l.a), cards.get(l.b)]).filter(([a, b]) => a && b).map(([a, b]) => (a.x < b.x ? [a, b] : [b, a]))
       .filter(([a, b]) => a.n.tier === "edge" && b.n.tier === "dist").map(([a, b]) => { const x1 = a.x + a.w, w = (b.x - x1) * 0.45; return curve(x1, cy(a), x1 + w, cy(a), b.x - w, cy(b), b.x, cy(b)).at; });
     dodge(cl, skip, 60, mid, [X.core - 10, X.core + cw + 10]).forEach((v, i) => placeUnit(cards, frames, cores[i], X.core, v, true));
-    const all = [...cards.values(), ...zones], y1 = Math.min(0, ...all.map((c) => c.y - 40)), yEnd = Math.max(...all.map((c) => c.y + c.h)) + 20, cnt = (t) => m.live.filter((n) => (n.tier || "access") === t).length;
+    const all = [...cards.values(), ...zones], y1 = Math.min(0, ...all.map((c) => c.y - 40)), yEnd = Math.max(0, ...all.map((c) => c.y + c.h)) + 20, cnt = (t) => m.live.filter((n) => (n.tier || "access") === t).length;
     const colBand = (t, x, w) => { if (cnt(t)) bands.push({ x: x - 16, y: y1, w: w + 32, h: yEnd - y1, name: TIER[t], sub: `${cnt(t)} 台`, c: TIERVAR[t], vert: true }); };
     colBand("edge", -E.w, E.w); colBand("core", X.core, cw); colBand("dist", X.dist, dw); colBand("access", X.access, RW + 28);
     loneRow(m, cards, zones, X.access, yEnd + 30, RW + 28);
@@ -7365,6 +7373,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     for (const z of scene.zones) z.ids = [...scene.cards.values()].filter((c) => inZone(z, c)).map((c) => c.id);
     for (const c of scene.cards.values()) { const p = S.moves[pinKey(c.id)]; if (p) [c.x, c.y] = p; }     // 手動拖曳過的位置
     for (const n of m.floats) mk(scene.cards, n, ...S.moves[pinKey(n.id)], DW, cardH(n, 46), "std");
+    for (const p of pairs) if (m.floats.some((n) => n.id === p.a || n.id === p.b) && scene.cards.has(p.a) && scene.cards.has(p.b)) scene.frames.push(pairFrame(p, [byId.get(p.a), byId.get(p.b)]));
     // 接到手動擺放設備的線：兩端都有自己的卡片時和其他連線同一套畫法；邏輯簡圖的合併卡片直接拉一條
     const alone = (l) => scene.cards.has(l.a) && scene.cards.has(l.b);
     const base = scene.wires, loose = () => connect(scene.cards, m.floatLines.filter(alone), S.layout === "tree").concat(m.floatLines.filter((l) => !alone(l)).map((l) => {
@@ -7536,7 +7545,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     if (c.style === "std" || c.style === "acc" || c.style === "tile") {
       const std = c.style === "std", tile = c.style === "tile", tx = std ? 34 : 10, y1 = tile ? 17 : 19, y2 = tile ? 32 : 36;
       if (std) el("path", { class: "s-icon", d: icon, transform: "translate(8 13)" }, g);
-      const mark2 = pairOf(n.id) && pairOf(n.id).kind === "HA" ? "" : badgeOf(n), badge = mark2 ? 28 : 0;
+      const mark2 = n.ha && pairOf(n.id) && pairOf(n.id).kind === "HA" ? "" : badgeOf(n), badge = mark2 ? 28 : 0;
       el("text", { class: "s-name", x: tx, y: y1 }, g, clip(n.label, c.w - tx - 8 - badge, 14, 600));
       const uw = up ? textW(upTxt, 11.5, up.warn ? 600 : 400) + 8 : 0;
       el("text", { class: "s-sub", x: tx, y: y2 }, g, clip(c.sub || n.sub + haRole(n), c.w - tx - 6 - uw, 11.5));
@@ -7559,7 +7568,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
       const its = c.b.items, tx = 40, mods = new Map(), phys = sum(its, (i) => i.n.units || 1);
       its.forEach((i) => mods.set(i.n.sub, (mods.get(i.n.sub) || 0) + 1));
       el("path", { class: "s-icon", d: icon, transform: "translate(10 11) scale(1.15)" }, g);
-      el("text", { class: "s-name", x: tx, y: 24, style: "font-size:15px" }, g, its.length === 1 ? clip(its[0].n.label, c.w - tx - 8, 15, 600) : c.b.pairs ? `vPC 交換器 ×${its.length}（${c.b.cells.length} 對）` : `存取交換器 ×${its.length}`);
+      el("text", { class: "s-name", x: tx, y: 24, style: "font-size:15px" }, g, its.length === 1 ? clip(its[0].n.label, c.w - tx - 8, 15, 600) : c.b.pairs ? `${c.b.pairs} ×${its.length}（${c.b.cells.length} 對）` : `存取交換器 ×${its.length}`);
       el("text", { class: "s-sub", x: tx, y: 41 }, g, clip([...mods].sort((a, b) => b[1] - a[1]).map(([k, v]) => (its.length === 1 ? k : `${k} ×${v}`)).join("、"), c.w - tx - 8, 11.5));
       el("text", { class: "s-sub", x: tx, y: 57 }, g, phys > its.length ? `含 Stack 成員共 ${phys} 台` : "");
       el("text", { class: "s-sub " + c.b.kind, x: tx, y: phys > its.length ? 73 : 57 }, g, !c.b.parents.length ? noUp(c.b) : c.b.kind === "vpc" && c.b.parents.length === 1 ? "vPC 上行（只看到 1 台上層）" : KINDTEXT[c.b.kind]);
@@ -7618,7 +7627,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
   }, { passive: false });
   let pan = null;
   svg.addEventListener("pointerdown", (e) => {
-    if (e.target.closest(".s-node") || e.target.closest(".s-hit")) return;
+    if (e.button || e.target.closest(".s-node") || e.target.closest(".s-hit")) return;
     stopGlide(); pan = { sx: e.clientX, sy: e.clientY, x: view.x, y: view.y, moved: false };
     svg.classList.add("panning"); svg.setPointerCapture(e.pointerId);
   });
@@ -7628,11 +7637,13 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     if (Math.abs(dx) + Math.abs(dy) > 3) pan.moved = true;
     view.x = pan.x + dx; view.y = pan.y + dy; applyView();
   });
+  svg.addEventListener("pointercancel", () => { pan = null; svg.classList.remove("panning"); });
   svg.addEventListener("pointerup", (e) => { if (pan && !pan.moved) { if (tool === "note" || tool === "device") placeAt(e); else if (!tool) select(null); } pan = null; svg.classList.remove("panning"); });
   function drag(g, c) {
     let d = null;
     const name = () => (c.n ? c.n.label : "這組交換器");
     g.addEventListener("pointerdown", (e) => {
+      if (e.button) return;                        // 右鍵、中鍵不是拖曳
       e.stopPropagation(); stopGlide(); gNode.appendChild(g);     // 正在看的設備放到最上層，不被其他設備蓋住
       d = { sx: e.clientX, sy: e.clientY, x: c.x, y: c.y, moved: false }; g.setPointerCapture(e.pointerId);
     });
@@ -7642,7 +7653,9 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
       if (!d.moved && Math.abs(dx) + Math.abs(dy) > 4 / view.k) { d.moved = true; mark(); }
       if (d.moved) { c.x = d.x + dx; c.y = d.y + dy; S.moves[pinKey(c.id)] = [c.x, c.y]; wires(); highlight(); }
     });
-    g.addEventListener("pointerup", () => { if (d && d.moved) { moved = name(); histUI(); chip(); } else if (d && !(tool && tapCard(c))) { select(c.n ? { node: c.n } : { card: c }); if (!editing) centerOn(c.n ? c.n.id : c.id); } d = null; });
+    const free = () => c.n && (c.n.kind === "manual" || !c.n.raw) && !scene.m.floats.some((n) => n.id === c.id);       // 第一次拖曳的手動設備：放開後不再參與排版，馬上重排，畫面才會和存檔一致
+    g.addEventListener("pointercancel", () => { d = null; });
+    g.addEventListener("pointerup", () => { if (d && d.moved) { if (free()) redraw(false); moved = name(); histUI(); chip(); } else if (d && !(tool && tapCard(c))) { select(c.n ? { node: c.n } : { card: c }); if (!editing) centerOn(c.n ? c.n.id : c.id); } d = null; });
   }
 
   // ── 選取 / 搜尋：選到的設備畫出它實際的每一條線與兩端 port ──
@@ -7744,7 +7757,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
       const b = l.bundles.find((x) => (p.pa && x.a === p.pa) || (p.pb && x.b === p.pb));
       return [byId.get(l.a).label, p.a, poText(p), byId.get(l.b).label, p.b, b ? (b.peer_link ? "peer-link" : b.vpc || (b.mlag ? "是" : "")) : "", [...p.notes, ...p.info].join("；")];
     }))],
-    pairs: ["vPC / HA", ["類型", "Domain / 模式", "A 端", "角色", "B 端", "角色", "狀態", "判斷依據"], () => D.pairs.map((p) => [p.kind + (p.sure === false ? "（待確認）" : ""), p.domain || p.mode || "", byId.get(p.a).label, p.roles[0], byId.get(p.b).label, p.roles[1], p.status, p.why || "show vpc / show vsx"])],
+    pairs: ["vPC / HA", ["類型", "Domain / 模式", "A 端", "角色", "B 端", "角色", "狀態", "判斷依據"], () => pairs.map((p) => [p.kind + (p.sure === false ? "（待確認）" : ""), p.domain || p.mode || "", byId.get(p.a).label, p.roles[0], byId.get(p.b).label, p.roles[1], p.status, p.why || "show vpc / show vsx"])],
     ends: ["AP / 電話 / 終端", ["類別", "名稱", "平台", "IP", "接在"], () => D.ends.filter((g) => g.cat !== "mac").flatMap((g) => g.members.map((x) => [CAT[g.cat], x.name, x.platform, x.ip, x.port]))],
     mac: ["只有 MAC（無法識別）", ["MAC", "接在"], () => D.ends.filter((g) => g.cat === "mac").flatMap((g) => g.members.map((x) => [x.name, x.port]))],
   };
@@ -7768,7 +7781,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
       if (n.role === "switch" && n.kind !== "manual") {
         const act = h("div", null, "actions"), seg = h("div", null, "seg");
         act.append(h("span", "層級", "lbl"));
-        for (const t of TIERS) { const b = h("button", TIER[t].split(" / ")[0]); b.type = "button"; b.setAttribute("aria-pressed", n.tier === t); b.onclick = () => { if (n.tier !== t) { change(() => { n.tier = t; delete S.moves[pinKey(n.id)]; }); select({ node: n }); } }; seg.append(b); }
+        for (const t of TIERS) { const b = h("button", TIER[t].split(" / ")[0]); b.title = { edge: "Edge", core: "Core / Spine", dist: "Distribution / Leaf", access: "Access" }[t]; b.type = "button"; b.setAttribute("aria-pressed", n.tier === t); b.onclick = () => { if (n.tier !== t) { change(() => { n.tier = t; delete S.moves[pinKey(n.id)]; }); select({ node: n }); } }; seg.append(b); }
         act.append(seg, h("span", n.tier !== n.tier0 ? "手動調整" : n.tier_why || "", "info")); panel.appendChild(act);
       }
       if (mine.length) {
@@ -7815,17 +7828,19 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
 
   // ── 編輯：補上 Log 看不到的設備（關閉 CDP / LLDP、沒收 Log）、連線與註解 ──
   // 手動加的連線轉成和 Log 解析結果一樣的格式，排版、環、高亮、清單、匯出都共用同一套；圖上用點劃線區分
-  const ADD = { router: ["路由器 / 電信 / Internet", "edge"], firewall: [CAT.firewall, "edge"], wan: [CAT.wan, "edge"], core: [CAT.core, "core"], dist: [CAT.dist, "dist"],
-                access: [CAT.access, "access"], wlc: [CAT.wlc, "edge"], device: ["其他設備（伺服器、NVR…）", "access"] };
+  const ADD = { router: ["路由器 / 電信 / Internet（Router / ISP）", "edge"], firewall: ["防火牆（Firewall）", "edge"], wan: ["邊界 / WAN 交換器（Edge / WAN Switch）", "edge"],
+                core: ["核心交換器（Core / Spine）", "core"], dist: ["匯聚交換器（Distribution / Leaf）", "dist"], access: ["存取交換器（Access Switch）", "access"],
+                wlc: ["無線控制器（WLC）", "edge"], device: ["其他設備（Server、NVR、IP-PBX…）", "access"] };
+  const LINK = [["single", "單線（Single Link）"], ["lag", "Port-channel（LAG / LACP）"], ["ha", "HA 備援（High Availability）"]];
   function asNode(r) {
     const role = r.cat === "wan" || TIERS.includes(r.cat) ? "switch" : r.cat;
     return { id: r.id, label: r.label || "（未命名）", sub: r.sub, kind: "manual", role, raw: ADD[r.cat][1], units: 1, ha: false, info: [["型號 / 說明", r.sub], ["管理 IP", r.ip]].filter((x) => x[1]) };
   }
   function asLink(r, vpc) {
     const list = (t) => t.split(/[,，、;；]/).map((x) => x.trim()).filter(Boolean), A = list(r.pa), B = list(r.pb), n = Math.max(1, r.n, A.length, B.length);
-    const pa = r.lag ? r.poA || (r.poB ? "" : "Port-channel") : "", pb = r.lag ? r.poB : "", info = [`手動加上的連線${r.text ? "：" + r.text : ""}`];
+    const pa = r.lag ? r.poA || (r.poB ? "" : "Port-channel") : "", pb = r.lag ? r.poB : "", info = [`手動加上的${r.ha ? " HA " : ""}連線${r.text ? "：" + r.text : ""}`];
     const bundle = (k) => ({ a: pa, b: pb, n: k, proto: "", vpc: "", mlag: vpc, peer_link: false });
-    return { id: r.id, a: r.a, b: r.b, manual: true, text: r.text, mgmt: false, lag_known: true, bundles: r.lag ? [bundle(n)] : Array.from({ length: n }, () => bundle(1)),
+    return { id: r.id, a: r.a, b: r.b, manual: true, ha: !!r.ha, text: r.text, mgmt: false, lag_known: true, bundles: r.lag ? [bundle(n)] : Array.from({ length: n }, () => bundle(1)),
              ports: Array.from({ length: n }, (_, i) => ({ a: A[i] || "—", b: B[i] || "—", pa, pb, proto: "手動", both: true, nodata: true, ka: false, notes: [], info })) };
   }
   function sync() {                                // E → nodes / links
@@ -7835,16 +7850,19 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     nodes.splice(D.nodes.length, Infinity, ...E.nodes.map(asNode));
     links.splice(D.links.length, Infinity, ...E.links.map((r) => asLink(r, r.lag && (many(r.a, r.poA) || many(r.b, r.poB)))));
     byId.clear(); nodes.forEach((n) => byId.set(n.id, n));
+    // 手動 HA 線 = 兩台互為備援。Log 只判斷到「可能是 HA」的同一對，改成已確認；已經和別台配對的只畫線
+    pairs.splice(0, Infinity, ...D.pairs.filter((p) => p.sure !== false || !E.links.some((r) => r.ha && joins(p, r.a, r.b))));
+    for (const r of E.links) if (r.ha && !pairOf(r.a) && !pairOf(r.b)) pairs.push({ id: "p" + r.id, a: r.a, b: r.b, kind: "HA", sure: true, manual: true, roles: ["", ""], status: "", why: "手動加上" });
     // Log 裡沒有任何連線的設備沒有層級：接上手動連線後，防火牆 / 路由器放邊界，交換器放存取
     const joined = new Set(E.links.flatMap((r) => [r.a, r.b]));
     for (const n of nodes) { const t = n.raw || (joined.has(n.id) ? (n.role === "switch" ? "access" : "edge") : ""); if (n.tier === n.tier0) n.tier = t; n.tier0 = t; }
     indexText();
   }
-  let editing = false, tool = "", from = "", rubber = null, file = null;       // tool：link / device / note；from：拉線時先點的那一台；file：儲存過的檔案，之後直接更新
+  let editing = false, tool = "", from = "", rubber = null, file = null;       // tool：link / ha / device / note；from：拉線時先點的那一台；file：儲存過的檔案，之後直接更新
   const content = () => JSON.stringify([E, S.moves, tiers()]);
   const unsaved = () => editing && content() !== saved;
   const tip = (t) => { $("edit-tip").textContent = t; };
-  const TIPS = { "": "拖曳設備可調整位置；點手動加上的連線、設備或註解可以修改、刪除", link: "點第一台設備（Esc 取消）", device: "在圖上點一下要放的位置（Esc 取消）",
+  const TIPS = { "": "拖曳設備可調整位置；點手動加上的連線、設備或註解可以修改、刪除", link: "點第一台設備（Esc 取消）", ha: "點 HA 的第一台設備（Esc 取消）", device: "在圖上點一下要放的位置（Esc 取消）",
                  note: "點設備：註解跟著那台設備走；點空白處：註解只出現在目前的版面（Esc 取消）" };
   function setTool(t, id = "") {
     tool = t; from = id;
@@ -7874,14 +7892,14 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
   function tapCard(c) {                            // 選了工具後點設備；回傳 true = 已處理，不用開資訊卡
     const id = c.n ? c.n.id : c.b.items[0].n.id;
     if (tool === "note") addNote({ id: newId(), text: "註解", at: id, layout: "", ...beside(cardOf(id)) });
-    else if (tool === "link") {
+    else if (tool === "link" || tool === "ha") {
       if (!c.n && c.b.items.length > 1) tip("這張卡片是好幾台合成的，請先換到其他版面再拉線");
-      else if (!from) setTool("link", id);
+      else if (!from) setTool(tool, id);
       else if (from !== id) {
-        const r = { id: newId(), a: from, b: id, pa: "", pb: "", poA: "", poB: "", lag: false, n: 1, text: "" };
+        const r = { id: newId(), a: from, b: id, pa: "", pb: "", poA: "", poB: "", lag: false, ha: tool === "ha", n: 1, text: "" };
         edit(() => { E.links = [...E.links, r]; });
-        setTool("link"); select({ edit: r.id });
-        tip("已加上連線，右邊可以填 port 與說明；要再拉一條就點下一台（Esc 結束）");
+        setTool(tool); select({ edit: r.id });
+        tip(`已加上${r.ha ? " HA " : ""}連線，右邊可以填 port 與說明；要再拉一條就點下一台（Esc 結束）`);
       }
     } else return false;
     return true;
@@ -7926,7 +7944,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
       place();
       let d = null;
       g.addEventListener("pointerdown", (e) => {
-        if (!editing) return;                      // 沒有在編輯：當成空白處，可以拖曳畫面
+        if (!editing || e.button) return;          // 沒有在編輯：當成空白處，可以拖曳畫面
         e.stopPropagation(); stopGlide();
         const n = E.notes.find((x) => x.id === id);
         d = { sx: e.clientX, sy: e.clientY, x: n.x, y: n.y, moved: false }; g.setPointerCapture(e.pointerId);
@@ -7937,6 +7955,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
         if (!d.moved && Math.abs(dx) + Math.abs(dy) > 4 / view.k) { d.moved = true; mark(); }
         if (d.moved) { put("notes", id, { x: d.x + dx, y: d.y + dy }); place(); }
       });
+      g.addEventListener("pointercancel", () => { d = null; });
       g.addEventListener("pointerup", () => { const x = d; d = null; if (x && x.moved) { wires(); highlight(); histUI(); chip(); } else if (x) select({ edit: id }); });
     }
   }
@@ -7968,9 +7987,9 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
       f.addEventListener("input", () => { if (!typed) { typed = true; mark(); histUI(); } put("notes", id, { text: f.value }); wires(); highlight(); });
       act.append(delBtn("刪除註解", () => { E.notes = E.notes.filter((x) => x.id !== id); }));
     } else if (r) {
-      const upd = (k, again) => (v) => { edit(() => put("links", id, { [k]: v })); if (again) select({ edit: id }); };
-      panel.append(h("h3", "手動連線"), h("div", `${byId.get(r.a).label} ↔ ${byId.get(r.b).label}`, "kind"), box, act);
-      field(box, "類型", "select", r.lag ? "lag" : "single", (v) => upd("lag", true)(v === "lag"), { list: [["single", "單線"], ["lag", "Port-channel"]] });
+      const upd = (k) => (v) => edit(() => put("links", id, { [k]: v }));
+      panel.append(h("h3", r.ha ? "手動 HA 連線" : "手動連線"), h("div", `${byId.get(r.a).label} ↔ ${byId.get(r.b).label}`, "kind"), box, act);
+      field(box, "類型", "select", r.ha ? "ha" : r.lag ? "lag" : "single", (v) => { edit(() => put("links", id, { lag: v === "lag", ha: v === "ha" })); select({ edit: id }); }, { list: LINK });
       field(box, "線數", "input", r.n, (v, f) => { const k = Math.min(16, Math.max(1, Math.round(Number(v)) || 1)); f.value = k; upd("n")(k); }, { type: "number", min: 1, max: 16 });
       for (const [e, k, po] of [[r.a, "pa", "poA"], [r.b, "pb", "poB"]]) {
         box.append(h("b", byId.get(e).label));
@@ -7992,7 +8011,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
       field(box, "型號 / 說明", "input", r.sub, upd("sub"));
       field(box, "管理 IP", "input", r.ip, upd("ip"));
     }
-    act.append(btn("從這台拉線", () => { select(null); setTool("link", n.id); }), btn("加註解", () => { const c = cardOf(n.id); tool = "note"; tapCard(c); }));
+    act.append(btn("從這台拉線", () => { select(null); setTool("link", n.id); }), btn("拉 HA 線", () => { select(null); setTool("ha", n.id); }), btn("加註解", () => { const c = cardOf(n.id); tool = "note"; tapCard(c); }));
     if (r) act.append(delBtn("刪除設備", () => {
       E.nodes = E.nodes.filter((x) => x.id !== n.id); E.links = E.links.filter((x) => x.a !== n.id && x.b !== n.id); E.notes = E.notes.filter((x) => x.at !== n.id);
       for (const k of Object.keys(S.moves)) if (k.endsWith("|" + n.id)) delete S.moves[k];
@@ -8027,8 +8046,8 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     if (!old || !old.edit) return tip("這個檔案沒有編輯過的內容，請選用「儲存 HTML」存下來的拓樸圖");
     const ed = old.edit, add = ed.add, byName = new Map(D.nodes.map((n) => [n.label.toLowerCase(), n.id])), to = new Map(add.nodes.map((n) => [n.id, n.id]));
     for (const n of [...old.nodes, ...add.nodes]) if (byName.has(n.label.toLowerCase())) to.set(n.id, byName.get(n.label.toLowerCase()));
-    const has = (ls, a, b) => ls.some((l) => (l.a === a && l.b === b) || (l.a === b && l.b === a));
-    const both = add.links.filter((l) => to.has(l.a) && to.has(l.b)), known = both.filter((l) => has(D.links, to.get(l.a), to.get(l.b)) && !has(old.links, l.a, l.b));
+    const has = (ls, a, b) => ls.some((l) => joins(l, a, b));
+    const both = add.links.filter((l) => to.has(l.a) && to.has(l.b)), known = both.filter((l) => !l.ha && has(D.links, to.get(l.a), to.get(l.b)) && !has(old.links, l.a, l.b));
     const notes = add.notes.filter((n) => !n.at || to.has(n.at)), lost = add.links.length - both.length + add.notes.length - notes.length;
     const key = (k) => { const p = k.lastIndexOf("|"); return to.has(k.slice(p + 1)) && !k.includes("@") ? k.slice(0, p + 1) + to.get(k.slice(p + 1)) : ""; };
     mark();
@@ -8060,14 +8079,14 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     };
     const tg = (k, text, num, on, color, fn) => {
       const b = h("button", null, "tg"); b.type = "button"; b.dataset.k = k; b.setAttribute("aria-pressed", on); b.title = on ? "點一下隱藏" : "點一下顯示"; if (color) b.style.setProperty("--c", `var(--${color})`);
-      b.append(h("i"), h("span", text), h("span", String(num), "n"), h("span", null, "sw")); b.onclick = fn; return b;
+      const t = h("span", text); if (EN[k]) t.append(h("small", EN[k])); b.append(h("i"), t, h("span", String(num), "n"), h("span", null, "sw")); b.onclick = fn; return b;
     };
     const al = (text, fn, bad) => { const b = h("button", null, "al" + (bad ? " bad" : "")); b.type = "button"; b.append(h("i"), h("span", text)); b.onclick = fn; return b; };
     const flip = (set, k) => () => { if (set.has(k)) set.delete(k); else set.add(k); };
     const lay = h("div", null, "lay");
     for (const [k, name, d] of LAYOUTS) {
       const b = h("button"), ic = document.createElementNS(NS, "svg"); b.type = "button"; b.dataset.layout = b.dataset.k = k; b.setAttribute("aria-pressed", S.layout === k);
-      ic.setAttribute("viewBox", "0 0 34 24"); el("path", { d }, ic); b.append(ic, h("span", name));
+      ic.setAttribute("viewBox", "0 0 34 24"); el("path", { d }, ic); const t = h("span", name); t.append(h("small", EN[k])); b.append(ic, t);
       b.onclick = () => { if (S.layout !== k) change(() => { S.layout = k; }); }; lay.append(b);
     }
     const devs = Object.keys(CAT).filter((c) => count[c] && !ENDS.includes(c)), ends = ENDS.filter((c) => count[c]), ext = nodes.filter((n) => n.kind === "external").length;
@@ -8083,7 +8102,7 @@ TOPOLOGY_HTML = r"""<!DOCTYPE html>
     if (ln.length) out.push(sec("連線", "", [], ln));
     const w = [];
     if (D.stats.warn) w.push(al(`${D.stats.warn} 條連線需注意`, () => select({ links: links.filter((l) => notesOf(l).length) }), true));
-    D.notices.forEach((x) => w.push(al(x.title, () => select({ notice: x }))));
+    D.notices.filter((x) => !(x.kind === "ha" && x.ids.length && x.ids.every((id) => pairs.some((p) => p.manual && (p.a === id || p.b === id))))).forEach((x) => w.push(al(x.title, () => select({ notice: x }))));
     if (D.no_neighbor.length) w.push(al(`${plural(D.no_neighbor, 1)} 沒有鄰居資料`, () => select({ names: D.no_neighbor, title: "沒有鄰居資料的設備", hint: "Cisco 加收 show cdp neighbors detail、show lldp neighbors detail；AOS-CX 加收 show lldp neighbor-info detail；FortiGate 不用另外收，對端交換器的 show lldp neighbors detail 看得到它就能畫出連線。設備關閉 CDP / LLDP 時，按上方「編輯」自己拉線" })));
     if (D.no_lag.length) w.push(al(`${plural(D.no_lag, 1)} 沒有 Port-channel 資料`, () => select({ names: D.no_lag, title: "沒有 Port-channel 資料的設備", hint: "加收 show etherchannel summary；NX-OS 加收 show port-channel summary、show vpc（有 show running-config 也可以）" })));
     if (w.length) out.push(sec("提醒", `${w.length} 項`, [], w));
@@ -10041,7 +10060,7 @@ def _diff_pair(a: Optional[ConfigDevice], b: Optional[ConfigDevice], red: Redact
                  for t in texts]
         out["notes"].append("其中一份設定已把密碼移除（例：show tech），密碼有沒有改無法比對")
     out["sections"], out["full"] = diff_config(*texts, fgt)
-    out["source"] = [f"{x.config.source}，{len(x.config.lines)} 行" for x in (a, b)]
+    out["source"] = [f"{x.config.source}，原始 {len(x.config.lines)} 行" for x in (a, b)]
     out["state"] = "有改" if out["sections"] else "沒有改"
     return out
 
@@ -10350,7 +10369,6 @@ CONFIGDIFF_HTML = r"""<!DOCTYPE html>
   function fullView(d) {
     const chunks = [], marks = [];
     let box, last = "=";
-    spots = []; spot = -1;
     d.full.forEach((r, i) => {
       if (i % 200 === 0) chunks.push(box = el("div", "chunk"));
       const row = line(typeof r === "string" ? ["=", r, r, ""] : r, "div", "div");
@@ -10359,7 +10377,7 @@ CONFIGDIFF_HTML = r"""<!DOCTYPE html>
       last = sign;
       box.append(row);
     });
-    const tools = el("div"), bar = el("div"), cols = el("div", "cols"), count = el("span"), prev = el("button", "", "上一處"), next = el("button", "", "下一處"), place = el("span");
+    const tools = el("div"), bar = el("div"), cols = el("div", "cols"), count = el("span"), prev = el("button", "", "← 上一處"), next = el("button", "", "下一處 →"), place = el("span");
     tools.id = "tools"; count.id = "count"; place.id = "place"; prev.type = next.type = "button";
     prev.disabled = next.disabled = !spots.length;
     prev.addEventListener("click", () => jump(-1)); next.addEventListener("click", () => jump(1));
@@ -10379,7 +10397,7 @@ CONFIGDIFF_HTML = r"""<!DOCTYPE html>
     return [tools, ...chunks];
   }
   function countText() {
-    $("count").textContent = spots.length ? `${spots.length} 處有改` + (spot >= 0 ? `，目前第 ${spot + 1} 處` : "") + "（P鍵 跳到上一處 / N鍵 跳到下一處）" : "設定沒有改";
+    $("count").textContent = spots.length ? `${spots.length} 處有改` + (spot >= 0 ? `，目前第 ${spot + 1} 處` : "") + "（鍵盤 ← 上一處 / → 下一處）" : "設定沒有改";
   }
   function moveTo(n) {
     if (spots[spot]) spots[spot].classList.remove("at");
@@ -10426,6 +10444,7 @@ CONFIGDIFF_HTML = r"""<!DOCTYPE html>
   }
   let press = null;                                          // 按下的位置；移動超過 4px 才算拖曳，按標記時手抖不會跑掉
   $("map").addEventListener("pointerdown", (e) => {
+    if (e.button) return;
     e.preventDefault();
     press = e.clientY;
     $("map").setPointerCapture(e.pointerId);
@@ -10451,6 +10470,7 @@ CONFIGDIFF_HTML = r"""<!DOCTYPE html>
   function show() {
     const d = DATA.devices[current], view = $("view");
     const whole = full && d && d.full.length > 0;
+    spots = []; spotRows = []; spot = -1;          // 無法比對的設備沒有內容可跳：不能留著上一台的
     view.classList.toggle("full", Boolean(whole));
     $("map").hidden = !whole;
     $("only-box").hidden = full;
@@ -10514,9 +10534,11 @@ CONFIGDIFF_HTML = r"""<!DOCTYPE html>
   $("mode-part").addEventListener("click", () => { setMode(false); store.set("cfgdiff-full", "0"); });
   $("mode-full").addEventListener("click", () => { setMode(true); store.set("cfgdiff-full", "1"); });
   document.addEventListener("keydown", (e) => {
-    if (!full || $("ex").open || e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|SELECT)$/.test(e.target.tagName)) return;
-    const key = e.key.toLowerCase();
-    if (key === "n" || key === "p") { e.preventDefault(); jump(key === "n" ? 1 : -1); }
+    // 剛用上方選單換設備時游標還在選單上：左右鍵一樣是跳到下一處，上下鍵才是換設備
+    const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+    if (!step || !full || $("ex").open || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.target.tagName === "INPUT") return;
+    e.preventDefault();
+    jump(step);
   });
 
   // ── 匯出：選設備、選格式 ─────────────────────────────────────────────────────

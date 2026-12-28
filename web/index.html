@@ -949,7 +949,8 @@
         const once = "nat-reload-" + e.data.build;
         let done = true;
         try { done = !!sessionStorage.getItem(once); sessionStorage.setItem(once, "1"); } catch (err) { /* 不能記錄就不自動重整 */ }
-        if (!done && !running && !selected.size && ![...document.querySelectorAll("input[type=file]")].some((i) => i.files.length)) { location.reload(); return; }
+        const picked = selected.size || reports.old || reports.new || configs.old.length || configs.new.length;       // 任何一頁選過檔案就不重整，不然會被清掉
+        if (!done && !running && !picked) { location.reload(); return; }
         note.textContent = "已下載新版本，重新整理頁面即可使用";
         note.className = "offline-note update";
         note.onclick = () => location.reload();
@@ -983,6 +984,14 @@
   }
   worker.addEventListener("error", (e) => {
     e.preventDefault();
+    if (ready && running) {                          // 執行到一半中斷（例：記憶體不足）：不能一直停在執行中
+      running = false;
+      parsedKey = "";
+      const text = "執行環境中斷（可能是檔案太多、記憶體不足），請重新整理頁面後分批執行，或使用 exe 版";
+      ({ compare: setStatusCompare, health: setStatusHealth, topology: setStatusTopology, configdiff: setStatusConfig }[job] || setStatus)(text);
+      logLine(text, "err");
+      updateRunButton();
+    }
     if (!ready) fatal("執行環境載入失敗：瀏覽器可能不支援 Module Worker（請改用最新版 Chrome / Edge），或網路擋住了本站的 .wasm 檔。也可以下載 exe 版離線使用。");
   });
   worker.addEventListener("message", (e) => {
@@ -1051,6 +1060,7 @@
         break;
       case "error":
         running = false;
+        parsedKey = "";                              // 失敗後 worker 的快取可能已換成別批檔案：下次重新傳檔案
         if (m.job === "compare") {
           $("bar-compare").style.width = "0";
           setStatusCompare(`比對失敗：${m.text}`);

@@ -1,7 +1,7 @@
 """
 每週維護檢查：一個指令跑完全部自動檢查，最後列出需要處理的項目。只檢查，不修改任何檔案。
 
-    python tools/maintain.py            完整檢查（約 10 分鐘），每週維護用
+    python tools/maintain.py            完整檢查（約 15 分鐘），每週維護用
     python tools/maintain.py --quick    快速檢查（約 1 分鐘），改完程式後用
 
 檢查項目：
@@ -10,7 +10,7 @@
   3. 單元測試：每次用不同的順序、時區、雜湊種子、日期重複跑，找出「有時候會失敗」的測試
      GUI：用真的視窗跑完五種功能與出錯情況
   4. 壞 Log 測試：tests/fuzz_logs.py（當機、吞掉的例外、超長單行卡住）
-  5. 拓樸圖與設定比對頁面：tests/browser_check.py（用瀏覽器實際操作）
+  5. 拓樸圖與設定比對頁面：tests/browser_check.py（用瀏覽器照步驟操作）、tests/browser_monkey.py（隨機亂按 4 分鐘）
   6. 網頁版：組出網站並跑煙霧測試
 
 少了選用工具（pyflakes、playwright、node、faketime、xvfb-run）時略過該項並標示，不算失敗。
@@ -160,13 +160,17 @@ def check_fuzz(quick):
     return code == 0, out.strip() if code else out.strip().splitlines()[-1]
 
 
-def check_browser(quick):
+def check_browser(quick, script="browser_check.py", args=()):
     if quick:
         return None, "快速檢查不跑"
     if run([sys.executable, "-c", "import playwright"])[0]:
         return None, "沒有安裝 playwright（pip install playwright && playwright install chromium）"
-    code, out = run([sys.executable, os.path.join(ROOT, "tests", "browser_check.py")])
+    code, out = run([sys.executable, os.path.join(ROOT, "tests", script), *args])
     return code == 0, out.strip() if code else out.strip().splitlines()[-1]
+
+
+def check_monkey(quick):
+    return check_browser(quick, "browser_monkey.py", ["240"])
 
 
 def check_web(quick):
@@ -184,7 +188,7 @@ def check_web(quick):
 
 
 CHECKS = (("語法", check_syntax), ("沒用的程式碼", check_dead), ("單元測試", check_tests), ("GUI", check_gui),
-          ("壞 Log 測試", check_fuzz), ("拓樸圖", check_browser), ("網頁版", check_web))
+          ("壞 Log 測試", check_fuzz), ("拓樸圖", check_browser), ("亂按測試", check_monkey), ("網頁版", check_web))
 
 
 def main():

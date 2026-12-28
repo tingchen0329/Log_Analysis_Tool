@@ -279,6 +279,24 @@ def check_edit(ctx, folder):
     page.keyboard.press("Escape")
     p.ok("編輯：同一個 Po 接兩台畫成 vPC", page.locator("#svg .s-w.manual.vpc").count() == 2, page.locator("#svg .s-w.manual").count())
     p.ok("編輯：接上線後不再列在沒有連線的設備", "沒有連線的設備" not in page.text_content("#svg"))
+    # HA 線：兩台畫成 HA 配對；改類型會變回一般連線，復原又是 HA
+    page.click("[data-tool=ha]")
+    tap("TOPO-DIST-A")
+    tap("TOPO-DIST-B")
+    ha = "() => [document.querySelectorAll('#svg .s-w.ha.manual').length, [...document.querySelectorAll('#svg .s-frametext.ha')].filter((e) => e.style.display !== 'none').length]"
+    p.ok("編輯：HA 線畫成 HA 配對", page.inner_text("#panel h3") == "手動 HA 連線" and page.evaluate(ha) == [1, 1], page.evaluate(ha))
+    page.select_option("#panel select", "single")
+    p.ok("編輯：HA 改成單線", page.evaluate(ha) == [0, 0], page.evaluate(ha))
+    page.keyboard.press("Escape")
+    page.keyboard.press("Escape")
+    page.click("#undo")
+    p.ok("編輯：復原後又是 HA", page.evaluate(ha) == [1, 1], page.evaluate(ha))
+    # 拖曳手動設備放開後的畫面，要和存檔重開的一樣（後面會比對）
+    x, y = page.evaluate(CARD, name)
+    mouse.move(x, y)
+    mouse.down()
+    mouse.move(x + 30, y + 40, steps=3)
+    mouse.up()
     # 註解：跟著設備的在每個版面都有；放在空白處的只在目前版面
     page.click("[data-tool=note]")
     tap("TOPO-FW")
@@ -323,6 +341,22 @@ def check_edit(ctx, folder):
     fresh = ctx.new_page()
     n = Page(fresh, path)
     fresh.click("#edit-btn")
+    # 只留一種設備（其他類別都關掉）：每個版面都要畫得出來，不能算出無限大的位置
+    kinds = fresh.evaluate("[...document.querySelectorAll('#side .tg[data-k]')].map((b) => b.dataset.k)")
+    kinds = [k for k in kinds if k in ("firewall", "router", "wan", "core", "dist", "access", "wlc", "device")]
+    bad = []
+    for key in LAYOUTS:
+        fresh.click(f'[data-layout="{key}"]')
+        for keep in kinds:
+            for k in kinds:
+                if k != keep:
+                    fresh.click(f'#side [data-k="{k}"]')
+            got = fresh.evaluate("[document.querySelectorAll('#svg .s-node').length, /NaN|Infinity/.test(document.getElementById('svg').innerHTML)]")
+            if not got[0] or got[1]:
+                bad.append((key, keep, got))
+            fresh.click('#side [data-k="dev-on"]')
+    p.ok("編輯：只留一種設備時每個版面都正常", not bad, bad)
+    n.layout("tier")
     fresh.set_input_files("#import-file", path)
     fresh.wait_for_function("document.getElementById('edit-tip').textContent.includes('沒有編輯過的內容')")
     fresh.set_input_files("#import-file", saved)
@@ -403,7 +437,7 @@ def check_config_place(ctx, ok, errors):
         page.mouse.move(box["x"] + 4, box["y"] + box["height"] * 0.5, steps=4)
         page.mouse.up()
         at("拖曳位置條", 0.5)
-        page.keyboard.press("n")
+        page.keyboard.press("ArrowRight")
         ok("下一處從目前位置往後找", "目前第 2 處" in page.inner_text("#count"))
         page.close()
 
@@ -470,7 +504,8 @@ def check_config_diff(ctx, path):
         rows = page.locator(".row").count()
         ok(f"{d['host']}：選單換設備", page.inner_text("h1") == d["host"])
         ok(f"{d['host']}：完整設定列數", rows == len(d["full"]))
-        if d["state"] != "有改":
+        if d["state"] != "有改":                                 # 沒有可以跳的地方：按方向鍵不能出錯（最後檢查 errors）
+            page.keyboard.press("ArrowRight")
             continue
         ok(f"{d['host']}：左右對齊", page.evaluate("""() => {
           const x = (e) => Math.round(e.getBoundingClientRect().left), mid = x(document.querySelectorAll(".cols span")[1]);
@@ -479,12 +514,12 @@ def check_config_diff(ctx, path):
         spots = page.locator("#map button").count()
         page.click("h1")
         for n in range(spots):
-            page.keyboard.press("n")
+            page.keyboard.press("ArrowRight")
             ok(f"{d['host']}：第 {n + 1} 處改變在畫面內", page.evaluate("""() => {
               const r = document.querySelector(".row.at").getBoundingClientRect(), v = document.getElementById("view").getBoundingClientRect();
               return !document.querySelector(".row.at").classList.contains("r-same") && r.top >= v.top && r.bottom <= v.bottom + 1;
             }"""))
-        page.keyboard.press("p")
+        page.keyboard.press("ArrowLeft")
         ok(f"{d['host']}：上一處", f"目前第 {max(spots - 1, 1)} 處" in page.inner_text("#count"))
     # localStorage 是非同步寫入：原頁面馬上重新整理的話，還沒寫入的內容會被丟掉。所以讓原頁面開著，另開一頁看有沒有記住
     again, remembered, deadline = ctx.new_page(), False, time.monotonic() + 10

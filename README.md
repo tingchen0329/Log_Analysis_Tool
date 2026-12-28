@@ -4,7 +4,7 @@
 
 ![Python](https://img.shields.io/badge/Python-3.8%2B-blue?logo=python)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Web-lightgrey)
-![Version](https://img.shields.io/badge/Version-V40-green)
+![Version](https://img.shields.io/badge/Version-V41-green)
 
 ---
 
@@ -135,7 +135,7 @@ python Cisco_Log_Analysis.py <Log資料夾> --all -o 報表.xlsx
 
 👉 **https://tingchen0329.github.io/Log_Analysis_Tool/**
 
-1. 開啟網頁，等右上角顯示「就緒（V40）」。
+1. 開啟網頁，等右上角顯示「就緒（V41）」。
 2. 把 Log 資料夾或檔案拖曳到網頁（或按「選擇資料夾」「選擇檔案」，會一併讀取子資料夾）。
    展開「檔案清單」可取消不要分析的檔案（預設全選；「Select All」全選 ↔ 全不選；按住 Shift 可連續勾選）。
 3. 按「開始分析」→「下載 Excel 報表」（預設同時產出介面健康檢查報表，兩份都可下載）。
@@ -405,7 +405,8 @@ V28 起，介面健康檢查報表多三個分頁：**Log 事件**、**Log 事�
 | 按鈕 | 用法 |
 |---|---|
 | 拉線 | 點第一台 → 點第二台，右側填單線 / Port-channel、線數、兩端 port、Po 編號與標在線上的說明；可以接著拉下一條，Esc 結束。同一台的同一個 Po 接到兩台設備時畫成 vPC |
-| 加設備 | 在圖上點要放的位置，填名稱、類型（路由器 / 電信、防火牆、交換器、無線控制器、其他）、型號、IP |
+| 拉 HA 線 | 點互為備援的兩台，畫成橘色 HA 配對框，兩台排在一起。Log 只判斷到「可能是 HA（待確認）」的兩台，拉線後就變成已確認。一般連線也可以在右側的「類型」改成 HA |
+| 加設備 | 在圖上點要放的位置，填名稱、類型（Router / ISP、Firewall、WAN / Core / Distribution / Access Switch、WLC、其他設備）、型號、IP |
 | 加註解 | 點設備：註解跟著那台設備，每個版面都看得到；點空白處：只出現在目前的版面 |
 | 修改 / 刪除 | 點手動加上的連線、設備或註解；Log 解析出來的內容不能刪，只能調整位置與層級 |
 | 儲存 HTML | 位置、連線、註解都存在 HTML 裡，重新開啟可以繼續改。Chrome / Edge 選原本的檔案就是更新它；其他瀏覽器會下載新檔 |
@@ -459,7 +460,7 @@ FortiGate 目前不解析鄰居，連線由對端交換器的 LLDP 帶出（Fort
 | 顯示方式 | 內容 |
 |---|---|
 | 只看改變（預設） | 只列有改的區塊，並標出需注意的改變；可用「只看需注意的改變」篩選 |
-| 完整設定 | 整份 running-config 左右對齊、一起捲動，Log 裡的其他指令不顯示。有改的行標色，按「上一處 / 下一處」（或鍵盤 P / N）跳到改變的地方，也可以點右側的位置條 |
+| 完整設定 | 整份 running-config 左右對齊、一起捲動，Log 裡的其他指令不顯示。有改的行標色，按「上一處 / 下一處」（或鍵盤左右方向鍵 ← / →）跳到改變的地方，也可以點右側的位置條 |
 
 - **目前位置**：完整設定右側的位置條，以藍線標出畫面看到哪裡，點一下或拖曳就能移動；上方藍色橫條同時顯示第幾列。
 - **設備清單**：按搜尋欄旁的 `<<` 收起來、`>>` 展開；上方選單隨時可以換設備。
@@ -697,6 +698,7 @@ tests/test_robustness.py       穩定性單元測試：雜訊、壞掉的數字�
 tests/test_gui.py              GUI 測試：用真的視窗跑完五種功能與出錯情況（沒有畫面時略過）
 tests/fuzz_logs.py             壞 Log 測試：把合成 Log 隨機弄壞，找出會當機 / 卡住的地方
 tests/browser_check.py         拓樸圖與設定比對頁面的瀏覽器檢查（需要 playwright）
+tests/browser_monkey.py        同樣兩個頁面的亂按測試：隨機操作，找出照步驟測不到的問題
 tools/maintain.py              每週維護檢查：一個指令跑完全部檢查
 web/index.html                 網頁版介面
 web/worker.js                  網頁版 Module Web Worker（Pyodide 執行 Python）
